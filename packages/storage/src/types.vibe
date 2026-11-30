@@ -11,6 +11,7 @@ export schema StorageLayout {
 export schema OpenVaultOptions {
   readonly dataDir: string
   readonly ownerId?: string
+  readonly exclusiveLease?: boolean
   readonly leaseTtlMs?: number
   readonly masterKeyHex?: string
   readonly encryptBlobsAtRest?: boolean

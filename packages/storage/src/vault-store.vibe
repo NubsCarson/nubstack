@@ -29,6 +29,8 @@ import {
 import { syncCuratedMarkdownMirror } from "./mirror.vibe"
 import {
   type SqliteHandle,
+  type SqliteIngestBatchInput,
+  type SqliteIngestBatchResult,
   closeSqlite,
   makeDefaultOwnerId,
   openSqliteChecked,
@@ -36,6 +38,10 @@ import {
   sqliteGetItem,
   sqliteGetPersonTimeline,
   sqliteGetThread,
+  sqliteHasBlob,
+  sqliteHasIdentity,
+  sqliteHasItem,
+  sqliteIngestBatch,
   sqliteInsertAudit,
   sqliteInsertEdge,
   sqliteInsertIdentity,
@@ -44,6 +50,7 @@ import {
   sqliteListBlobs,
   sqliteListCursors,
   sqliteListPeople,
+  sqliteListRecentItems,
   sqliteListSecretMetadata,
   sqliteListThreads,
   sqliteLoadMachineState,
@@ -51,12 +58,15 @@ import {
   sqliteReadBlobDiskBytes,
   sqliteReadCursor,
   sqliteReadPerson,
+  sqliteReadPersonStatus,
   sqliteReadSchemaVersion,
   sqliteReadSecret,
+  sqliteReadVaultState,
   sqliteRequireBlobMeta,
   sqliteResolvePersonByIdentity,
   sqliteSaveMachineState,
   sqliteSearch,
+  sqliteSyncVaultState,
   sqliteUpsertCursor,
   sqliteUpsertEmbedding,
   sqliteUpsertItem,
@@ -172,10 +182,13 @@ export interface VaultStoreHandle {
   resolvePersonByIdentity(namespace: string, handle: string): (PersonRecord | undefined)!StorageError
   listPeople(includeRetired?: boolean): readonly PersonRecord[]!StorageError
   ingestItem(input: IngestItemInput): ItemRecord!(StorageError | Vault.Rejected | EmbeddingError)
+  ingestBatch(batch: SqliteIngestBatchInput): SqliteIngestBatchResult!(StorageError | Vault.Rejected)
   advanceCursor(sourceId: string, nextSeq: number): CursorRecord!(StorageError | Vault.Rejected)
   getCursor(sourceId: string): number!StorageError
   listCursors(): readonly CursorRecord[]!StorageError
   getItem(itemId: string): (ItemRecord | undefined)!StorageError
+  listRecentItems(limit?: number): readonly ItemRecord[]!StorageError
+  readVaultSnapshot(itemLimit?: number): Vault.VaultState!StorageError
   getThread(threadId: string): readonly ItemRecord[]!StorageError
   listThreads(limit?: number): readonly ThreadSummary[]!StorageError
   getPersonTimeline(personId: string, limit?: number): readonly ItemRecord[]!StorageError
@@ -236,16 +249,15 @@ effect function keepJsonState(handle: SqliteHandle, name: MachineName, state: un
   try orDie(sqliteSaveMachineState(handle, name, serialized))
 }
 
+effect function rejectVaultEvent(handle: SqliteHandle, event: Vault.Event): never!(StorageError | Vault.Rejected) {
+  const state = try sqliteReadVaultState(handle, 50)
+  throw new Vault.Rejected({ event, state })
+}
+
 effect function buildMachines(handle: SqliteHandle): MachinesBundle!StorageError {
   const vaultMachine = try Vault.machineOver(
-    effect () => {
-      const parsed = try loadJsonState(handle, "vault")
-      if (parsed === undefined) return Vault.initial
-      return Vault.decodeState(parsed) catch effect () => {
-        throw new StorageError({ operation: "decodeMachine:vault", detail: "Corrupt persisted vault state" })
-      }
-    },
-    (next) => keepJsonState(handle, "vault", next),
+    effect () => try sqliteReadVaultState(handle),
+    (next) => orDie(sqliteSyncVaultState(handle, next)),
   )
 
   const policyMachine = try Policy.machineOver(
@@ -325,12 +337,14 @@ function buildBlobOps(
         ivHex = box.ivHex
         tagHex = box.tagHex
       }
-      try machines.vaultMachine.send({
-        type: "putBlob",
-        sha256,
-        byteSize: input.bytes.byteLength,
-        mimeKind: input.mimeKind,
-      })
+      if (sha256 === "" || input.bytes.byteLength < 0 || input.mimeKind === "") {
+        try rejectVaultEvent(handle, {
+          type: "putBlob",
+          sha256,
+          byteSize: input.bytes.byteLength,
+          mimeKind: input.mimeKind,
+        })
+      }
       return try sqliteWriteBlob(
         handle,
         {
@@ -404,7 +418,10 @@ function buildPeopleOps(handle: SqliteHandle, machines: MachinesBundle, autoMirr
 
   return {
     effect addPerson(input: AddPersonInput): PersonRecord!(StorageError | Vault.Rejected) {
-      try machines.vaultMachine.send({ type: "addPerson", personId: input.personId })
+      const status = input.personId === "" ? "retired" : try sqliteReadPersonStatus(handle, input.personId)
+      if (input.personId === "" || status !== "missing") {
+        try rejectVaultEvent(handle, { type: "addPerson", personId: input.personId })
+      }
       try sqliteInsertPerson(handle, input.personId, input.displayName, input.notes ?? "")
       try maybeSyncMirror()
       const person = try sqliteReadPerson(handle, input.personId)
@@ -415,12 +432,16 @@ function buildPeopleOps(handle: SqliteHandle, machines: MachinesBundle, autoMirr
     },
 
     effect linkIdentity(input: LinkIdentityInput): PersonRecord!(StorageError | Vault.Rejected) {
-      try machines.vaultMachine.send({
-        type: "linkIdentity",
-        namespace: input.namespace,
-        handle: input.handle,
-        personId: input.personId,
-      })
+      const personStatus = try sqliteReadPersonStatus(handle, input.personId)
+      const exists = try sqliteHasIdentity(handle, input.namespace, input.handle, input.personId)
+      if (input.namespace === "" || input.handle === "" || personStatus !== "active" || exists) {
+        try rejectVaultEvent(handle, {
+          type: "linkIdentity",
+          namespace: input.namespace,
+          handle: input.handle,
+          personId: input.personId,
+        })
+      }
       try sqliteInsertIdentity(handle, input.namespace, input.handle, input.personId)
       try maybeSyncMirror()
       const person = try sqliteReadPerson(handle, input.personId)
@@ -431,12 +452,21 @@ function buildPeopleOps(handle: SqliteHandle, machines: MachinesBundle, autoMirr
     },
 
     effect addPersonEdge(input: AddPersonEdgeInput): PersonRecord!(StorageError | Vault.Rejected) {
-      try machines.vaultMachine.send({
-        type: "addEdge",
-        fromPersonId: input.fromPersonId,
-        toPersonId: input.toPersonId,
-        relation: input.relation,
-      })
+      const fromStatus = try sqliteReadPersonStatus(handle, input.fromPersonId)
+      const toStatus = try sqliteReadPersonStatus(handle, input.toPersonId)
+      if (
+        input.relation === "" ||
+        input.fromPersonId === input.toPersonId ||
+        fromStatus !== "active" ||
+        toStatus !== "active"
+      ) {
+        try rejectVaultEvent(handle, {
+          type: "addEdge",
+          fromPersonId: input.fromPersonId,
+          toPersonId: input.toPersonId,
+          relation: input.relation,
+        })
+      }
       try sqliteInsertEdge(handle, input.fromPersonId, input.toPersonId, input.relation)
       try maybeSyncMirror()
       const person = try sqliteReadPerson(handle, input.fromPersonId)
@@ -447,11 +477,19 @@ function buildPeopleOps(handle: SqliteHandle, machines: MachinesBundle, autoMirr
     },
 
     effect mergePerson(input: MergePersonInput): PersonRecord!(StorageError | Vault.Rejected) {
-      try machines.vaultMachine.send({
-        type: "mergePerson",
-        sourcePersonId: input.sourcePersonId,
-        targetPersonId: input.targetPersonId,
-      })
+      const sourceStatus = try sqliteReadPersonStatus(handle, input.sourcePersonId)
+      const targetStatus = try sqliteReadPersonStatus(handle, input.targetPersonId)
+      if (
+        input.sourcePersonId === input.targetPersonId ||
+        sourceStatus !== "active" ||
+        targetStatus !== "active"
+      ) {
+        try rejectVaultEvent(handle, {
+          type: "mergePerson",
+          sourcePersonId: input.sourcePersonId,
+          targetPersonId: input.targetPersonId,
+        })
+      }
       try sqliteMergePerson(handle, input.sourcePersonId, input.targetPersonId)
       try maybeSyncMirror()
       const person = try sqliteReadPerson(handle, input.targetPersonId)
@@ -484,7 +522,7 @@ function buildItemSearchOps(
   effect function ingestItem(input: IngestItemInput): ItemRecord!(StorageError | Vault.Rejected | EmbeddingError) {
     const blobSha256 = input.blobSha256 ?? ""
     const authorPersonId = input.authorPersonId ?? ""
-    try machines.vaultMachine.send({
+    const ingestEvent: Vault.Event = {
       type: "ingestItem",
       itemId: input.itemId,
       threadId: input.threadId,
@@ -494,7 +532,22 @@ function buildItemSearchOps(
       sourceSeq: input.sourceSeq,
       blobSha256,
       authorPersonId,
-    })
+    }
+    const alreadyExists = input.itemId !== "" ? try sqliteHasItem(handle, input.itemId) : false
+    const blobOk = blobSha256 === "" ? true : try sqliteHasBlob(handle, blobSha256)
+    const authorOk = authorPersonId === "" ? true : (try sqliteReadPersonStatus(handle, authorPersonId)) === "active"
+    const currentSeq = input.sourceId !== "" ? try sqliteReadCursor(handle, input.sourceId) : 0
+    if (
+      input.itemId === "" ||
+      input.threadId === "" ||
+      input.sourceId === "" ||
+      input.sourceSeq <= 0 ||
+      !blobOk ||
+      !authorOk ||
+      (!alreadyExists && input.sourceSeq < currentSeq)
+    ) {
+      try rejectVaultEvent(handle, ingestEvent)
+    }
     let authorName = input.authorName ?? ""
     if (authorName === "" && authorPersonId !== "") {
       const person = try sqliteReadPerson(handle, authorPersonId)
@@ -544,8 +597,18 @@ function buildItemSearchOps(
   return {
     ingestItem,
 
+    effect ingestBatch(batch: SqliteIngestBatchInput): SqliteIngestBatchResult!(StorageError | Vault.Rejected) {
+      if (!Vault.connectorCapabilityAllowed("ReadLocalCursor")) {
+        try rejectVaultEvent(handle, { type: "advanceCursor", sourceId: batch.sourceId, nextSeq: batch.nextCursor })
+      }
+      return try sqliteIngestBatch(handle, batch)
+    },
+
     effect advanceCursor(sourceId: string, nextSeq: number): CursorRecord!(StorageError | Vault.Rejected) {
-      try machines.vaultMachine.send({ type: "advanceCursor", sourceId, nextSeq })
+      const currentSeq = sourceId !== "" ? try sqliteReadCursor(handle, sourceId) : 0
+      if (sourceId === "" || nextSeq <= 0 || nextSeq < currentSeq) {
+        try rejectVaultEvent(handle, { type: "advanceCursor", sourceId, nextSeq })
+      }
       return try sqliteUpsertCursor(handle, sourceId, nextSeq)
     },
 
@@ -559,6 +622,14 @@ function buildItemSearchOps(
 
     effect getItem(itemId: string): (ItemRecord | undefined)!StorageError {
       return try sqliteGetItem(handle, itemId)
+    },
+
+    effect listRecentItems(limit?: number): readonly ItemRecord[]!StorageError {
+      return try sqliteListRecentItems(handle, limit ?? 100)
+    },
+
+    effect readVaultSnapshot(itemLimit?: number): Vault.VaultState!StorageError {
+      return try sqliteReadVaultState(handle, itemLimit)
     },
 
     effect getThread(threadId: string): readonly ItemRecord[]!StorageError {
@@ -767,9 +838,10 @@ export effect function openVaultStore(
   options: OpenVaultOptions,
 ): VaultStoreHandle!(StorageError | LeaseHeldError) {
   const layout = defaultStorageLayout(options.dataDir)
+  const exclusiveLease = options.exclusiveLease ?? options.ownerId !== undefined
   const ownerId = options.ownerId ?? makeDefaultOwnerId()
   const leaseTtlMs = options.leaseTtlMs ?? 60_000
-  const handle = try openSqliteChecked(layout, ownerId, leaseTtlMs)
+  const handle = try openSqliteChecked(layout, ownerId, leaseTtlMs, exclusiveLease)
   const machines = buildMachines(handle) catch effect (err) => {
     closeSqlite(handle)
     throw err

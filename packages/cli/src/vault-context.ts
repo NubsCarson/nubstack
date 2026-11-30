@@ -206,83 +206,49 @@ export async function applyConnectorBatchToStore(
     blobsStored += 1;
   }
 
-  let peopleAdded = 0;
-  for (const person of batch.people) {
-    const existing = await Effect.runPromise(store.getPerson(person.personId));
-    if (!existing) {
-      await Effect.runPromise(
-        store.addPerson({
-          personId: person.personId,
-          displayName: person.displayName,
-        }),
-      );
-      peopleAdded += 1;
-    }
-  }
-
-  let identitiesLinked = 0;
-  for (const identity of batch.identities) {
-    const resolved = await Effect.runPromise(store.resolvePersonByIdentity(identity.namespace, identity.handle));
-    if (!resolved) {
-      const targetPerson = await Effect.runPromise(store.getPerson(identity.personId));
-      if (!targetPerson) {
-        await Effect.runPromise(store.addPerson({ personId: identity.personId, displayName: identity.personId }));
-      }
-      await Effect.runPromise(
-        store.linkIdentity({
-          namespace: identity.namespace,
-          handle: identity.handle,
-          personId: identity.personId,
-        }),
-      );
-      identitiesLinked += 1;
-    }
-  }
-
-  let itemsIngested = 0;
-  for (const item of batch.items) {
-    const existing = await Effect.runPromise(store.getItem(item.itemId));
-    if (existing) {
-      continue;
-    }
-    const authorPersonId = item.authorPersonId.trim().length > 0 ? item.authorPersonId.trim() : "unknown-sender";
-    const author = await Effect.runPromise(store.getPerson(authorPersonId));
-    if (!author) {
-      await Effect.runPromise(store.addPerson({ personId: authorPersonId, displayName: authorPersonId }));
-    }
-    await Effect.runPromise(
-      store.ingestItem({
-        itemId: item.itemId,
-        threadId: item.threadId,
-        space: item.space,
-        kind: item.kind,
-        sourceId: item.sourceId,
-        sourceSeq: item.sourceSeq,
-        blobSha256: item.blobSha256,
-        authorPersonId,
-        title: item.title,
-        body: item.body,
-        logicalPath: item.logicalPath,
-        sensitivity: item.space === "PersonalComms" ? "PersonalLevel" : "StandardLevel",
-        createdAt: item.timestampMs,
-        metadata: { ...item.metadata, isFromMe: item.isFromMe },
+  const batchResult = await Effect.runPromise(
+    store.ingestBatch({
+      sourceId: batch.sourceId,
+      nextCursor: batch.nextCursor,
+      people: batch.people.map((person) => ({
+        personId: person.personId,
+        displayName: person.displayName,
+      })),
+      identities: batch.identities.map((identity) => ({
+        namespace: identity.namespace,
+        handle: identity.handle,
+        personId: identity.personId,
+      })),
+      items: batch.items.map((item) => {
+        const authorPersonId = item.authorPersonId.trim().length > 0 ? item.authorPersonId.trim() : "unknown-sender";
+        return {
+          itemId: item.itemId,
+          threadId: item.threadId,
+          space: item.space,
+          kind: item.kind,
+          sourceId: item.sourceId,
+          sourceSeq: item.sourceSeq,
+          blobSha256: item.blobSha256,
+          authorPersonId,
+          authorName: "",
+          title: item.title,
+          body: item.body,
+          logicalPath: item.logicalPath,
+          sensitivity: item.space === "PersonalComms" ? "PersonalLevel" : "StandardLevel",
+          createdAt: item.timestampMs,
+          metadataJson: JSON.stringify({ ...item.metadata, isFromMe: item.isFromMe }),
+        };
       }),
-    );
-    itemsIngested += 1;
-  }
-
-  const currentCursor = await Effect.runPromise(store.getCursor(batch.sourceId));
-  if (batch.nextCursor > currentCursor) {
-    await Effect.runPromise(store.advanceCursor(batch.sourceId, batch.nextCursor));
-  }
+    }),
+  );
 
   return {
     sourceId: batch.sourceId,
     blobsStored,
-    peopleAdded,
-    identitiesLinked,
-    itemsIngested,
-    nextCursor: Math.max(currentCursor, batch.nextCursor),
+    peopleAdded: batchResult.peopleAdded,
+    identitiesLinked: batchResult.identitiesLinked,
+    itemsIngested: batchResult.itemsIngested,
+    nextCursor: batchResult.nextCursor,
   };
 }
 

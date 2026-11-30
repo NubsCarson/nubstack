@@ -197,9 +197,10 @@ async function buildLiveSnapshot(
   dataDir: string,
   session: ConsoleSessionState,
 ): Promise<LiveConsoleSnapshot> {
-  const [policy, vault, dispatch, projection, peopleRows, secretRows, auditRows] = await Promise.all([
+  const [policy, vault, recentItems, dispatch, projection, peopleRows, secretRows, auditRows] = await Promise.all([
     Effect.runPromise(store.policyMachine.get()),
-    Effect.runPromise(store.vaultMachine.get()),
+    Effect.runPromise(store.readVaultSnapshot(100)),
+    Effect.runPromise(store.listRecentItems(100)),
     Effect.runPromise(store.dispatchMachine.get()),
     Effect.runPromise(store.projectionMachine.get()),
     Effect.runPromise(store.listPeople(true)),
@@ -208,18 +209,18 @@ async function buildLiveSnapshot(
   ]);
 
   const items: Record<string, ConsoleMetadata["items"][string]> = {};
+  for (const stored of recentItems) {
+    items[stored.itemId] = {
+      itemId: stored.itemId,
+      title: stored.title || stored.itemId,
+      snippet: stored.body.slice(0, 280),
+      fileName: stored.logicalPath ? path.basename(stored.logicalPath) : stored.title || stored.itemId,
+      createdAt: new Date(stored.createdAt).toISOString(),
+      sensitivity: stored.sensitivity,
+    };
+  }
   for (const vItem of vault.items) {
-    const stored = await Effect.runPromise(store.getItem(vItem.itemId));
-    if (stored) {
-      items[vItem.itemId] = {
-        itemId: stored.itemId,
-        title: stored.title || stored.itemId,
-        snippet: stored.body.slice(0, 280),
-        fileName: stored.logicalPath ? path.basename(stored.logicalPath) : stored.title || stored.itemId,
-        createdAt: new Date(stored.createdAt).toISOString(),
-        sensitivity: stored.sensitivity,
-      };
-    } else {
+    if (!(vItem.itemId in items)) {
       items[vItem.itemId] = {
         itemId: vItem.itemId,
         title: vItem.itemId,

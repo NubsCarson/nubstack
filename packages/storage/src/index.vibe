@@ -22,7 +22,11 @@ export {
   type EmbeddingProvider,
 } from "./embeddings.vibe"
 
-export { LATEST_SCHEMA_VERSION } from "./sqlite.vibe"
+export {
+  LATEST_SCHEMA_VERSION,
+  type SqliteIngestBatchInput,
+  type SqliteIngestBatchResult,
+} from "./sqlite.vibe"
 
 export {
   OpenVaultOptions,

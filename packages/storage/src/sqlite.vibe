@@ -69,6 +69,7 @@ module node {
     readonly mirrorDir: string
     readonly lockPath: string
     readonly ownerId: string
+    readonly exclusiveLease: boolean
     closed: boolean
   }
 
@@ -295,7 +296,12 @@ module node {
   }
 
   /** @throws {Error} */
-  export function openSqlite(layout: StorageLayout, ownerId: string, leaseTtlMs: number): SqliteHandle {
+  export function openSqlite(
+    layout: StorageLayout,
+    ownerId: string,
+    leaseTtlMs: number,
+    exclusiveLease: boolean,
+  ): SqliteHandle {
     const dataDir = path.resolve(layout.dataDir)
     const blobsDir = path.join(dataDir, layout.blobsDirName)
     const mirrorDir = path.join(dataDir, layout.markdownMirrorDirName)
@@ -308,17 +314,23 @@ module node {
     fs.mkdirSync(path.join(mirrorDir, "notes"), { recursive: true })
     fs.mkdirSync(path.join(mirrorDir, "decisions"), { recursive: true })
 
-    acquireOwnerLease(lockPath, ownerId, leaseTtlMs)
+    if (exclusiveLease) {
+      acquireOwnerLease(lockPath, ownerId, leaseTtlMs)
+    }
     try {
       const db = new DatabaseSync(dbPath)
       db.exec("PRAGMA journal_mode = WAL;")
       db.exec("PRAGMA synchronous = NORMAL;")
       db.exec("PRAGMA foreign_keys = ON;")
-      db.exec("PRAGMA busy_timeout = 5000;")
+      db.exec("PRAGMA busy_timeout = 10000;")
+      db.exec("PRAGMA temp_store = MEMORY;")
       runMigrations(db)
-      return { db, dataDir, dbPath, blobsDir, mirrorDir, lockPath, ownerId, closed: false }
+      db.prepare("DELETE FROM machine_states WHERE name = ?").run("vault")
+      return { db, dataDir, dbPath, blobsDir, mirrorDir, lockPath, ownerId, exclusiveLease, closed: false }
     } catch (err) {
-      releaseOwnerLease(lockPath, ownerId)
+      if (exclusiveLease) {
+        releaseOwnerLease(lockPath, ownerId)
+      }
       throw err
     }
   }
@@ -332,7 +344,9 @@ module node {
     } catch {
       void 0
     }
-    releaseOwnerLease(handle.lockPath, handle.ownerId)
+    if (handle.exclusiveLease) {
+      releaseOwnerLease(handle.lockPath, handle.ownerId)
+    }
   }
 
   /** @throws {Error} */
@@ -1167,6 +1181,429 @@ module node {
       fs.unlinkSync(fullPath)
     }
   }
+
+  /** @throws {Error} */
+  export function hasBlobRow(handle: SqliteHandle, sha256: string): boolean {
+    return handle.db.prepare("SELECT 1 FROM blobs WHERE sha256 = ?").get(sha256) !== undefined
+  }
+
+  /** @throws {Error} */
+  export function hasItemRow(handle: SqliteHandle, itemId: string): boolean {
+    return handle.db.prepare("SELECT 1 FROM items WHERE item_id = ?").get(itemId) !== undefined
+  }
+
+  /** @throws {Error} */
+  export function readPersonStatusRow(handle: SqliteHandle, personId: string): "missing" | "active" | "retired" {
+    const row = handle.db.prepare("SELECT retired FROM people WHERE person_id = ?").get(personId) as
+      | { readonly retired: number }
+      | undefined
+    if (row === undefined) return "missing"
+    return Number(row.retired) === 1 ? "retired" : "active"
+  }
+
+  /** @throws {Error} */
+  export function hasIdentityRow(handle: SqliteHandle, namespace: string, handleStr: string, personId: string): boolean {
+    return (
+      handle.db
+        .prepare("SELECT 1 FROM identities WHERE namespace = ? AND handle = ? AND person_id = ?")
+        .get(namespace, handleStr, personId) !== undefined
+    )
+  }
+
+  /** @throws {Error} */
+  export function listRecentItemRows(handle: SqliteHandle, limit: number): readonly ItemRecord[] {
+    const rows = handle.db
+      .prepare("SELECT * FROM items ORDER BY created_at DESC, source_seq DESC LIMIT ?")
+      .all(limit) as Record<string, unknown>[]
+    return rows.map(rowToItem)
+  }
+
+  /** @throws {Error} */
+  export function readVaultStateRows(handle: SqliteHandle, itemLimit?: number): Vault.VaultState {
+    const blobRows = handle.db
+      .prepare("SELECT sha256, byte_size, mime_kind FROM blobs ORDER BY created_at ASC")
+      .all() as Record<string, unknown>[]
+    const blobs: Vault.ContentBlob[] = []
+    const blobHashes: string[] = []
+    for (const row of blobRows) {
+      const sha256 = String(row["sha256"])
+      blobHashes.push(sha256)
+      blobs.push({
+        sha256,
+        byteSize: Number(row["byte_size"]),
+        mimeKind: String(row["mime_kind"]),
+      })
+    }
+
+    const peopleRows = handle.db
+      .prepare("SELECT person_id, retired FROM people ORDER BY person_id ASC")
+      .all() as Record<string, unknown>[]
+    const people: string[] = []
+    const retiredPeople: string[] = []
+    for (const row of peopleRows) {
+      const personId = String(row["person_id"])
+      if (Number(row["retired"]) === 1) {
+        retiredPeople.push(personId)
+      } else {
+        people.push(personId)
+      }
+    }
+
+    const identityRows = handle.db
+      .prepare("SELECT namespace, handle, person_id FROM identities ORDER BY namespace ASC, handle ASC, person_id ASC")
+      .all() as Record<string, unknown>[]
+    const identities: Vault.IdentityClaim[] = identityRows.map((row) => ({
+      namespace: String(row["namespace"]),
+      handle: String(row["handle"]),
+      personId: String(row["person_id"]),
+    }))
+
+    const edgeRows = handle.db
+      .prepare("SELECT from_person_id, to_person_id, relation FROM person_edges ORDER BY from_person_id ASC, to_person_id ASC")
+      .all() as Record<string, unknown>[]
+    const edges: Vault.PersonEdge[] = edgeRows.map((row) => ({
+      fromPersonId: String(row["from_person_id"]),
+      toPersonId: String(row["to_person_id"]),
+      relation: String(row["relation"]),
+    }))
+
+    const cursorRows = handle.db
+      .prepare("SELECT source_id, seq FROM cursors ORDER BY source_id ASC")
+      .all() as Record<string, unknown>[]
+    const cursors: Record<string, number> = {}
+    const connectorSources: string[] = []
+    for (const row of cursorRows) {
+      const sourceId = String(row["source_id"])
+      connectorSources.push(sourceId)
+      cursors[sourceId] = Number(row["seq"])
+    }
+
+    const itemRows =
+      itemLimit !== undefined
+        ? (handle.db
+            .prepare(
+              `SELECT item_id, thread_id, space, kind, source_id, source_seq, blob_sha256, author_person_id
+               FROM items ORDER BY created_at DESC, source_seq DESC LIMIT ?`,
+            )
+            .all(itemLimit) as Record<string, unknown>[])
+        : (handle.db
+            .prepare(
+              `SELECT item_id, thread_id, space, kind, source_id, source_seq, blob_sha256, author_person_id
+               FROM items ORDER BY created_at ASC, source_seq ASC`,
+            )
+            .all() as Record<string, unknown>[])
+    const items: Vault.VaultItem[] = []
+    const ingestedKeys: string[] = []
+    const threadSet = new Set<string>()
+    for (const row of itemRows) {
+      const itemId = String(row["item_id"])
+      const threadId = String(row["thread_id"])
+      ingestedKeys.push(itemId)
+      threadSet.add(threadId)
+      items.push({
+        itemId,
+        threadId,
+        space: String(row["space"]) as Vault.VaultSpace,
+        kind: String(row["kind"]) as Vault.ItemKind,
+        sourceId: String(row["source_id"]),
+        sourceSeq: Number(row["source_seq"]),
+        blobSha256: String(row["blob_sha256"]),
+        authorPersonId: String(row["author_person_id"]),
+      })
+    }
+
+    return {
+      blobHashes,
+      blobs,
+      threads: [...threadSet],
+      ingestedKeys,
+      items,
+      people,
+      retiredPeople,
+      identities,
+      edges,
+      connectorSources,
+      cursors,
+      outboundDispatched: 0,
+    }
+  }
+
+  /** @throws {Error} */
+  export function syncVaultMachineStateToSqlite(handle: SqliteHandle, next: Vault.VaultState): void {
+    const now = Date.now()
+    handle.db.exec("BEGIN IMMEDIATE")
+    try {
+      const stmtBlob = handle.db.prepare(
+        `INSERT OR IGNORE INTO blobs (sha256, byte_size, mime_kind, logical_path, encrypted, iv_hex, tag_hex, created_at)
+         VALUES (?, ?, ?, '', 0, '', '', ?)`,
+      )
+      for (const blob of next.blobs) {
+        stmtBlob.run(blob.sha256, blob.byteSize, blob.mimeKind, now)
+      }
+      const stmtPerson = handle.db.prepare(
+        `INSERT OR IGNORE INTO people (person_id, display_name, slug, retired, merged_into, notes, updated_at)
+         VALUES (?, ?, ?, 0, '', '', ?)`,
+      )
+      for (const personId of next.people) {
+        stmtPerson.run(personId, personId, slugify(personId, "person"), now)
+      }
+      const stmtRetire = handle.db.prepare("UPDATE people SET retired = 1, updated_at = ? WHERE person_id = ?")
+      for (const retiredId of next.retiredPeople) {
+        stmtRetire.run(now, retiredId)
+      }
+      const stmtIdentity = handle.db.prepare(
+        `INSERT OR IGNORE INTO identities (namespace, handle, person_id) VALUES (?, ?, ?)`,
+      )
+      for (const claim of next.identities) {
+        stmtIdentity.run(claim.namespace, claim.handle, claim.personId)
+      }
+      const stmtEdge = handle.db.prepare(
+        `INSERT OR IGNORE INTO person_edges (from_person_id, to_person_id, relation) VALUES (?, ?, ?)`,
+      )
+      for (const edge of next.edges) {
+        stmtEdge.run(edge.fromPersonId, edge.toPersonId, edge.relation)
+      }
+      const stmtCursor = handle.db.prepare(
+        `INSERT INTO cursors (source_id, seq, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(source_id) DO UPDATE SET seq = MAX(cursors.seq, excluded.seq), updated_at = excluded.updated_at`,
+      )
+      for (const [sourceId, seq] of Object.entries(next.cursors)) {
+        stmtCursor.run(sourceId, seq, now)
+      }
+      const stmtHasItem = handle.db.prepare("SELECT 1 FROM items WHERE item_id = ?")
+      const stmtThread = handle.db.prepare(
+        `INSERT INTO threads (thread_id, title, space, source_id, latest_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET latest_at = MAX(threads.latest_at, excluded.latest_at)`,
+      )
+      const stmtItem = handle.db.prepare(
+        `INSERT INTO items (
+           item_id, thread_id, space, kind, source_id, source_seq, blob_sha256,
+           author_person_id, author_name, title, body, logical_path, sensitivity, created_at, metadata_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '', ?, '', '', ?, ?, '{}')`,
+      )
+      const stmtFts = handle.db.prepare(
+        `INSERT INTO items_fts (item_id, title, body, author_name, source_id, space, logical_path)
+         VALUES (?, ?, '', '', ?, ?, '')`,
+      )
+      for (const item of next.items) {
+        if (stmtHasItem.get(item.itemId) !== undefined) continue
+        stmtThread.run(item.threadId, item.threadId, item.space, item.sourceId, now)
+        const sensitivity = item.space === "PersonalComms" ? "PersonalLevel" : "StandardLevel"
+        stmtItem.run(
+          item.itemId,
+          item.threadId,
+          item.space,
+          item.kind,
+          item.sourceId,
+          item.sourceSeq,
+          item.blobSha256,
+          item.authorPersonId,
+          item.itemId,
+          sensitivity,
+          now,
+        )
+        stmtFts.run(item.itemId, item.itemId, item.sourceId, item.space)
+      }
+      handle.db.exec("COMMIT")
+    } catch (err) {
+      handle.db.exec("ROLLBACK")
+      throw err
+    }
+  }
+
+  export interface SqliteIngestBatchInput {
+    readonly people: readonly { readonly personId: string; readonly displayName: string }[]
+    readonly identities: readonly { readonly namespace: string; readonly handle: string; readonly personId: string }[]
+    readonly items: readonly ItemRecord[]
+    readonly sourceId: string
+    readonly nextCursor: number
+  }
+
+  export interface SqliteIngestBatchResult {
+    readonly peopleAdded: number
+    readonly identitiesLinked: number
+    readonly itemsIngested: number
+    readonly nextCursor: number
+  }
+
+  /** @throws {Error} */
+  export function ingestBatchRows(handle: SqliteHandle, batch: SqliteIngestBatchInput): SqliteIngestBatchResult {
+    const now = Date.now()
+    let peopleAdded = 0
+    let identitiesLinked = 0
+    let itemsIngested = 0
+
+    handle.db.exec("BEGIN IMMEDIATE")
+    try {
+      const stmtPersonStatus = handle.db.prepare("SELECT retired, display_name FROM people WHERE person_id = ?")
+      const stmtInsertPerson = handle.db.prepare(
+        `INSERT INTO people (person_id, display_name, slug, retired, merged_into, notes, updated_at)
+         VALUES (?, ?, ?, 0, '', '', ?)`,
+      )
+      const stmtResolveIdentity = handle.db.prepare("SELECT person_id FROM identities WHERE namespace = ? AND handle = ? LIMIT 1")
+      const stmtInsertIdentity = handle.db.prepare(
+        `INSERT OR IGNORE INTO identities (namespace, handle, person_id) VALUES (?, ?, ?)`,
+      )
+      const stmtHasBlob = handle.db.prepare("SELECT 1 FROM blobs WHERE sha256 = ?")
+      const stmtHasItem = handle.db.prepare("SELECT 1 FROM items WHERE item_id = ?")
+      const stmtThread = handle.db.prepare(
+        `INSERT INTO threads (thread_id, title, space, source_id, latest_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           latest_at = MAX(threads.latest_at, excluded.latest_at),
+           title = CASE WHEN threads.title = '' THEN excluded.title ELSE threads.title END`,
+      )
+      const stmtItem = handle.db.prepare(
+        `INSERT INTO items (
+           item_id, thread_id, space, kind, source_id, source_seq, blob_sha256,
+           author_person_id, author_name, title, body, logical_path, sensitivity, created_at, metadata_json
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      const stmtFts = handle.db.prepare(
+        `INSERT INTO items_fts (item_id, title, body, author_name, source_id, space, logical_path)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      const stmtReadCursor = handle.db.prepare("SELECT seq FROM cursors WHERE source_id = ?")
+      const stmtUpsertCursor = handle.db.prepare(
+        `INSERT INTO cursors (source_id, seq, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(source_id) DO UPDATE SET
+           seq = MAX(cursors.seq, excluded.seq),
+           updated_at = excluded.updated_at`,
+      )
+
+      const activePersonNames = new Map<string, string>()
+      const ensureActivePerson = (personId: string, displayName: string): string => {
+        if (personId === "") return ""
+        const cached = activePersonNames.get(personId)
+        if (cached !== undefined) return cached
+        const row = stmtPersonStatus.get(personId) as
+          | { readonly retired: number; readonly display_name: string }
+          | undefined
+        if (row === undefined) {
+          const finalName = displayName !== "" ? displayName : personId
+          stmtInsertPerson.run(personId, finalName, slugify(finalName, "person"), now)
+          activePersonNames.set(personId, finalName)
+          peopleAdded += 1
+          return finalName
+        }
+        if (Number(row.retired) === 1) {
+          throw new Error(`Cannot reference retired person ${personId}`)
+        }
+        activePersonNames.set(personId, row.display_name)
+        return row.display_name
+      }
+
+      for (const person of batch.people) {
+        if (person.personId !== "") {
+          ensureActivePerson(person.personId, person.displayName)
+        }
+      }
+
+      for (const claim of batch.identities) {
+        if (claim.namespace === "" || claim.handle === "" || claim.personId === "") continue
+        const existingClaim = stmtResolveIdentity.get(claim.namespace, claim.handle)
+        if (existingClaim !== undefined) continue
+        ensureActivePerson(claim.personId, claim.personId)
+        const changed = stmtInsertIdentity.run(claim.namespace, claim.handle, claim.personId)
+        if (Number(changed.changes) > 0) {
+          identitiesLinked += 1
+        }
+      }
+
+      const sourceCursors = new Map<string, number>()
+      const getSourceCursor = (src: string): number => {
+        const cached = sourceCursors.get(src)
+        if (cached !== undefined) return cached
+        const row = stmtReadCursor.get(src) as { readonly seq: number } | undefined
+        const seq = row === undefined ? 0 : Number(row.seq)
+        sourceCursors.set(src, seq)
+        return seq
+      }
+
+      for (const item of batch.items) {
+        if (item.itemId === "" || item.threadId === "" || item.sourceId === "" || item.sourceSeq <= 0) {
+          throw new Error(`Invalid item payload for ${item.itemId}`)
+        }
+        if (stmtHasItem.get(item.itemId) !== undefined) {
+          continue
+        }
+        if (item.blobSha256 !== "" && stmtHasBlob.get(item.blobSha256) === undefined) {
+          throw new Error(`Missing blob ${item.blobSha256} referenced by ${item.itemId}`)
+        }
+        const curSeq = getSourceCursor(item.sourceId)
+        if (item.sourceSeq < curSeq) {
+          throw new Error(`Cursor regression on ${item.sourceId}: ${String(item.sourceSeq)} < ${String(curSeq)}`)
+        }
+        const authorName =
+          item.authorPersonId !== ""
+            ? item.authorName !== ""
+              ? (ensureActivePerson(item.authorPersonId, item.authorName), item.authorName)
+              : ensureActivePerson(item.authorPersonId, item.authorPersonId)
+            : item.authorName
+
+        stmtThread.run(
+          item.threadId,
+          item.title !== "" ? item.title : item.threadId,
+          item.space,
+          item.sourceId,
+          item.createdAt,
+        )
+        stmtItem.run(
+          item.itemId,
+          item.threadId,
+          item.space,
+          item.kind,
+          item.sourceId,
+          item.sourceSeq,
+          item.blobSha256,
+          item.authorPersonId,
+          authorName,
+          item.title,
+          item.body,
+          item.logicalPath,
+          item.sensitivity,
+          item.createdAt,
+          item.metadataJson,
+        )
+        stmtFts.run(
+          item.itemId,
+          item.title,
+          item.body,
+          authorName,
+          item.sourceId,
+          item.space,
+          item.logicalPath,
+        )
+        sourceCursors.set(item.sourceId, item.sourceSeq)
+        itemsIngested += 1
+      }
+
+      for (const [src, seq] of sourceCursors.entries()) {
+        if (seq > 0) {
+          stmtUpsertCursor.run(src, seq, now)
+        }
+      }
+      let finalCursor = getSourceCursor(batch.sourceId)
+      if (batch.sourceId !== "" && batch.nextCursor > finalCursor) {
+        stmtUpsertCursor.run(batch.sourceId, batch.nextCursor, now)
+        finalCursor = batch.nextCursor
+      }
+
+      handle.db.exec("COMMIT")
+      return {
+        peopleAdded,
+        identitiesLinked,
+        itemsIngested,
+        nextCursor: finalCursor,
+      }
+    } catch (err) {
+      handle.db.exec("ROLLBACK")
+      throw err
+    }
+  }
 }
 
 import {
@@ -1182,6 +1619,10 @@ import {
   getItemRow,
   getPersonTimelineRows,
   getThreadRows,
+  hasBlobRow,
+  hasIdentityRow,
+  hasItemRow,
+  ingestBatchRows,
   insertAuditRow,
   insertEdgeRow,
   insertIdentityRow,
@@ -1192,6 +1633,7 @@ import {
   listCursorRows,
   listItemsByKindAndPathPrefix,
   listPeopleRows,
+  listRecentItemRows,
   listSecretMetadataRows,
   listThreadSummaries,
   loadMachineStateJson,
@@ -1202,18 +1644,23 @@ import {
   readBlobMeta,
   readCursorRow,
   readPersonRow,
+  readPersonStatusRow,
   readSchemaVersion,
   readSecretRow,
+  readVaultStateRows,
   recordMirrorMeta,
   removeMirrorFile,
   resolvePersonByIdentityRow,
   saveMachineStateJson,
+  syncVaultMachineStateToSqlite,
   upsertCursorRow,
   upsertEmbeddingRow,
   upsertItemRow,
   upsertSecretRow,
   writeBlobFileAndMeta,
   writeMirrorFile,
+  type SqliteIngestBatchInput,
+  type SqliteIngestBatchResult,
 } from node
 
 export {
@@ -1223,6 +1670,8 @@ export {
   type RawBlobMeta,
   type RawSecretRow,
   type SqliteHandle,
+  type SqliteIngestBatchInput,
+  type SqliteIngestBatchResult,
 }
 
 function toStorageError(operation: string) {
@@ -1237,9 +1686,10 @@ export effect function openSqliteChecked(
   layout: StorageLayout,
   ownerId: string,
   leaseTtlMs: number,
+  exclusiveLease: boolean,
 ): SqliteHandle!(StorageError | LeaseHeldError) {
   return try Effect.try({
-    try: () => openSqlite(layout, ownerId, leaseTtlMs),
+    try: () => openSqlite(layout, ownerId, leaseTtlMs, exclusiveLease),
     catch: (cause) =>
       isLeaseConflictError(cause)
         ? new LeaseHeldError({ lockPath: cause.lockPath, owner: cause.leaseOwner })
@@ -1560,5 +2010,75 @@ export effect function sqliteRemoveMirrorFile(handle: SqliteHandle, relativePath
   try Effect.try({
     try: () => removeMirrorFile(handle, relativePath),
     catch: toStorageError("removeMirrorFile"),
+  })
+}
+
+export effect function sqliteHasBlob(handle: SqliteHandle, sha256: string): boolean!StorageError {
+  return try Effect.try({
+    try: () => hasBlobRow(handle, sha256),
+    catch: toStorageError("hasBlob"),
+  })
+}
+
+export effect function sqliteHasItem(handle: SqliteHandle, itemId: string): boolean!StorageError {
+  return try Effect.try({
+    try: () => hasItemRow(handle, itemId),
+    catch: toStorageError("hasItem"),
+  })
+}
+
+export effect function sqliteReadPersonStatus(
+  handle: SqliteHandle,
+  personId: string,
+): ("missing" | "active" | "retired")!StorageError {
+  return try Effect.try({
+    try: () => readPersonStatusRow(handle, personId),
+    catch: toStorageError("readPersonStatus"),
+  })
+}
+
+export effect function sqliteHasIdentity(
+  handle: SqliteHandle,
+  namespace: string,
+  handleStr: string,
+  personId: string,
+): boolean!StorageError {
+  return try Effect.try({
+    try: () => hasIdentityRow(handle, namespace, handleStr, personId),
+    catch: toStorageError("hasIdentity"),
+  })
+}
+
+export effect function sqliteListRecentItems(handle: SqliteHandle, limit: number): readonly ItemRecord[]!StorageError {
+  return try Effect.try({
+    try: () => listRecentItemRows(handle, limit),
+    catch: toStorageError("listRecentItems"),
+  })
+}
+
+export effect function sqliteReadVaultState(
+  handle: SqliteHandle,
+  itemLimit?: number,
+): Vault.VaultState!StorageError {
+  return try Effect.try({
+    try: () => readVaultStateRows(handle, itemLimit),
+    catch: toStorageError("readVaultState"),
+  })
+}
+
+export effect function sqliteSyncVaultState(handle: SqliteHandle, next: Vault.VaultState): void!StorageError {
+  try Effect.try({
+    try: () => syncVaultMachineStateToSqlite(handle, next),
+    catch: toStorageError("syncVaultState"),
+  })
+}
+
+export effect function sqliteIngestBatch(
+  handle: SqliteHandle,
+  batch: SqliteIngestBatchInput,
+): SqliteIngestBatchResult!StorageError {
+  return try Effect.try({
+    try: () => ingestBatchRows(handle, batch),
+    catch: toStorageError("ingestBatch"),
   })
 }

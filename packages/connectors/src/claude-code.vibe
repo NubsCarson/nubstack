@@ -9,6 +9,7 @@ import {
   parseJsonLine,
   parseTimestampMs,
   resolveHomeSubpath,
+  truncateTranscriptBody,
   type ConnectorManifest,
   type IngestContext,
   type NormalizedIdentity,
@@ -89,7 +90,8 @@ export effect function ingestClaudeCode(
   const agentPersonId = "person:agent:claude-code"
   const projectsDir = config.projectsDir ?? defaultClaudeProjectsDir()
 
-  const collected = collectFilesByExtension([projectsDir], [".jsonl"])
+  const minMtimeMs = previousCursor > 0 ? Math.max(1, Math.floor(previousCursor / 1000) - 86_400_000) : undefined
+  const collected = collectFilesByExtension([projectsDir], [".jsonl"], minMtimeMs)
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
       claudeCodeConnectorManifest.id,
@@ -151,7 +153,7 @@ export effect function ingestClaudeCode(
         text = extractClaudeContent(rec["content"] ?? rec["text"])
       }
 
-      const cleanedText = text.trim()
+      const cleanedText = truncateTranscriptBody(text.trim())
       if (cleanedText.length === 0) continue
 
       const sessionId =

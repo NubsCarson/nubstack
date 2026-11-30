@@ -20,6 +20,7 @@ module node {
   export function collectFilesByExtension(
     inputPaths: readonly string[],
     allowedExtensions: readonly string[],
+    minMtimeMs?: number,
   ): {
     readonly existingPaths: number
     readonly entries: readonly {
@@ -45,6 +46,8 @@ module node {
       if (extSet.size > 0 && !extSet.has(ext)) return
       try {
         const stat = fs.statSync(filePath)
+        const mtimeMs = Math.max(1, Math.floor(stat.mtimeMs))
+        if (minMtimeMs !== undefined && mtimeMs < minMtimeMs) return
         const content = fs.readFileSync(filePath, "utf8")
         const rel =
           baseDir === filePath
@@ -55,7 +58,7 @@ module node {
           logicalPath: rel,
           extension: ext,
           content,
-          mtimeMs: Math.max(1, Math.floor(stat.mtimeMs)),
+          mtimeMs,
         })
       } catch {
         return
@@ -170,6 +173,13 @@ module pure {
       return undefined
     }
   }
+
+  /** @throws {never} */
+  export function truncateTranscriptBody(text: string): string {
+    const maxChars = 16_384
+    if (text.length <= maxChars) return text
+    return `${text.slice(0, maxChars)}\n...[truncated]`
+  }
 }
 
 import {
@@ -180,6 +190,7 @@ import {
   normalizeSocialHandle,
   parseJsonLine,
   parseTimestampMs,
+  truncateTranscriptBody,
 } from pure
 export {
   extractHeaderDisplayName,
@@ -189,6 +200,7 @@ export {
   normalizeSocialHandle,
   parseJsonLine,
   parseTimestampMs,
+  truncateTranscriptBody,
 }
 
 export type ConnectorKind =

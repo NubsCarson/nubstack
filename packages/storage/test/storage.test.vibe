@@ -522,4 +522,72 @@ describe("@nubstack/storage whole-journey suite", () => {
         )
       },
   )
+
+  it.live(
+    'ingests 500 items atomically in one WAL transaction while allowing concurrent handles without machine_states vault bloat (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")',
+    () =>
+      effect {
+        const dataDir = try Effect.try(() => makeTempVaultDir("nubstack-storage-batch-"))
+        try ensuring(
+          effect {
+            const daemonStore = try openVaultStore({ dataDir, autoMirrorMarkdown: false })
+            try ensuring(
+              effect {
+                const workerStore = try openVaultStore({ dataDir, autoMirrorMarkdown: false })
+                try ensuring(
+                  effect {
+                    const batchItems = Array.from({ length: 500 }, (_, idx) => ({
+                      itemId: `codex:bulk:${String(idx + 1)}`,
+                      threadId: "codex:bulk-thread",
+                      space: "Dev" as const,
+                      kind: "CodingSessionItem" as const,
+                      sourceId: "codex",
+                      sourceSeq: idx + 1,
+                      blobSha256: "",
+                      authorPersonId: "person:agent:codex",
+                      authorName: "Codex",
+                      title: `Codex turn ${String(idx + 1)}`,
+                      body: `Verified batch ingest entry ${String(idx + 1)}`,
+                      logicalPath: "codex/bulk.jsonl",
+                      sensitivity: "StandardLevel" as const,
+                      createdAt: 1_700_000_000_000 + idx,
+                      metadataJson: "{}",
+                    }))
+                    const first = try workerStore.ingestBatch({
+                      sourceId: "codex",
+                      nextCursor: 500,
+                      people: [{ personId: "person:agent:codex", displayName: "Codex" }],
+                      identities: [{ namespace: "codex", handle: "codex", personId: "person:agent:codex" }],
+                      items: batchItems,
+                    })
+                    const second = try workerStore.ingestBatch({
+                      sourceId: "codex",
+                      nextCursor: 500,
+                      people: [{ personId: "person:agent:codex", displayName: "Codex" }],
+                      identities: [{ namespace: "codex", handle: "codex", personId: "person:agent:codex" }],
+                      items: batchItems,
+                    })
+                    const stats = try daemonStore.stats()
+                    const bounded = try daemonStore.readVaultSnapshot(25)
+                    const recent = try daemonStore.listRecentItems(25)
+                    const rawDump = try Effect.try(() => dumpSqliteRawText(joinPath(dataDir, "nubstack.db")))
+                    try Effect.try(() => {
+                      assert.strictEqual(first.itemsIngested, 500)
+                      assert.strictEqual(second.itemsIngested, 0)
+                      assert.strictEqual(stats.itemCount, 500)
+                      assert.strictEqual(bounded.items.length, 25)
+                      assert.strictEqual(recent.length, 25)
+                      assert.strictEqual(rawDump.includes("codex:bulk:1"), false)
+                    })
+                  },
+                  workerStore.close(),
+                )
+              },
+              daemonStore.close(),
+            )
+          },
+          sync(() => removeDirRecursive(dataDir)),
+        )
+      },
+  )
 })
