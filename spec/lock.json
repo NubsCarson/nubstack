@@ -1,142 +1,159 @@
 {
   "version": 1,
   "specs": {
-    "spec/app/echo.md": {
+    "spec/console/index.md": {
       "@document": [
-        "64ac44a1b618"
-      ],
-      "## Story: Hear back": [
-        "a77064fef968"
-      ],
-      "Story: Hear back / The page keeps the name typed and what it heard, and has sent one hello or none, of which the network holds copies": [
-        "a4bf48e57e2d",
-        "82fa4b6c8fcf"
-      ],
-      "Story: Hear back / A name can be typed until the hello is sent": [
-        "e3b0c44298fc",
-        "22ca33a5b2f0",
-        "bd6076015418"
-      ],
-      "Story: Hear back / The page says hello once a name is typed, and again while nothing is in flight and nothing was heard": [
-        "d8d6232cbd7e",
-        "a3a638136fde",
-        "c386ec1556d0"
-      ],
-      "Story: Hear back / The server says something to each hello, but what it says is its own": [
-        "e3b0c44298fc",
-        "768cc874ae9c"
-      ],
-      "Story: Hear back / The network loses or repeats a copy, or delivers it and the page hears the server's answer": [
-        "ea97086b0c2e",
-        "f49683c671fe",
-        "f3622f19d146"
-      ],
-      "Story: Hear back / Only the hello sent is in flight": [
-        "e3b0c44298fc",
-        "a2ed8a5c2343",
-        "98b1bda79dcf"
-      ],
-      "Story: Hear back / A hello sent is answered": [
-        "b00948ef5363",
-        "1430aafe6860",
-        "bd6076015418"
-      ],
-      "Story: Hear back / The page can hear back": [
-        "e3b0c44298fc",
-        "986cba5216ee",
-        "bd6076015418"
+        "8d60c9748e89"
       ]
     },
-    "spec/app/tally.md": {
+    "spec/vault/index.md": {
       "@document": [
-        "662d7dc5ba55"
+        "f87ecd90d851"
       ],
-      "## Story: Count greetings": [
-        "918b59096aac"
+      "## Story: Store content-addressed blobs without duplication": [
+        "a6043f129fa7"
       ],
-      "Story: Count greetings / A tally starts at zero and counts one greeting at a time": [
-        "e3b0c44298fc",
-        "f94a9683dc1b"
+      "Story: Store content-addressed blobs without duplication / Blobs are indexed by SHA-256 digest and duplicate uploads are idempotent": [
+        "d93dc3559a43",
+        "7ccdb9656f9e"
       ],
-      "Story: Count greetings / A tally is never below zero": [
-        "e3b0c44298fc",
-        "03add4b83c43",
-        "345d217f6217"
+      "## Story: Resolve people and merge duplicate identities without cycles or orphans": [
+        "eeb48c2e04d6"
+      ],
+      "Story: Resolve people and merge duplicate identities without cycles or orphans / People can be registered, linked to handles, and connected without self-loops": [
+        "29f0eb25efa2",
+        "14f823a546b0",
+        "a81cc3f32358"
+      ],
+      "Story: Resolve people and merge duplicate identities without cycles or orphans / Merging a duplicate person redirects all references and retires the merged ID permanently": [
+        "108fe20909b5",
+        "ca6036cbfd1d",
+        "a81cc3f32358"
+      ],
+      "## Story: Ingest items across read-only connectors with monotonic cursors": [
+        "52a15a098dae"
+      ],
+      "Story: Ingest items across read-only connectors with monotonic cursors / Connector ingestion is strictly read-only, monotonic, and idempotent": [
+        "7db8782e5b81",
+        "bd70233ddb9d",
+        "a81cc3f32358"
       ]
     },
-    "spec/app/words.md": {
+    "spec/policy/index.md": {
       "@document": [
-        "3e8bc189fe00"
+        "ade228f04cf9"
       ],
-      "## Story: Say something": [
-        "3d1ba0054d4f"
+      "## Story: Protect credentials and enforce three vault security postures": [
+        "8051c657176c"
       ],
-      "Story: Say something / A page says hello to a name": [
-        "e3b0c44298fc",
-        "d62783d3f412"
+      "Story: Protect credentials and enforce three vault security postures / Secret credentials and master keys never cross into public state, logs, or responses": [
+        "26eabbd972b3",
+        "2a0da9765d24"
+      ],
+      "## Story: Manage capability grant lifecycle with immediate revocation and expiration": [
+        "44b38cb8503f"
+      ],
+      "Story: Manage capability grant lifecycle with immediate revocation and expiration / Grants transition monotonically to Active and terminate permanently when revoked or expired": [
+        "ed0d29cfa8ca",
+        "8705c3ac9a7e",
+        "eefb842be91a"
+      ],
+      "## Story: Authorize every vault query and append an audit record": [
+        "428f11739260"
+      ],
+      "Story: Authorize every vault query and append an audit record / Authorized queries filter strictly by grant and posture and always append an audit record": [
+        "230d58fceaff",
+        "bc2bde6f42fd",
+        "e80874e4420f"
       ]
     },
-    "spec/app/index.md": {
+    "spec/projection/index.md": {
       "@document": [
-        "608108f58342"
+        "71802fe1c306"
       ],
-      "## Story: Say hello": [
-        "d8f0f549d499"
+      "## Story: Draft PII-scrubbed projection capsules without exposing raw vault items": [
+        "a1b741183b78"
       ],
-      "Story: Say hello / A greeter holds the last name it greeted and how many greetings it gave": [
-        "01b6e1433a7b",
-        "78e25a77522e",
-        "c9d907985fcf"
+      "Story: Draft PII-scrubbed projection capsules without exposing raw vault items / Only scrubbed capsules without raw messages, third-party handles, or secrets can be drafted": [
+        "6b971c2ec0ad",
+        "a151a2217d5b"
       ],
-      "Story: Say hello / Only a name that is not empty can be greeted, and a link greets only a name not greeted last": [
-        "bdd884c9eca3",
-        "a5bf154ca475",
-        "4c8d5c0e7326"
+      "## Story: Require exact hash human approval before single external dispatch": [
+        "3d5b6a10273f"
       ],
-      "Story: Say hello / Once someone has been greeted, the greeter holds a name": [
-        "e3b0c44298fc",
-        "0e0cdba29162",
-        "4c8d5c0e7326"
+      "Story: Require exact hash human approval before single external dispatch / Editing a draft invalidates prior approval and only an exact approved hash can dispatch once": [
+        "a68ce2a8c917",
+        "501459a63a07",
+        "4efad825626d"
+      ]
+    },
+    "spec/dispatch/index.md": {
+      "@document": [
+        "6ee866ad315d"
       ],
-      "Story: Say hello / The number of greetings is never negative": [
-        "2bf06e979a4d",
-        "80d9b39629e3",
-        "4c8d5c0e7326"
+      "## Story: Register runners and caller grants while keeping credentials airgapped": [
+        "2423c8a2922f"
       ],
-      "Story: Say hello / Every step adds exactly one greeting": [
-        "e3b0c44298fc",
-        "6b7e0617d1c4",
-        "4c8d5c0e7326"
+      "Story: Register runners and caller grants while keeping credentials airgapped / Runners, caller grants, and secret credentials stay isolated and uniquely indexed": [
+        "800179b94ea5",
+        "983831545c1f"
       ],
-      "Story: Say hello / Every step says hello to the name it greeted, once": [
-        "e3b0c44298fc",
-        "cca3a047e14c",
-        "4c8d5c0e7326"
+      "## Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims": [
+        "bfd8c6c7e77a"
       ],
-      "Story: Say hello / A greeting is for the name it was given": [
-        "5e236f69ba5f",
-        "d4353377d89c",
-        "0f8a2df8da07"
+      "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims / Posture and grant rules gate queuing and claiming with strict idempotency and monotonic claim generations": [
+        "793d3ffe0614",
+        "9cd88928b52f",
+        "e908d97c5c5f"
+      ]
+    },
+    "spec/sync/index.md": {
+      "@document": [
+        "986281814945"
       ],
-      "Story: Say hello / The greeter can give a second greeting": [
-        "f7b62219fd51",
-        "c0b6b2a60a60",
-        "4c8d5c0e7326"
+      "## Story: Authorize and revoke device DIDs across personal hardware": [
+        "0c17dbd862f5"
       ],
-      "Story: Say hello / As a tally, a greeter is its count": [
-        "e3b0c44298fc",
-        "43b6420577ac",
-        "c4404bb2e91c"
+      "Story: Authorize and revoke device DIDs across personal hardware / Device DIDs are uniquely registered and revocation is permanent": [
+        "4c0c693a7883",
+        "708e78426523"
+      ],
+      "## Story: Stage, seal, and replicate encrypted HLC capsules over blind relays": [
+        "f0d2f0d8775e"
+      ],
+      "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays / Capsules progress monotonically from LocalStaged to Sealed, PushedToRelay, and RelayAcked": [
+        "086e56dcb76f",
+        "5b18f7914439",
+        "0e8e71b16bcb"
+      ],
+      "## Story: Merge out-of-order and duplicated peer capsules deterministically": [
+        "c17a24a98602"
+      ],
+      "Story: Merge out-of-order and duplicated peer capsules deterministically / Capsule set union and HLC join form a commutative, associative, idempotent join-semilattice": [
+        "91d68306345b",
+        "b2e9627ea5c7",
+        "649515006556"
+      ]
+    },
+    "spec/core/index.md": {
+      "@document": [
+        "5de1f652b529"
+      ],
+      "## Story: Align vault spaces, postures, and platform targets across core subsystems": [
+        "23eb07a96439"
+      ],
+      "Story: Align vault spaces, postures, and platform targets across core subsystems / Restricted spaces and Paranoid posture map strictly across Vault, Policy, and Dispatch": [
+        "40c90fffefbb",
+        "cdf0d9457278",
+        "f362c1582569"
       ]
     },
     "spec/index.md": {
       "@document": [
-        "b4f1b3b07f62"
+        "25ee1cf65380"
       ]
     }
   },
-  "contracts": {
-    "apps/app/src/greeting.ts": "6292c9e16ccf"
-  },
+  "contracts": {},
   "unproved": {}
 }
