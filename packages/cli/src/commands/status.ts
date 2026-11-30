@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { defineCommand } from "../runner.ts";
+import { readNodeMetadata, resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
 
 interface PackageSummary {
   readonly name: string;
@@ -9,11 +10,26 @@ interface PackageSummary {
   readonly hasGen: boolean;
 }
 
+interface VaultStatusSummary {
+  readonly dataDir: string;
+  readonly initialized: boolean;
+  readonly vaultId?: string;
+  readonly deviceDid?: string;
+  readonly posture?: string;
+  readonly encryptionAtRest?: boolean;
+  readonly itemCount?: number;
+  readonly blobCount?: number;
+  readonly peopleCount?: number;
+  readonly runnerCount?: number;
+  readonly activeGrantCount?: number;
+}
+
 interface WorkspaceStatus {
   readonly project: string;
   readonly rootGen: boolean;
   readonly specs: readonly string[];
   readonly packages: readonly PackageSummary[];
+  readonly vault?: VaultStatusSummary;
 }
 
 function readJsonRecord(filePath: string): Record<string, unknown> | undefined {
@@ -74,21 +90,31 @@ function formatStatus(status: WorkspaceStatus): readonly string[] {
     const scripts = pkg.scripts.length > 0 ? pkg.scripts.join(", ") : "-";
     lines.push(`  ${pkg.name.padEnd(nameWidth)}${pkg.path.padEnd(pathWidth)}[${scripts}]`);
   }
+  if (status.vault) {
+    lines.push(
+      `vault: ${status.vault.dataDir} initialized:${String(status.vault.initialized)} posture:${status.vault.posture ?? "-"} items:${String(status.vault.itemCount ?? 0)} blobs:${String(status.vault.blobCount ?? 0)}`,
+    );
+  }
   return lines;
 }
 
 export const statusCommand = defineCommand({
   name: "status",
-  summary: "Inspect workspace packages, specs, and generated outputs",
-  usage: "pnpm cli status [--package <name|path>] [--json]",
+  summary: "Inspect workspace packages, specs, generated outputs, and optional local vault state",
+  usage: "pnpm cli status [--package <name|path>] [--data-dir <dir>] [--json]",
   flags: {
     package: {
       kind: "string",
       short: "p",
       description: "Filter to one workspace package by name or relative path",
     },
+    "data-dir": {
+      kind: "string",
+      short: "d",
+      description: "Inspect initialized Nub Stack vault status at this directory",
+    },
   },
-  run: ({ flags }, ctx) => {
+  run: async ({ flags }, ctx) => {
     const rootManifest = readJsonRecord(path.join(ctx.rootDir, "package.json"));
     const project = typeof rootManifest?.name === "string" ? rootManifest.name : path.basename(ctx.rootDir);
     const allPackages = listWorkspacePackages(ctx.rootDir);
@@ -104,11 +130,41 @@ export const statusCommand = defineCommand({
       };
     }
 
+    let vault: VaultStatusSummary | undefined;
+    if (flags["data-dir"]) {
+      const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
+      const dbExists = fs.existsSync(path.join(dataDir, "nubstack.db"));
+      const meta = readNodeMetadata(dataDir);
+      if (!dbExists) {
+        vault = { dataDir, initialized: false };
+      } else {
+        vault = await withVaultStore(dataDir, async (store) => {
+          const stats = await runEffect(store.stats());
+          const policy = await runEffect(store.policyMachine.get());
+          const dispatch = await runEffect(store.dispatchMachine.get());
+          return {
+            dataDir,
+            initialized: true,
+            ...(meta?.vaultId ? { vaultId: meta.vaultId } : {}),
+            ...(meta?.identity.did ? { deviceDid: meta.identity.did } : {}),
+            posture: stats.posture,
+            encryptionAtRest: stats.encryptionAtRest,
+            itemCount: stats.itemCount,
+            blobCount: stats.blobCount,
+            peopleCount: stats.peopleCount,
+            runnerCount: dispatch.runners.length,
+            activeGrantCount: policy.grants.filter((g) => g.status === "GrantActive").length,
+          };
+        });
+      }
+    }
+
     const data: WorkspaceStatus = {
       project,
       rootGen: fs.existsSync(path.join(ctx.rootDir, "gen")),
       specs: listSpecs(ctx.rootDir),
       packages,
+      ...(vault !== undefined ? { vault } : {}),
     };
     return { ok: true, data, lines: formatStatus(data) };
   },

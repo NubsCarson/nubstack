@@ -1,0 +1,312 @@
+import { Dispatch, Policy, Projection, Vault } from "@nubstack/core"
+import type { ItemRecord, VaultStoreHandle } from "@nubstack/storage"
+import {
+  decodeBase64ToBytes,
+  encodeBytesToBase64,
+  nowIsoString,
+  parseJsonSafe,
+  readUtf8IfExists,
+  stringifyJson,
+  writeUtf8Atomic,
+} from "./platform.ts"
+import {
+  McpVaultBackend,
+  humanConfirmationLayer,
+  type StoredBlob,
+  type StoredDispatchPayload,
+  type StoredPersonProfile,
+  type StoredProjectionDraft,
+  type StoredVaultItem,
+} from "./backend.vibe"
+import { oauthServerStoreLayer } from "./oauth.vibe"
+
+interface SidecarPayloads {
+  readonly projections: Record<string, StoredProjectionDraft>
+  readonly dispatchPayloads: Record<string, StoredDispatchPayload>
+}
+
+function emptySidecar(): SidecarPayloads {
+  return { projections: {}, dispatchPayloads: {} }
+}
+
+function loadSidecar(sidecarPath: string): SidecarPayloads {
+  const raw = readUtf8IfExists(sidecarPath)
+  if (!raw) {
+    return emptySidecar()
+  }
+  try {
+    const parsed = parseJsonSafe(raw)
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return emptySidecar()
+    }
+    const rec = parsed as Record<string, unknown>
+    const projections = typeof rec.projections === "object" && rec.projections !== null
+      ? (rec.projections as Record<string, StoredProjectionDraft>)
+      : {}
+    const dispatchPayloads = typeof rec.dispatchPayloads === "object" && rec.dispatchPayloads !== null
+      ? (rec.dispatchPayloads as Record<string, StoredDispatchPayload>)
+      : {}
+    return { projections, dispatchPayloads }
+  } catch {
+    return emptySidecar()
+  }
+}
+
+function saveSidecar(sidecarPath: string, data: SidecarPayloads): void {
+  writeUtf8Atomic(sidecarPath, stringifyJson(data, true))
+}
+
+function itemRecordToStoredVaultItem(item: ItemRecord): StoredVaultItem {
+  let tags: readonly string[] = []
+  let mimeType = "text/plain"
+  try {
+    const meta = parseJsonSafe(item.metadataJson)
+    if (typeof meta === "object" && meta !== null && !Array.isArray(meta)) {
+      const m = meta as Record<string, unknown>
+      if (Array.isArray(m.tags)) {
+        tags = m.tags.filter((t): t is string => typeof t === "string")
+      }
+      if (typeof m.mimeType === "string" && m.mimeType.length > 0) {
+        mimeType = m.mimeType
+      }
+    }
+  } catch {
+    tags = []
+  }
+  return {
+    itemId: item.itemId,
+    threadId: item.threadId,
+    space: item.space,
+    kind: item.kind,
+    sourceId: item.sourceId,
+    sourceSeq: item.sourceSeq,
+    sensitivity: item.sensitivity,
+    blobSha256: item.blobSha256,
+    authorPersonId: item.authorPersonId,
+    title: item.title,
+    body: item.body,
+    ...(item.logicalPath !== "" ? { path: item.logicalPath } : {}),
+    mimeType,
+    tags,
+    createdAt: new Date(item.createdAt).toISOString(),
+  }
+}
+
+export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaultBackend.Shape!! {
+  const sidecarPath = `${store.layout.dataDir}/mcp-sidecar.json`
+  const emptyItems: readonly StoredVaultItem[] = []
+  const emptyProfiles: readonly StoredPersonProfile[] = []
+  const emptySidecarFallback = emptySidecar()
+
+  return {
+    effect searchItems(filter) {
+      const sinceMs = filter.since ? Date.parse(filter.since) : undefined
+      const untilMs = filter.until ? Date.parse(filter.until) : undefined
+      const hits = store.search({
+        query: filter.query,
+        ...(filter.spaces !== undefined ? { spaces: filter.spaces } : {}),
+        ...(filter.sources !== undefined ? { sources: filter.sources } : {}),
+        ...(filter.kinds !== undefined ? { kinds: filter.kinds } : {}),
+        ...(filter.personId !== undefined ? { authorPersonId: filter.personId } : {}),
+        ...(sinceMs !== undefined && !Number.isNaN(sinceMs) ? { sinceMs } : {}),
+        ...(untilMs !== undefined && !Number.isNaN(untilMs) ? { untilMs } : {}),
+        limit: filter.limit,
+      }) catch () => []
+      return hits.map((hit) => itemRecordToStoredVaultItem(hit.item))
+    },
+
+    effect getThreadItems(threadId, limit) {
+      const items = store.getThread(threadId) catch () => []
+      return items.slice(0, limit).map(itemRecordToStoredVaultItem)
+    },
+
+    effect getPersonItems(personId, limit) {
+      const items = store.getPersonTimeline(personId, limit) catch () => []
+      return items.map(itemRecordToStoredVaultItem)
+    },
+
+    effect getRecentSessions(sources, limit) {
+      const hits = store.search({
+        kinds: ["CodingSessionItem"],
+        ...(sources !== undefined && sources.length > 0 ? { sources } : {}),
+        limit,
+      }) catch () => []
+      return hits.map((hit) => itemRecordToStoredVaultItem(hit.item))
+    },
+
+    effect listAllItems() {
+      const hits = store.search({ limit: 500 }) catch () => []
+      return hits.length > 0 ? hits.map((hit) => itemRecordToStoredVaultItem(hit.item)) : emptyItems
+    },
+
+    effect putBlobData(blob) {
+      const bytes = Effect.try(() => decodeBase64ToBytes(blob.contentBase64)) catch () => new Uint8Array(0)
+      try orDie(
+        store.putBlob({
+          bytes,
+          mimeKind: blob.mimeKind,
+          ...(blob.logicalPath !== undefined ? { logicalPath: blob.logicalPath } : {}),
+        }),
+      )
+      return blob
+    },
+
+    effect getBlobData(sha256) {
+      const payload = store.getBlob(sha256) catch () => undefined
+      if (!payload) {
+        return undefined
+      }
+      const contentBase64 = Effect.try(() => encodeBytesToBase64(payload.bytes)) catch () => ""
+      const result: StoredBlob = {
+        sha256: payload.record.sha256,
+        byteSize: payload.record.byteSize,
+        mimeKind: payload.record.mimeKind,
+        contentBase64,
+        ...(payload.record.logicalPath !== "" ? { logicalPath: payload.record.logicalPath } : {}),
+      }
+      return result
+    },
+
+    effect putItemRecord(item) {
+      const existing = try orDie(store.getItem(item.itemId))
+      if (existing) {
+        return item
+      }
+      if (item.authorPersonId !== "") {
+        const author = try orDie(store.getPerson(item.authorPersonId))
+        if (!author) {
+          try orDie(store.addPerson({ personId: item.authorPersonId, displayName: item.authorPersonId }))
+        }
+      }
+      const createdAtMs = Date.parse(item.createdAt)
+      try orDie(
+        store.ingestItem({
+          itemId: item.itemId,
+          threadId: item.threadId,
+          space: item.space,
+          kind: item.kind,
+          sourceId: item.sourceId,
+          sourceSeq: item.sourceSeq,
+          blobSha256: item.blobSha256,
+          authorPersonId: item.authorPersonId,
+          title: item.title,
+          body: item.body,
+          ...(item.path !== undefined ? { logicalPath: item.path } : {}),
+          sensitivity: item.sensitivity,
+          createdAt: Number.isNaN(createdAtMs) ? Date.now() : createdAtMs,
+          metadata: { tags: item.tags, mimeType: item.mimeType },
+        }),
+      )
+      return item
+    },
+
+    effect upsertPersonProfile(profile) {
+      if (profile.personId === "") {
+        return profile
+      }
+      const existing = try orDie(store.getPerson(profile.personId))
+      if (!existing) {
+        try orDie(
+          store.addPerson({
+            personId: profile.personId,
+            displayName: profile.displayName,
+            ...(profile.notes !== undefined ? { notes: profile.notes } : {}),
+          }),
+        )
+      }
+      return profile
+    },
+
+    effect getPersonProfile(personId) {
+      const person = store.getPerson(personId) catch () => undefined
+      if (!person) {
+        return undefined
+      }
+      return {
+        personId: person.personId,
+        displayName: person.displayName,
+        ...(person.notes !== "" ? { notes: person.notes } : {}),
+      }
+    },
+
+    effect listPersonProfiles() {
+      const list = store.listPeople(false) catch () => []
+      if (list.length === 0) {
+        return emptyProfiles
+      }
+      return list.map((person) => ({
+        personId: person.personId,
+        displayName: person.displayName,
+        ...(person.notes !== "" ? { notes: person.notes } : {}),
+      }))
+    },
+
+    effect saveProjectionDraft(draft) {
+      const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
+      const next: SidecarPayloads = {
+        projections: { ...current.projections, [draft.capsuleId]: draft },
+        dispatchPayloads: current.dispatchPayloads,
+      }
+      Effect.try(() => saveSidecar(sidecarPath, next)) catch () => undefined
+      return draft
+    },
+
+    effect getProjectionDraft(capsuleId) {
+      const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
+      return current.projections[capsuleId]
+    },
+
+    effect listProjectionDrafts() {
+      const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
+      return Object.values(current.projections)
+    },
+
+    effect saveDispatchPayload(payload) {
+      const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
+      const next: SidecarPayloads = {
+        projections: current.projections,
+        dispatchPayloads: { ...current.dispatchPayloads, [payload.taskId]: payload },
+      }
+      Effect.try(() => saveSidecar(sidecarPath, next)) catch () => undefined
+      return payload
+    },
+
+    effect getDispatchPayload(taskId) {
+      const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
+      return current.dispatchPayloads[taskId]
+    },
+
+    effect updateDispatchResult(taskId, output, error) {
+      const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
+      const existing = current.dispatchPayloads[taskId]
+      if (!existing) {
+        return undefined
+      }
+      const completedAt = Effect.try(() => nowIsoString()) catch () => existing.createdAt
+      const updated: StoredDispatchPayload = {
+        ...existing,
+        ...(output !== undefined ? { output } : {}),
+        ...(error !== undefined ? { error } : {}),
+        completedAt,
+      }
+      const next: SidecarPayloads = {
+        projections: current.projections,
+        dispatchPayloads: { ...current.dispatchPayloads, [taskId]: updated },
+      }
+      Effect.try(() => saveSidecar(sidecarPath, next)) catch () => undefined
+      return updated
+    },
+  }
+}
+
+export function makeVaultStoreMcpLayer(store: VaultStoreHandle) {
+  return Layer.mergeAll(
+    Layer.succeed(Vault.Machine, store.vaultMachine),
+    Layer.succeed(Policy.Machine, store.policyMachine),
+    Layer.succeed(Projection.Machine, store.projectionMachine),
+    Layer.succeed(Dispatch.Machine, store.dispatchMachine),
+    Layer.effect(McpVaultBackend, makeStorageVaultBackend(store)),
+    humanConfirmationLayer(),
+    oauthServerStoreLayer(),
+  )
+}

@@ -1,0 +1,257 @@
+import { Dispatch, Vault } from "@nubstack/core"
+import {
+  execRunnerCommand,
+  nowIsoString,
+  sha256Hex,
+} from "./platform.ts"
+import {
+  McpVaultBackend,
+  seedVaultItem,
+} from "./backend.vibe"
+import { scrubSecretsFromText } from "./tools.vibe"
+
+export schema LocalRunnerKindAlias = "claude-code" | "codex" | "eliza" | "openclaw" | "hermes" | "custom"
+
+export function mapRunnerAliasToKind(alias: LocalRunnerKindAlias): Dispatch.RunnerKind {
+  return match (alias) {
+    when "claude-code": "RunnerClaudeCode";
+    when "codex": "RunnerCodex";
+    when "eliza": "RunnerEliza";
+    when "openclaw": "RunnerOpenClaw";
+    when "hermes": "RunnerHermes";
+    when "custom": "RunnerClaudeCode";
+  }
+}
+
+export interface LocalRunnerConfig {
+  readonly runnerId: string
+  readonly deviceDid: string
+  readonly kind: LocalRunnerKindAlias
+  readonly allowedWorkspaces: readonly string[]
+  readonly command?: string
+  readonly args?: readonly string[]
+  readonly defaultCwd?: string
+}
+
+export interface RunnerExecutionContext {
+  readonly task: Dispatch.DispatchTask
+  readonly prompt: string
+  readonly workspace: string
+  readonly runnerId: string
+  readonly generation: number
+}
+
+export interface RunnerExecutionResult {
+  readonly ok: boolean
+  readonly output: string
+  readonly error?: string
+}
+
+export type RunnerTaskExecutor = (ctx: RunnerExecutionContext) => RunnerExecutionResult!!
+
+export effect function registerLocalRunner(config: LocalRunnerConfig) {
+  const dispatch = try Dispatch.Machine
+  const current = try dispatch.get()
+  const kind = mapRunnerAliasToKind(config.kind)
+  if (current.runnerIds.includes(config.runnerId)) {
+    return Dispatch.findRunner(current.runners, config.runnerId)
+  }
+  const next = try dispatch.send({
+    type: "registerRunner",
+    runnerId: config.runnerId,
+    deviceDid: config.deviceDid,
+    kind,
+    allowedWorkspaces: [...config.allowedWorkspaces],
+  })
+  return Dispatch.findRunner(next.runners, config.runnerId)
+}
+
+export error RunnerExecFailed {
+  message: string
+}
+
+export function createCommandRunnerExecutor(config: LocalRunnerConfig): RunnerTaskExecutor {
+  return effect (ctx) => {
+    const resolvedCommand = config.command ?? (config.kind === "claude-code" ? "claude" : config.kind === "codex" ? "codex" : undefined)
+    if (!resolvedCommand || resolvedCommand.trim().length === 0) {
+      return {
+        ok: false,
+        output: "",
+        error: `Runner "${config.runnerId}" (${config.kind}) requires an explicit config.command; shell execution is disabled`,
+      }
+    }
+    const baseArgs = config.args
+      ? [...config.args]
+      : (config.kind === "claude-code" ? ["-p", ctx.prompt] : config.kind === "codex" ? ["exec", ctx.prompt] : [ctx.prompt])
+    const cwd = config.defaultCwd ?? ctx.workspace
+    const execOutcome = tryPromise({
+      try: () => execRunnerCommand(resolvedCommand, baseArgs, cwd, ctx.prompt),
+      catch: (err) => new RunnerExecFailed({ message: err instanceof Error ? err.message : String(err) }),
+    }) catch (err) => ({
+      failed: true as const,
+      message: err.message,
+    })
+    if ("failed" in execOutcome) {
+      return {
+        ok: false,
+        output: "",
+        error: scrubSecretsFromText(execOutcome.message),
+      }
+    }
+    return {
+      ok: execOutcome.exitCode === 0,
+      output: scrubSecretsFromText(execOutcome.stdout.trim() || execOutcome.stderr.trim()),
+      ...(execOutcome.exitCode !== 0 ? { error: scrubSecretsFromText(execOutcome.stderr.trim()) } : {}),
+    }
+  }
+}
+
+export interface RunnerTickOutcome {
+  readonly claimed: boolean
+  readonly taskId?: string
+  readonly status?: Dispatch.DispatchStatus
+  readonly claimGeneration?: number
+  readonly output?: string
+  readonly error?: string
+  readonly vaultItemId?: string
+}
+
+export effect function pollAndExecuteOnce(
+  config: LocalRunnerConfig,
+  executor: RunnerTaskExecutor,
+): RunnerTickOutcome!!(Dispatch.Machine | Vault.Machine | McpVaultBackend) {
+  const dispatch = try Dispatch.Machine
+  const backend = try McpVaultBackend
+  const state = try dispatch.get()
+  const claimable = state.tasks.find(
+    (task) => task.targetRunnerId === config.runnerId && Dispatch.canClaimTask(state, task.taskId, config.runnerId),
+  )
+  if (!claimable) {
+    return { claimed: false }
+  }
+
+  const afterClaim = dispatch.send({
+    type: "claimTask",
+    taskId: claimable.taskId,
+    runnerId: config.runnerId,
+  }) catch () => undefined
+  if (!afterClaim) {
+    return { claimed: false }
+  }
+
+  const claimedTask = Dispatch.findTask(afterClaim.tasks, claimable.taskId)
+  const generation = claimedTask.claimGeneration
+  const afterStart = dispatch.send({
+    type: "startTask",
+    taskId: claimedTask.taskId,
+    runnerId: config.runnerId,
+    generation,
+  }) catch () => undefined
+  if (!afterStart) {
+    dispatch.send({
+      type: "releaseClaim",
+      taskId: claimedTask.taskId,
+      runnerId: config.runnerId,
+      generation,
+    }) catch () => afterClaim
+    return { claimed: false }
+  }
+
+  const storedPayload = try backend.getDispatchPayload(claimedTask.taskId)
+  const prompt = storedPayload?.prompt ?? ""
+  const result = try executor({
+    task: Dispatch.findTask(afterStart.tasks, claimedTask.taskId),
+    prompt,
+    workspace: claimedTask.workspace,
+    runnerId: config.runnerId,
+    generation,
+  })
+
+  const sanitizedOutput = scrubSecretsFromText(result.output)
+  const sanitizedError = result.error !== undefined ? scrubSecretsFromText(result.error) : undefined
+
+  if (result.ok) {
+    const completedState = dispatch.send({
+      type: "completeTask",
+      taskId: claimedTask.taskId,
+      runnerId: config.runnerId,
+      generation,
+    }) catch () => afterStart
+    try backend.updateDispatchResult(claimedTask.taskId, sanitizedOutput, undefined)
+    const vaultState = try (try Vault.Machine).get()
+    const nextSeq = (vaultState.cursors["$dispatch-runner"] ?? vaultState.cursors["dispatch-runner"] ?? 0) + 1
+    const summaryText = `# Dispatch Result (${claimedTask.taskId})\n\nRunner: ${config.runnerId}\nWorkspace: ${claimedTask.workspace}\n\n## Prompt\n\n${prompt}\n\n## Output\n\n${sanitizedOutput}\n`
+    const summaryHash = Effect.try(() => sha256Hex(summaryText)) catch () => claimedTask.taskId
+    const vaultItemId = `dispatch-out-${summaryHash.slice(0, 12)}`
+    try seedVaultItem({
+      itemId: vaultItemId,
+      threadId: `dispatch:${claimedTask.taskId}`,
+      space: "Dev",
+      kind: "CodingSessionItem",
+      sourceId: "dispatch-runner",
+      sourceSeq: nextSeq,
+      sensitivity: "StandardLevel",
+      authorPersonId: config.runnerId,
+      authorDisplayName: config.runnerId,
+      title: `Runner ${config.runnerId} completed ${claimedTask.taskId}`,
+      body: summaryText,
+      path: `dispatch/${claimedTask.taskId}.md`,
+      mimeType: "text/markdown",
+      tags: ["dispatch", config.kind, config.runnerId],
+      createdAt: Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z",
+    })
+    const finalTask = Dispatch.findTask(completedState.tasks, claimedTask.taskId)
+    return {
+      claimed: true,
+      taskId: finalTask.taskId,
+      status: finalTask.status,
+      claimGeneration: finalTask.claimGeneration,
+      output: sanitizedOutput,
+      vaultItemId,
+    }
+  }
+
+  const failedState = dispatch.send({
+    type: "failTask",
+    taskId: claimedTask.taskId,
+    runnerId: config.runnerId,
+    generation,
+  }) catch () => afterStart
+  try backend.updateDispatchResult(claimedTask.taskId, sanitizedOutput || undefined, sanitizedError ?? "Runner execution failed")
+  const finalTask = Dispatch.findTask(failedState.tasks, claimedTask.taskId)
+  return {
+    claimed: true,
+    taskId: finalTask.taskId,
+    status: finalTask.status,
+    claimGeneration: finalTask.claimGeneration,
+    output: sanitizedOutput,
+    error: sanitizedError ?? "Runner execution failed",
+  }
+}
+
+export interface RunnerDaemonOptions {
+  readonly pollIntervalMs?: number
+  readonly maxIterations?: number
+}
+
+export effect function runRunnerDaemonLoop(
+  config: LocalRunnerConfig,
+  executor: RunnerTaskExecutor,
+  options?: RunnerDaemonOptions,
+): readonly RunnerTickOutcome[]!!(Dispatch.Machine | Vault.Machine | McpVaultBackend) {
+  const intervalMs = options?.pollIntervalMs ?? 500
+  const maxIterations = options?.maxIterations ?? 1
+  const outcomes: RunnerTickOutcome[] = []
+  let iteration = 0
+  while (iteration < maxIterations) {
+    const tick = try pollAndExecuteOnce(config, executor)
+    if (tick.claimed) {
+      outcomes.push(tick)
+    }
+    iteration += 1
+    if (iteration < maxIterations && intervalMs > 0) {
+      try sleep(Duration.millis(intervalMs))
+    }
+  }
+  return outcomes
+}

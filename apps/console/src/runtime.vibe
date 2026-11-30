@@ -1,0 +1,1341 @@
+import { Dispatch, NUBSTACK_VERSION, Policy, Projection, Vault } from "@nubstack/core"
+import { sha256Bytes, sha256Text } from "./sha256.vibe"
+
+export type GrantPresetId = "full-personal" | "dev-only" | "custom"
+
+export interface VaultItemMeta {
+  readonly itemId: string
+  readonly title: string
+  readonly snippet: string
+  readonly fileName: string
+  readonly createdAt: string
+  readonly sensitivity: Policy.Sensitivity
+}
+
+export interface PersonProfile {
+  readonly personId: string
+  readonly displayName: string
+  readonly role: string
+}
+
+export interface RunnerMeta {
+  readonly runnerId: string
+  readonly label: string
+  readonly host: string
+}
+
+export interface TaskMeta {
+  readonly taskId: string
+  readonly title: string
+  readonly callerLabel: string
+  readonly promptPreview: string
+}
+
+export interface CapsulePreview {
+  readonly capsuleId: string
+  readonly title: string
+  readonly payloadJson: string
+}
+
+export interface CredentialMeta {
+  readonly credId: string
+  readonly provider: string
+  readonly storedAt: string
+}
+
+export interface ConsoleAuditEntry {
+  readonly id: string
+  readonly category: "policy" | "vault" | "dispatch" | "projection"
+  readonly summary: string
+  readonly actor: string
+  readonly timestamp: string
+}
+
+export interface ConsoleMetadata {
+  readonly items: Readonly<Record<string, VaultItemMeta>>
+  readonly people: Readonly<Record<string, PersonProfile>>
+  readonly runners: Readonly<Record<string, RunnerMeta>>
+  readonly tasks: Readonly<Record<string, TaskMeta>>
+  readonly capsules: Readonly<Record<string, CapsulePreview>>
+  readonly credentials: Readonly<Record<string, CredentialMeta>>
+  readonly auditEvents: readonly ConsoleAuditEntry[]
+  readonly lastNotice: string
+  readonly counter: number
+}
+
+export interface ConsoleSnapshot {
+  readonly version: string
+  readonly policy: Policy.PolicyState
+  readonly vault: Vault.VaultState
+  readonly dispatch: Dispatch.DispatchState
+  readonly projection: Projection.ProjectionState
+  readonly metadata: ConsoleMetadata
+}
+
+export interface CustomGrantSpec {
+  readonly actorId: string
+  readonly trustedAgent: boolean
+  readonly allowedSpaces: readonly Policy.PolicySpace[]
+  readonly allowedSources: readonly string[]
+  readonly maxSensitivity: Policy.Sensitivity
+  readonly restrictedElevated: boolean
+}
+
+export interface DropFileInput {
+  readonly fileName: string
+  readonly mimeKind: string
+  readonly bytes: readonly number[]
+  readonly snippet: string
+  readonly space: Vault.VaultSpace
+  readonly kind: Vault.ItemKind
+  readonly sensitivity: Policy.Sensitivity
+}
+
+export interface EnqueueTaskInput {
+  readonly title: string
+  readonly callerGrantId: string
+  readonly callerLabel: string
+  readonly targetRunnerId: string
+  readonly workspace: string
+  readonly promptPreview: string
+}
+
+export const ALL_VAULT_SOURCES: readonly string[] = [
+  "files",
+  "notes",
+  "imessage",
+  "discord",
+  "telegram",
+  "email",
+  "antigravity",
+  "codex",
+  "claude-code",
+]
+
+export const ALL_POLICY_SPACES: readonly Policy.PolicySpace[] = [
+  "SpacePersonalComms",
+  "SpaceDev",
+  "SpaceFiles",
+  "SpaceNotes",
+  "SpaceRestricted",
+]
+
+export function vaultSpaceToPolicySpace(space: Vault.VaultSpace): Policy.PolicySpace {
+  return match (space) {
+    when "PersonalComms": "SpacePersonalComms";
+    when "Dev": "SpaceDev";
+    when "Files": "SpaceFiles";
+    when "Notes": "SpaceNotes";
+    when "Restricted": "SpaceRestricted";
+  }
+}
+
+export function postureToDispatchPosture(posture: Policy.VaultPosture): Dispatch.DispatchPosture {
+  return match (posture) {
+    when "OpenVault": "DispatchOpenVault";
+    when "Compartments": "DispatchCompartments";
+    when "Paranoid": "DispatchParanoid";
+  }
+}
+
+function seedPolicyState(): Policy.PolicyState {
+  let state = Policy.initial
+  state = Policy.step(state, {
+    type: "configureMasterKey",
+    keyId: "mk-mac-enclave-01",
+    secretKey: "sealed-local-hardware-enclave-key",
+  })
+  state = Policy.step(state, {
+    type: "storeCredential",
+    credId: "cred-imessage-ro",
+    secretToken: "sealed-imessage-read-cursor",
+  })
+  state = Policy.step(state, {
+    type: "storeCredential",
+    credId: "cred-discord-ro",
+    secretToken: "sealed-discord-read-token",
+  })
+  state = Policy.step(state, {
+    type: "storeCredential",
+    credId: "cred-fastmail-imap",
+    secretToken: "sealed-fastmail-imap-token",
+  })
+  state = Policy.step(state, {
+    type: "requestGrant",
+    grantId: "grant-claude-mac",
+    actorId: "Claude Code · MacBook Pro",
+    trustedAgent: true,
+    allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes"],
+    allowedSources: ["files", "notes", "antigravity", "codex", "claude-code"],
+    maxSensitivity: "StandardLevel",
+    restrictedElevated: false,
+    expiresAt: 1000,
+  })
+  state = Policy.step(state, { type: "approveGrant", grantId: "grant-claude-mac" })
+  state = Policy.step(state, { type: "activateGrant", grantId: "grant-claude-mac" })
+
+  state = Policy.step(state, {
+    type: "requestGrant",
+    grantId: "grant-antigravity-mac",
+    actorId: "Antigravity · MacBook Pro",
+    trustedAgent: true,
+    allowedSpaces: ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"],
+    allowedSources: ALL_VAULT_SOURCES.slice(),
+    maxSensitivity: "PersonalLevel",
+    restrictedElevated: false,
+    expiresAt: 1000,
+  })
+  state = Policy.step(state, { type: "approveGrant", grantId: "grant-antigravity-mac" })
+  state = Policy.step(state, { type: "activateGrant", grantId: "grant-antigravity-mac" })
+
+  state = Policy.step(state, {
+    type: "requestGrant",
+    grantId: "grant-eliza-phone",
+    actorId: "ElizaOS · iPhone",
+    trustedAgent: false,
+    allowedSpaces: ["SpacePersonalComms", "SpaceNotes", "SpaceFiles"],
+    allowedSources: ["imessage", "telegram", "email", "notes", "files"],
+    maxSensitivity: "PersonalLevel",
+    restrictedElevated: false,
+    expiresAt: 1000,
+  })
+  state = Policy.step(state, {
+    type: "requestGrant",
+    grantId: "grant-chatgpt-phone",
+    actorId: "ChatGPT · iPhone",
+    trustedAgent: false,
+    allowedSpaces: ["SpaceDev", "SpaceFiles"],
+    allowedSources: ["files", "notes", "codex", "claude-code"],
+    maxSensitivity: "StandardLevel",
+    restrictedElevated: false,
+    expiresAt: 1000,
+  })
+
+  state = Policy.step(state, {
+    type: "executeQuery",
+    grantId: "grant-antigravity-mac",
+    queryHash: sha256Text("boot-sync:shaw"),
+    candidates: [
+      { itemId: "item-imessage-01", space: "SpacePersonalComms", sourceId: "imessage", sensitivity: "PersonalLevel" },
+      { itemId: "item-note-01", space: "SpaceNotes", sourceId: "notes", sensitivity: "StandardLevel" },
+    ],
+    humanConfirmed: true,
+  })
+  return state
+}
+
+function seedVaultAndMeta(): { readonly vault: Vault.VaultState; readonly items: Record<string, VaultItemMeta>; readonly people: Record<string, PersonProfile> } {
+  let state = Vault.initial
+  state = Vault.step(state, { type: "addPerson", personId: "person-nubs" })
+  state = Vault.step(state, { type: "addPerson", personId: "person-shaw" })
+  state = Vault.step(state, { type: "addPerson", personId: "person-shaw-tg" })
+  state = Vault.step(state, { type: "addPerson", personId: "person-eliza" })
+
+  state = Vault.step(state, { type: "linkIdentity", namespace: "imessage", handle: "nubs@icloud.com", personId: "person-nubs" })
+  state = Vault.step(state, { type: "linkIdentity", namespace: "github", handle: "NubsCarson", personId: "person-nubs" })
+  state = Vault.step(state, { type: "linkIdentity", namespace: "imessage", handle: "+1-415-555-0194", personId: "person-shaw" })
+  state = Vault.step(state, { type: "linkIdentity", namespace: "discord", handle: "shawmakesmagic", personId: "person-shaw" })
+  state = Vault.step(state, { type: "linkIdentity", namespace: "email", handle: "shaw@elizaos.ai", personId: "person-shaw" })
+  state = Vault.step(state, { type: "linkIdentity", namespace: "telegram", handle: "@shaw_dev", personId: "person-shaw-tg" })
+  state = Vault.step(state, { type: "linkIdentity", namespace: "discord", handle: "eliza-core", personId: "person-eliza" })
+
+  state = Vault.step(state, { type: "addEdge", fromPersonId: "person-nubs", toPersonId: "person-shaw", relation: "collaborator" })
+  state = Vault.step(state, { type: "addEdge", fromPersonId: "person-nubs", toPersonId: "person-eliza", relation: "operator" })
+  state = Vault.step(state, { type: "addEdge", fromPersonId: "person-shaw-tg", toPersonId: "person-eliza", relation: "maintainer" })
+
+  const seedDocs: readonly {
+    readonly itemId: string
+    readonly threadId: string
+    readonly space: Vault.VaultSpace
+    readonly kind: Vault.ItemKind
+    readonly sourceId: string
+    readonly sourceSeq: number
+    readonly authorPersonId: string
+    readonly mimeKind: string
+    readonly body: string
+    readonly title: string
+    readonly fileName: string
+    readonly createdAt: string
+    readonly sensitivity: Policy.Sensitivity
+  }[] = [
+    {
+      itemId: "item-file-01",
+      threadId: "thread-files-arch",
+      space: "Files",
+      kind: "FileItem",
+      sourceId: "files",
+      sourceSeq: 1,
+      authorPersonId: "person-nubs",
+      mimeKind: "application/pdf",
+      body: "Nub Stack Local NAS Architecture Blueprint v1 — Content-addressed SHA-256 blobs with SQLite FTS5 mirror.",
+      title: "Nub-Stack-Architecture.pdf",
+      fileName: "Nub-Stack-Architecture.pdf",
+      createdAt: "Today 09:12",
+      sensitivity: "StandardLevel",
+    },
+    {
+      itemId: "item-note-01",
+      threadId: "thread-notes-roadmap",
+      space: "Notes",
+      kind: "NoteItem",
+      sourceId: "notes",
+      sourceSeq: 1,
+      authorPersonId: "person-nubs",
+      mimeKind: "text/markdown",
+      body: "# Weekly Focus\nShip the zero-trust airgap console, merge Shaw's Telegram identity, and review The Network projection capsules.",
+      title: "weekly-focus.md",
+      fileName: "weekly-focus.md",
+      createdAt: "Today 10:05",
+      sensitivity: "StandardLevel",
+    },
+    {
+      itemId: "item-imessage-01",
+      threadId: "thread-imsg-shaw",
+      space: "PersonalComms",
+      kind: "MessageItem",
+      sourceId: "imessage",
+      sourceSeq: 1,
+      authorPersonId: "person-shaw",
+      mimeKind: "text/plain",
+      body: "Down to pair on the local ElizaOS bridge right after coffee in SF — ping me on Discord or Telegram too.",
+      title: "iMessage · Shaw",
+      fileName: "imessage-shaw-01.txt",
+      createdAt: "Today 11:24",
+      sensitivity: "PersonalLevel",
+    },
+    {
+      itemId: "item-discord-01",
+      threadId: "thread-discord-core",
+      space: "PersonalComms",
+      kind: "MessageItem",
+      sourceId: "discord",
+      sourceSeq: 1,
+      authorPersonId: "person-shaw",
+      mimeKind: "text/plain",
+      body: "Confirmed the read-only connector cursors never regress; MCP Streamable HTTP works cleanly from phone clients.",
+      title: "Discord #nubstack · Shaw",
+      fileName: "discord-core-01.txt",
+      createdAt: "Today 12:10",
+      sensitivity: "PersonalLevel",
+    },
+    {
+      itemId: "item-telegram-01",
+      threadId: "thread-tg-shaw",
+      space: "PersonalComms",
+      kind: "MessageItem",
+      sourceId: "telegram",
+      sourceSeq: 1,
+      authorPersonId: "person-shaw-tg",
+      mimeKind: "text/plain",
+      body: "Sending over the MatchProfile schema notes for The Network projection gate — zero raw messages allowed.",
+      title: "Telegram · @shaw_dev",
+      fileName: "telegram-shaw-01.txt",
+      createdAt: "Today 12:48",
+      sensitivity: "PersonalLevel",
+    },
+    {
+      itemId: "item-email-01",
+      threadId: "thread-mail-network",
+      space: "PersonalComms",
+      kind: "EmailItem",
+      sourceId: "email",
+      sourceSeq: 1,
+      authorPersonId: "person-shaw",
+      mimeKind: "message/rfc822",
+      body: "Subject: Local-first vault sync relay notes — HLC capsules replicate over blind relays with full E2EE.",
+      title: "Email · Local-first vault sync relay notes",
+      fileName: "email-sync-relay.eml",
+      createdAt: "Today 13:15",
+      sensitivity: "PersonalLevel",
+    },
+    {
+      itemId: "item-agy-01",
+      threadId: "thread-agy-spec",
+      space: "Dev",
+      kind: "CodingSessionItem",
+      sourceId: "antigravity",
+      sourceSeq: 1,
+      authorPersonId: "person-nubs",
+      mimeKind: "text/markdown",
+      body: "Antigravity session: Verified 313/313 Dafny obligations across vault, policy, projection, dispatch, and sync specs.",
+      title: "Antigravity · Dafny Proof Pass",
+      fileName: "antigravity-proofs.md",
+      createdAt: "Today 14:02",
+      sensitivity: "StandardLevel",
+    },
+    {
+      itemId: "item-codex-01",
+      threadId: "thread-codex-sqlite",
+      space: "Dev",
+      kind: "CodingSessionItem",
+      sourceId: "codex",
+      sourceSeq: 1,
+      authorPersonId: "person-eliza",
+      mimeKind: "text/markdown",
+      body: "Codex session: Indexed SQLite WAL + FTS5 tables with SHA-256 content-addressed blob deduplication.",
+      title: "Codex · SQLite FTS5 Indexer",
+      fileName: "codex-fts5.md",
+      createdAt: "Today 14:28",
+      sensitivity: "StandardLevel",
+    },
+    {
+      itemId: "item-claude-01",
+      threadId: "thread-claude-mcp",
+      space: "Dev",
+      kind: "CodingSessionItem",
+      sourceId: "claude-code",
+      sourceSeq: 1,
+      authorPersonId: "person-nubs",
+      mimeKind: "text/markdown",
+      body: "Claude Code session: Wired OAuth 2.1 Streamable HTTP MCP endpoint and SKILL.md discovery route.",
+      title: "Claude Code · MCP Bridge",
+      fileName: "claude-code-mcp.md",
+      createdAt: "Today 15:11",
+      sensitivity: "StandardLevel",
+    },
+    {
+      itemId: "item-restricted-01",
+      threadId: "thread-restricted-tax",
+      space: "Restricted",
+      kind: "FileItem",
+      sourceId: "files",
+      sourceSeq: 2,
+      authorPersonId: "person-nubs",
+      mimeKind: "application/pdf",
+      body: "Restricted hardware recovery checklist — requires explicit Restricted space elevation.",
+      title: "Recovery-Checklist-2026.pdf",
+      fileName: "Recovery-Checklist-2026.pdf",
+      createdAt: "Today 15:40",
+      sensitivity: "RestrictedLevel",
+    },
+  ]
+
+  const items: Record<string, VaultItemMeta> = {}
+  for (const doc of seedDocs) {
+    const digest = sha256Text(doc.body)
+    state = Vault.step(state, {
+      type: "putBlob",
+      sha256: digest,
+      byteSize: doc.body.length,
+      mimeKind: doc.mimeKind,
+    })
+    state = Vault.step(state, {
+      type: "ingestItem",
+      itemId: doc.itemId,
+      threadId: doc.threadId,
+      space: doc.space,
+      kind: doc.kind,
+      sourceId: doc.sourceId,
+      sourceSeq: doc.sourceSeq,
+      blobSha256: digest,
+      authorPersonId: doc.authorPersonId,
+    })
+    items[doc.itemId] = {
+      itemId: doc.itemId,
+      title: doc.title,
+      snippet: doc.body,
+      fileName: doc.fileName,
+      createdAt: doc.createdAt,
+      sensitivity: doc.sensitivity,
+    }
+  }
+
+  const people: Record<string, PersonProfile> = {
+    "person-nubs": { personId: "person-nubs", displayName: "Nubs", role: "Vault Owner" },
+    "person-shaw": { personId: "person-shaw", displayName: "Shaw", role: "Core Collaborator" },
+    "person-shaw-tg": { personId: "person-shaw-tg", displayName: "Shaw (Telegram)", role: "Unmerged Handle" },
+    "person-eliza": { personId: "person-eliza", displayName: "Eliza Core", role: "Local Agent Identity" },
+  }
+
+  return { vault: state, items, people }
+}
+
+function seedDispatchState(): Dispatch.DispatchState {
+  let state = Dispatch.initial
+  state = Dispatch.step(state, {
+    type: "registerRunner",
+    runnerId: "claude-mac",
+    deviceDid: "did:key:z6MkMacBookProLocal",
+    kind: "RunnerClaudeCode",
+    allowedWorkspaces: ["nubstack", "eliza-ios", "notes"],
+  })
+  state = Dispatch.step(state, {
+    type: "registerRunner",
+    runnerId: "codex-mac",
+    deviceDid: "did:key:z6MkMacBookProLocal",
+    kind: "RunnerCodex",
+    allowedWorkspaces: ["nubstack", "console"],
+  })
+  state = Dispatch.step(state, {
+    type: "registerRunner",
+    runnerId: "claude-vps",
+    deviceDid: "did:key:z6MkHetznerRelayVps",
+    kind: "RunnerClaudeCode",
+    allowedWorkspaces: ["relay-node", "nubstack"],
+  })
+  state = Dispatch.step(state, {
+    type: "registerRunner",
+    runnerId: "eliza-phone",
+    deviceDid: "did:key:z6MkIphone16Pro",
+    kind: "RunnerEliza",
+    allowedWorkspaces: ["mobile-inbox", "notes"],
+  })
+
+  state = Dispatch.step(state, {
+    type: "registerDispatchGrant",
+    grantId: "grant-phone-chatgpt",
+    trusted: false,
+    dispatchEnabled: true,
+    allowedRunners: ["eliza-phone"],
+  })
+  state = Dispatch.step(state, {
+    type: "registerDispatchGrant",
+    grantId: "grant-mac-antigravity",
+    trusted: true,
+    dispatchEnabled: true,
+    allowedRunners: ["claude-mac", "codex-mac", "claude-vps", "eliza-phone"],
+  })
+
+  state = Dispatch.step(state, {
+    type: "enqueueTask",
+    taskId: "task-phone-01",
+    callerGrantId: "grant-phone-chatgpt",
+    targetRunnerId: "claude-mac",
+    workspace: "nubstack",
+    idempotencyKey: "idem-phone-claude-mac-01",
+  })
+  state = Dispatch.step(state, {
+    type: "enqueueTask",
+    taskId: "task-vps-02",
+    callerGrantId: "grant-mac-antigravity",
+    targetRunnerId: "claude-vps",
+    workspace: "relay-node",
+    idempotencyKey: "idem-agy-claude-vps-02",
+  })
+  state = Dispatch.step(state, {
+    type: "enqueueTask",
+    taskId: "task-mac-00",
+    callerGrantId: "grant-mac-antigravity",
+    targetRunnerId: "codex-mac",
+    workspace: "nubstack",
+    idempotencyKey: "idem-agy-codex-mac-00",
+  })
+  state = Dispatch.step(state, { type: "claimTask", taskId: "task-mac-00", runnerId: "codex-mac" })
+  state = Dispatch.step(state, { type: "startTask", taskId: "task-mac-00", runnerId: "codex-mac", generation: 1 })
+  state = Dispatch.step(state, { type: "completeTask", taskId: "task-mac-00", runnerId: "codex-mac", generation: 1 })
+
+  return state
+}
+
+function seedProjectionAndMeta(): { readonly projection: Projection.ProjectionState; readonly capsules: Record<string, CapsulePreview> } {
+  const cleanScrub: Projection.ScrubAttestation = {
+    containsRawMessages: false,
+    containsThirdPartyHandles: false,
+    containsSecrets: false,
+  }
+  const matchPayload = JSON.stringify(
+    {
+      schema: "the-network.match-profile.v1",
+      builderFocus: ["local-first-ai", "verified-systems", "personal-agents"],
+      region: "San Francisco Bay Area",
+      collaborationStyle: "Async specs + deep pairing sprints",
+      openTo: ["founders", "systems-engineers", "protocol-researchers"],
+    },
+    null,
+    2,
+  )
+  const availabilityPayload = JSON.stringify(
+    {
+      schema: "the-network.availability.v1",
+      timezone: "America/Los_Angeles",
+      windows: ["Tue 14:00-17:00", "Thu 10:00-12:30"],
+      maxIntrosPerWeek: 2,
+      format: "25-min coffee or voice call",
+    },
+    null,
+    2,
+  )
+  const redLinesPayload = JSON.stringify(
+    {
+      schema: "the-network.red-lines.v1",
+      forbidRawMessageExport: true,
+      forbidThirdPartyHandles: true,
+      requireDoubleOptIn: true,
+      excludeTopics: ["cold-recruiting", "unverified-token-pitches"],
+    },
+    null,
+    2,
+  )
+
+  const matchHash = sha256Text(matchPayload)
+  const availHash = sha256Text(availabilityPayload)
+  const redHash = sha256Text(redLinesPayload)
+
+  let state = Projection.initial
+  state = Projection.step(state, {
+    type: "bufferRawItem",
+    rawItem: "private-vault-context-never-disclosed",
+  })
+  state = Projection.step(state, {
+    type: "draftCapsule",
+    capsuleId: "cap-match-01",
+    targetApp: "the-network.app",
+    kind: "MatchProfile",
+    contentHash: matchHash,
+    scrub: cleanScrub,
+  })
+  state = Projection.step(state, {
+    type: "draftCapsule",
+    capsuleId: "cap-avail-02",
+    targetApp: "the-network.app",
+    kind: "Availability",
+    contentHash: availHash,
+    scrub: cleanScrub,
+  })
+  state = Projection.step(state, {
+    type: "draftCapsule",
+    capsuleId: "cap-redlines-03",
+    targetApp: "the-network.app",
+    kind: "RedLines",
+    contentHash: redHash,
+    scrub: cleanScrub,
+  })
+  state = Projection.step(state, {
+    type: "approveCapsule",
+    capsuleId: "cap-redlines-03",
+    previewedHash: redHash,
+  })
+
+  return {
+    projection: state,
+    capsules: {
+      "cap-match-01": { capsuleId: "cap-match-01", title: "Builder Match Profile", payloadJson: matchPayload },
+      "cap-avail-02": { capsuleId: "cap-avail-02", title: "Weekly Intro Windows", payloadJson: availabilityPayload },
+      "cap-redlines-03": { capsuleId: "cap-redlines-03", title: "Hard Privacy Red Lines", payloadJson: redLinesPayload },
+    },
+  }
+}
+
+function seedMetadata(
+  vaultItems: Record<string, VaultItemMeta>,
+  people: Record<string, PersonProfile>,
+  capsules: Record<string, CapsulePreview>,
+): ConsoleMetadata {
+  return {
+    items: vaultItems,
+    people,
+    runners: {
+      "claude-mac": { runnerId: "claude-mac", label: "Claude Code · Mac", host: "macbook-pro.local" },
+      "codex-mac": { runnerId: "codex-mac", label: "Codex · Mac", host: "macbook-pro.local" },
+      "claude-vps": { runnerId: "claude-vps", label: "Claude Code · VPS", host: "relay-01.hetzner" },
+      "eliza-phone": { runnerId: "eliza-phone", label: "ElizaOS · iPhone", host: "iphone-16-pro.local" },
+    },
+    tasks: {
+      "task-phone-01": {
+        taskId: "task-phone-01",
+        title: "Run Vitest & fix MCP pagination edge case",
+        callerLabel: "Phone ChatGPT",
+        promptPreview: "Check packages/mcp cursor pagination and run pnpm test in nubstack workspace.",
+      },
+      "task-vps-02": {
+        taskId: "task-vps-02",
+        title: "Verify blind relay E2EE capsule health",
+        callerLabel: "Antigravity · Mac",
+        promptPreview: "Confirm relay-node HLC checkpoint latency and zero unencrypted payloads.",
+      },
+      "task-mac-00": {
+        taskId: "task-mac-00",
+        title: "Rebuild SQLite FTS5 vector mirror",
+        callerLabel: "Antigravity · Mac",
+        promptPreview: "Re-index local Markdown mirror into node:sqlite FTS5 tables.",
+      },
+    },
+    capsules,
+    credentials: {
+      "cred-imessage-ro": { credId: "cred-imessage-ro", provider: "iMessage (Read-Only)", storedAt: "Boot · Enclave" },
+      "cred-discord-ro": { credId: "cred-discord-ro", provider: "Discord (Read-Only)", storedAt: "Boot · Enclave" },
+      "cred-fastmail-imap": { credId: "cred-fastmail-imap", provider: "Fastmail IMAP", storedAt: "Boot · Enclave" },
+    },
+    auditEvents: [
+      {
+        id: "evt-1",
+        category: "policy",
+        summary: "Local hardware master key mk-mac-enclave-01 sealed at boot",
+        actor: "Airgap Daemon",
+        timestamp: "09:00",
+      },
+      {
+        id: "evt-2",
+        category: "dispatch",
+        summary: "Remote task task-phone-01 queued pending human approval (Phone ChatGPT -> claude-mac)",
+        actor: "Dispatch Relay",
+        timestamp: "14:52",
+      },
+      {
+        id: "evt-3",
+        category: "projection",
+        summary: "Scrubbed MatchProfile capsule cap-match-01 drafted for the-network.app (0 raw data)",
+        actor: "Projection Gate",
+        timestamp: "15:18",
+      },
+    ],
+    lastNotice: "Local airgap active on Compartments posture",
+    counter: 10,
+  }
+}
+
+export service ConsoleMetaStore {
+  static readonly key = "@nubstack/console/ConsoleMetaStore"
+  readonly ref: SubscriptionRef.SubscriptionRef<ConsoleMetadata>
+}
+
+export effect function readSnapshot(): ConsoleSnapshot!!(
+  Policy.Machine | Vault.Machine | Dispatch.Machine | Projection.Machine | ConsoleMetaStore
+) {
+  const policyMachine = try Policy.Machine
+  const vaultMachine = try Vault.Machine
+  const dispatchMachine = try Dispatch.Machine
+  const projectionMachine = try Projection.Machine
+  const metaStore = try ConsoleMetaStore
+  return {
+    version: NUBSTACK_VERSION,
+    policy: try policyMachine.get(),
+    vault: try vaultMachine.get(),
+    dispatch: try dispatchMachine.get(),
+    projection: try projectionMachine.get(),
+    metadata: try SubscriptionRef.get(metaStore.ref),
+  }
+}
+
+effect function appendConsoleAudit(
+  category: ConsoleAuditEntry["category"],
+  summary: string,
+  actor: string,
+  notice: string,
+): number!!ConsoleMetaStore {
+  const metaStore = try ConsoleMetaStore
+  return try SubscriptionRef.modify(metaStore.ref, (current) => {
+    const nextCounter = current.counter + 1
+    const entry: ConsoleAuditEntry = {
+      id: `evt-${nextCounter}`,
+      category,
+      summary,
+      actor,
+      timestamp: `T+${nextCounter}`,
+    }
+    const nextMeta: ConsoleMetadata = {
+      ...current,
+      auditEvents: [entry, ...current.auditEvents],
+      lastNotice: notice,
+      counter: nextCounter,
+    }
+    return [nextCounter, nextMeta] as const
+  })
+}
+
+effect function sendPolicy(event: Policy.Event): Policy.PolicyState!!Policy.Machine {
+  const m = try Policy.Machine
+  const cur = try m.get()
+  if (!Policy.enabled(cur, event)) return cur
+  return m.send(event) catch () => cur
+}
+
+effect function sendVault(event: Vault.Event): Vault.VaultState!!Vault.Machine {
+  const m = try Vault.Machine
+  const cur = try m.get()
+  if (!Vault.enabled(cur, event)) return cur
+  return m.send(event) catch () => cur
+}
+
+effect function sendDispatch(event: Dispatch.Event): Dispatch.DispatchState!!Dispatch.Machine {
+  const m = try Dispatch.Machine
+  const cur = try m.get()
+  if (!Dispatch.enabled(cur, event)) return cur
+  return m.send(event) catch () => cur
+}
+
+effect function sendProjection(event: Projection.Event): Projection.ProjectionState!!Projection.Machine {
+  const m = try Projection.Machine
+  const cur = try m.get()
+  if (!Projection.enabled(cur, event)) return cur
+  return m.send(event) catch () => cur
+}
+
+export effect function switchVaultPosture(nextPosture: Policy.VaultPosture) {
+  const policyMachine = try Policy.Machine
+  const currentPolicy = try policyMachine.get()
+  if (nextPosture === "Paranoid" && (!currentPolicy.encryptionAtRest || currentPolicy.masterKeyId === "")) {
+    try sendPolicy({
+      type: "configureMasterKey",
+      keyId: "mk-mac-enclave-01",
+      secretKey: "sealed-local-hardware-enclave-key",
+    })
+  }
+  try sendPolicy({ type: "setPosture", nextPosture })
+  try sendDispatch({ type: "setDispatchPosture", nextPosture: postureToDispatchPosture(nextPosture) })
+  try appendConsoleAudit("policy", `Security posture set to ${nextPosture}`, "Operator", `Posture switched to ${nextPosture}`)
+  return try readSnapshot()
+}
+
+export effect function approveGrantWithPreset(grantId: string, preset: GrantPresetId) {
+  const policyMachine = try Policy.Machine
+  const metaStore = try ConsoleMetaStore
+  const current = try policyMachine.get()
+  const existing = Policy.findGrant(current.grants, grantId)
+  if (existing.grantId === "" || existing.status !== "GrantPending") {
+    return try readSnapshot()
+  }
+  if (preset === "custom") {
+    try sendPolicy({ type: "approveGrant", grantId })
+    try sendPolicy({ type: "activateGrant", grantId })
+    try appendConsoleAudit(
+      "policy",
+      `Approved ${existing.actorId} with requested custom scope`,
+      "Operator",
+      `Activated ${existing.actorId}`,
+    )
+    return try readSnapshot()
+  }
+
+  const nextCounter = try SubscriptionRef.modify(metaStore.ref, (m) => [m.counter + 1, { ...m, counter: m.counter + 1 }] as const)
+  const newGrantId = `${grantId}-${preset}-${nextCounter}`
+  const isFullPersonal = preset === "full-personal"
+  const allowedSpaces: Policy.PolicySpace[] = isFullPersonal
+    ? ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"]
+    : ["SpaceDev", "SpaceFiles"]
+  const allowedSources: string[] = isFullPersonal
+    ? ALL_VAULT_SOURCES.slice()
+    : ["files", "notes", "antigravity", "codex", "claude-code"]
+  const maxSensitivity: Policy.Sensitivity = isFullPersonal ? "PersonalLevel" : "StandardLevel"
+
+  try sendPolicy({ type: "revokeGrant", grantId })
+  try sendPolicy({
+    type: "requestGrant",
+    grantId: newGrantId,
+    actorId: existing.actorId,
+    trustedAgent: isFullPersonal,
+    allowedSpaces,
+    allowedSources,
+    maxSensitivity,
+    restrictedElevated: false,
+    expiresAt: current.clock + 1000,
+  })
+  try sendPolicy({ type: "approveGrant", grantId: newGrantId })
+  try sendPolicy({ type: "activateGrant", grantId: newGrantId })
+  try appendConsoleAudit(
+    "policy",
+    `Approved ${existing.actorId} with ${isFullPersonal ? "Full Personal" : "Dev Only"} preset`,
+    "Operator",
+    `Activated ${existing.actorId} (${isFullPersonal ? "Full Personal" : "Dev Only"})`,
+  )
+  return try readSnapshot()
+}
+
+export effect function issueCustomGrant(spec: CustomGrantSpec) {
+  const actorId = spec.actorId.trim()
+  if (actorId === "" || spec.allowedSpaces.length === 0) {
+    return try readSnapshot()
+  }
+  const policyMachine = try Policy.Machine
+  const metaStore = try ConsoleMetaStore
+  const current = try policyMachine.get()
+  const nextCounter = try SubscriptionRef.modify(metaStore.ref, (m) => [m.counter + 1, { ...m, counter: m.counter + 1 }] as const)
+  const grantId = `grant-custom-${nextCounter}`
+  const sources = spec.allowedSources.length > 0 ? spec.allowedSources.slice() : ALL_VAULT_SOURCES.slice()
+  try sendPolicy({
+    type: "requestGrant",
+    grantId,
+    actorId,
+    trustedAgent: spec.trustedAgent,
+    allowedSpaces: spec.allowedSpaces.slice(),
+    allowedSources: sources,
+    maxSensitivity: spec.maxSensitivity,
+    restrictedElevated: spec.restrictedElevated,
+    expiresAt: current.clock + 1000,
+  })
+  try sendPolicy({ type: "approveGrant", grantId })
+  try sendPolicy({ type: "activateGrant", grantId })
+  try appendConsoleAudit("policy", `Issued active grant ${grantId} for ${actorId}`, "Operator", `Grant issued for ${actorId}`)
+  return try readSnapshot()
+}
+
+export effect function revokeSingleGrant(grantId: string) {
+  const policyMachine = try Policy.Machine
+  const currentPolicy = try policyMachine.get()
+  const target = Policy.findGrant(currentPolicy.grants, grantId)
+  try sendPolicy({ type: "revokeGrant", grantId })
+  try sendDispatch({ type: "revokeDispatchGrant", grantId })
+  try appendConsoleAudit(
+    "policy",
+    `Revoked grant ${grantId}${target.actorId !== "" ? ` (${target.actorId})` : ""}`,
+    "Operator",
+    `Revoked ${target.actorId !== "" ? target.actorId : grantId}`,
+  )
+  return try readSnapshot()
+}
+
+export effect function triggerKillSwitch() {
+  const policyMachine = try Policy.Machine
+  const dispatchMachine = try Dispatch.Machine
+  const currentPolicy = try policyMachine.get()
+  let revokedCount = 0
+  for (const grant of currentPolicy.grants) {
+    if (Policy.enabled(try policyMachine.get(), { type: "revokeGrant", grantId: grant.grantId })) {
+      try sendPolicy({ type: "revokeGrant", grantId: grant.grantId })
+      revokedCount++
+    }
+  }
+  const currentDispatch = try dispatchMachine.get()
+  for (const dGrant of currentDispatch.grants) {
+    try sendDispatch({ type: "revokeDispatchGrant", grantId: dGrant.grantId })
+  }
+  for (const task of currentDispatch.tasks) {
+    try sendDispatch({ type: "cancelTask", taskId: task.taskId })
+  }
+  try appendConsoleAudit(
+    "policy",
+    `KILL SWITCH activated: revoked ${revokedCount} agent grants and cancelled active dispatch tasks`,
+    "Operator",
+    `Kill Switch: ${revokedCount} grants revoked immediately`,
+  )
+  return try readSnapshot()
+}
+
+export effect function storeIsolatedCredential(credIdRaw: string, providerRaw: string, secretToken: string) {
+  const credId = credIdRaw.trim()
+  const provider = providerRaw.trim()
+  if (credId === "" || secretToken.trim() === "") {
+    return try readSnapshot()
+  }
+  const policyMachine = try Policy.Machine
+  const metaStore = try ConsoleMetaStore
+  const current = try policyMachine.get()
+  if (!Policy.enabled(current, { type: "storeCredential", credId, secretToken })) {
+    return try readSnapshot()
+  }
+  try sendPolicy({ type: "storeCredential", credId, secretToken })
+  try SubscriptionRef.update(metaStore.ref, (m) => ({
+    ...m,
+    credentials: {
+      ...m.credentials,
+      [credId]: {
+        credId,
+        provider: provider !== "" ? provider : credId,
+        storedAt: `Sealed · T+${m.counter + 1}`,
+      },
+    },
+  }))
+  try appendConsoleAudit(
+    "policy",
+    `Stored opaque credential ${credId} in isolated local keyring (secret never exposed)`,
+    "Operator",
+    `Credential ${credId} sealed locally`,
+  )
+  return try readSnapshot()
+}
+
+export effect function configureLocalMasterKey(keyIdRaw: string, secretKey: string) {
+  const keyId = keyIdRaw.trim()
+  if (keyId === "" || secretKey.trim() === "") {
+    return try readSnapshot()
+  }
+  const policyMachine = try Policy.Machine
+  const current = try policyMachine.get()
+  if (Policy.enabled(current, { type: "configureMasterKey", keyId, secretKey })) {
+    try sendPolicy({ type: "configureMasterKey", keyId, secretKey })
+    try appendConsoleAudit(
+      "policy",
+      `Rotated at-rest encryption master key to ${keyId}`,
+      "Operator",
+      `Master key ${keyId} active`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function runAuditedVaultQuery(grantId: string, queryText: string, humanConfirmed: boolean) {
+  const policyMachine = try Policy.Machine
+  const vaultMachine = try Vault.Machine
+  const metaStore = try ConsoleMetaStore
+  const currentPolicy = try policyMachine.get()
+  const currentVault = try vaultMachine.get()
+  const meta = try SubscriptionRef.get(metaStore.ref)
+  const normalized = queryText.trim().toLowerCase()
+  const matched = currentVault.items.filter((item) => {
+    if (normalized === "") return true
+    const itemMeta = meta.items[item.itemId]
+    const author = meta.people[item.authorPersonId]
+    const haystack = [
+      item.itemId,
+      item.sourceId,
+      item.space,
+      itemMeta?.title ?? "",
+      itemMeta?.snippet ?? "",
+      author?.displayName ?? "",
+    ]
+      .join(" ")
+      .toLowerCase()
+    return haystack.includes(normalized)
+  })
+  const candidates: Policy.QueryCandidate[] = matched.map((item) => ({
+    itemId: item.itemId,
+    space: vaultSpaceToPolicySpace(item.space),
+    sourceId: item.sourceId,
+    sensitivity: meta.items[item.itemId]?.sensitivity ?? "StandardLevel",
+  }))
+  const queryHash = sha256Text(`${grantId}:${queryText.trim() || "*"}:${currentPolicy.auditLog.length + 1}`)
+  if (Policy.enabled(currentPolicy, { type: "executeQuery", grantId, queryHash, candidates, humanConfirmed })) {
+    const nextPolicy = try sendPolicy({ type: "executeQuery", grantId, queryHash, candidates, humanConfirmed })
+    try appendConsoleAudit(
+      "policy",
+      `Audited query (${queryText.trim() || "*"}) under ${grantId}: ${nextPolicy.lastDeliveredItemIds.length}/${candidates.length} permitted`,
+      grantId,
+      `Query audited: ${nextPolicy.lastDeliveredItemIds.length} items permitted`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function dropFileToVault(input: DropFileInput) {
+  const fileName = input.fileName.trim()
+  if (fileName === "") {
+    return try readSnapshot()
+  }
+  const vaultMachine = try Vault.Machine
+  const metaStore = try ConsoleMetaStore
+  const currentVault = try vaultMachine.get()
+  const digest = sha256Bytes(input.bytes)
+  const existed = currentVault.blobHashes.includes(digest)
+  const mimeKind = input.mimeKind.trim() !== "" ? input.mimeKind.trim() : "application/octet-stream"
+  try sendVault({ type: "putBlob", sha256: digest, byteSize: input.bytes.length, mimeKind })
+  const nextCounter = try SubscriptionRef.modify(metaStore.ref, (m) => [m.counter + 1, { ...m, counter: m.counter + 1 }] as const)
+  const sourceId = input.kind === "NoteItem" ? "notes" : "files"
+  const afterBlob = try vaultMachine.get()
+  const prevSeq = afterBlob.cursors[`$${sourceId}`] ?? 0
+  const nextSeq = prevSeq + 1
+  const itemId = `item-drop-${nextCounter}`
+  const threadId = `thread-drop-${sourceId}`
+  const ingestEvent: Vault.Event = {
+    type: "ingestItem",
+    itemId,
+    threadId,
+    space: input.space,
+    kind: input.kind,
+    sourceId,
+    sourceSeq: nextSeq,
+    blobSha256: digest,
+    authorPersonId: "person-nubs",
+  }
+  if (Vault.enabled(afterBlob, ingestEvent)) {
+    try sendVault(ingestEvent)
+    try SubscriptionRef.update(metaStore.ref, (m) => ({
+      ...m,
+      items: {
+        ...m.items,
+        [itemId]: {
+          itemId,
+          title: fileName,
+          snippet: input.snippet.trim() !== "" ? input.snippet.trim() : `${fileName} (${input.bytes.length} bytes)`,
+          fileName,
+          createdAt: "Just now",
+          sensitivity: input.sensitivity,
+        },
+      },
+    }))
+    try appendConsoleAudit(
+      "vault",
+      `${existed ? "Deduplicated" : "Stored"} ${fileName} (sha256:${digest.slice(0, 12)}) into ${input.space}`,
+      "File Drop",
+      existed ? `Deduplicated blob for ${fileName}` : `Stored ${fileName} (${digest.slice(0, 10)})`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function mergeDuplicatePerson(sourcePersonId: string, targetPersonId: string) {
+  const vaultMachine = try Vault.Machine
+  const metaStore = try ConsoleMetaStore
+  const current = try vaultMachine.get()
+  if (!Vault.enabled(current, { type: "mergePerson", sourcePersonId, targetPersonId })) {
+    return try readSnapshot()
+  }
+  try sendVault({ type: "mergePerson", sourcePersonId, targetPersonId })
+  const meta = try SubscriptionRef.get(metaStore.ref)
+  const sourceName = meta.people[sourcePersonId]?.displayName ?? sourcePersonId
+  const targetName = meta.people[targetPersonId]?.displayName ?? targetPersonId
+  try appendConsoleAudit(
+    "vault",
+    `Merged person ${sourceName} into ${targetName} and permanently retired ${sourcePersonId}`,
+    "People Graph",
+    `Merged ${sourceName} into ${targetName}`,
+  )
+  return try readSnapshot()
+}
+
+export effect function linkPersonIdentity(personId: string, namespaceRaw: string, handleRaw: string) {
+  const namespace = namespaceRaw.trim().toLowerCase()
+  const handle = handleRaw.trim()
+  if (namespace === "" || handle === "") {
+    return try readSnapshot()
+  }
+  const vaultMachine = try Vault.Machine
+  const current = try vaultMachine.get()
+  if (Vault.enabled(current, { type: "linkIdentity", namespace, handle, personId })) {
+    try sendVault({ type: "linkIdentity", namespace, handle, personId })
+    try appendConsoleAudit(
+      "vault",
+      `Linked ${namespace}:${handle} to ${personId}`,
+      "People Graph",
+      `Linked ${namespace}:${handle}`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function toggleDispatchRunner(runnerId: string, isEnabled: boolean) {
+  const dispatchMachine = try Dispatch.Machine
+  const current = try dispatchMachine.get()
+  if (Dispatch.enabled(current, { type: "setRunnerEnabled", runnerId, isEnabled })) {
+    try sendDispatch({ type: "setRunnerEnabled", runnerId, isEnabled })
+    try appendConsoleAudit(
+      "dispatch",
+      `Runner ${runnerId} ${isEnabled ? "enabled" : "paused"}`,
+      "Operator",
+      `Runner ${runnerId} ${isEnabled ? "online" : "paused"}`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function enqueueDispatchTask(input: EnqueueTaskInput) {
+  const title = input.title.trim()
+  if (title === "") {
+    return try readSnapshot()
+  }
+  const dispatchMachine = try Dispatch.Machine
+  const metaStore = try ConsoleMetaStore
+  const current = try dispatchMachine.get()
+  const nextCounter = try SubscriptionRef.modify(metaStore.ref, (m) => [m.counter + 1, { ...m, counter: m.counter + 1 }] as const)
+  const taskId = `task-${nextCounter}`
+  const idempotencyKey = `idem-${input.targetRunnerId}-${nextCounter}`
+  const enqueueEvent: Dispatch.Event = {
+    type: "enqueueTask",
+    taskId,
+    callerGrantId: input.callerGrantId,
+    targetRunnerId: input.targetRunnerId,
+    workspace: input.workspace,
+    idempotencyKey,
+  }
+  if (Dispatch.enabled(current, enqueueEvent)) {
+    try sendDispatch(enqueueEvent)
+    try SubscriptionRef.update(metaStore.ref, (m) => ({
+      ...m,
+      tasks: {
+        ...m.tasks,
+        [taskId]: {
+          taskId,
+          title,
+          callerLabel: input.callerLabel,
+          promptPreview: input.promptPreview.trim() !== "" ? input.promptPreview.trim() : title,
+        },
+      },
+    }))
+    try appendConsoleAudit(
+      "dispatch",
+      `Enqueued ${taskId} (${input.callerLabel} -> ${input.targetRunnerId}/${input.workspace})`,
+      input.callerLabel,
+      `Task ${taskId} queued for ${input.targetRunnerId}`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function approveDispatchTask(taskId: string) {
+  const dispatchMachine = try Dispatch.Machine
+  const current = try dispatchMachine.get()
+  if (Dispatch.enabled(current, { type: "approveTask", taskId })) {
+    try sendDispatch({ type: "approveTask", taskId })
+    try appendConsoleAudit("dispatch", `Human approved dispatch task ${taskId}`, "Operator", `Approved task ${taskId}`)
+  }
+  return try readSnapshot()
+}
+
+export effect function advanceDispatchTask(taskId: string) {
+  const dispatchMachine = try Dispatch.Machine
+  const current = try dispatchMachine.get()
+  const task = Dispatch.findTask(current.tasks, taskId)
+  if (task.status === "Queued" && Dispatch.enabled(current, { type: "claimTask", taskId, runnerId: task.targetRunnerId })) {
+    try sendDispatch({ type: "claimTask", taskId, runnerId: task.targetRunnerId })
+    try appendConsoleAudit("dispatch", `Runner ${task.targetRunnerId} claimed ${taskId}`, task.targetRunnerId, `${task.targetRunnerId} claimed ${taskId}`)
+  } else if (
+    task.status === "Claimed" &&
+    Dispatch.enabled(current, { type: "startTask", taskId, runnerId: task.activeClaimant, generation: task.claimGeneration })
+  ) {
+    try sendDispatch({
+      type: "startTask",
+      taskId,
+      runnerId: task.activeClaimant,
+      generation: task.claimGeneration,
+    })
+    try appendConsoleAudit("dispatch", `Runner ${task.activeClaimant} started ${taskId}`, task.activeClaimant, `${taskId} running`)
+  } else if (
+    task.status === "Running" &&
+    Dispatch.enabled(current, { type: "completeTask", taskId, runnerId: task.activeClaimant, generation: task.claimGeneration })
+  ) {
+    try sendDispatch({
+      type: "completeTask",
+      taskId,
+      runnerId: task.activeClaimant,
+      generation: task.claimGeneration,
+    })
+    try appendConsoleAudit("dispatch", `Runner ${task.activeClaimant} completed ${taskId}`, task.activeClaimant, `${taskId} completed`)
+  }
+  return try readSnapshot()
+}
+
+export effect function cancelDispatchTask(taskId: string) {
+  const dispatchMachine = try Dispatch.Machine
+  const current = try dispatchMachine.get()
+  if (Dispatch.enabled(current, { type: "cancelTask", taskId })) {
+    try sendDispatch({ type: "cancelTask", taskId })
+    try appendConsoleAudit("dispatch", `Cancelled dispatch task ${taskId}`, "Operator", `Cancelled ${taskId}`)
+  }
+  return try readSnapshot()
+}
+
+export function attestCapsuleScrub(payloadText: string): Projection.ScrubAttestation {
+  const containsRawMessages =
+    /(?:^|\n)\s*>\s+\S|\b(?:iMessage|Discord\s+#|Telegram\s*·|chat\.db|rawMessage|rawTranscript|private-vault-context)\b|(?:^|\n)\s*(?:From|To|Subject):\s+/i.test(
+      payloadText,
+    )
+  const containsThirdPartyHandles =
+    /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^A-Za-z0-9._%+-])@[A-Za-z0-9_]{2,}|(?:\+?\d[\d\s-]{8,}\d)/.test(
+      payloadText,
+    )
+  const containsSecrets =
+    /\b(?:sk-[A-Za-z0-9_-]{6,}|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{6,}|AKIA[0-9A-Z]{12,}|Bearer\s+[A-Za-z0-9._-]{8,}|sealed-[a-z0-9-]+)\b|BEGIN\s+[A-Z ]*PRIVATE\s+KEY|"(?:api[_-]?key|password|secret[_-]?token|access[_-]?token)"\s*:/i.test(
+      payloadText,
+    )
+  return {
+    containsRawMessages,
+    containsThirdPartyHandles,
+    containsSecrets,
+  }
+}
+
+export effect function editProjectionCapsule(capsuleId: string, nextPayloadJson: string) {
+  const trimmed = nextPayloadJson.trim()
+  if (trimmed === "") {
+    return try readSnapshot()
+  }
+  const projectionMachine = try Projection.Machine
+  const metaStore = try ConsoleMetaStore
+  const current = try projectionMachine.get()
+  const newHash = sha256Text(trimmed)
+  const scrub = attestCapsuleScrub(trimmed)
+  if (!Projection.scrubIsClean(scrub)) {
+    const reasons: string[] = []
+    if (scrub.containsRawMessages) reasons.push("raw messages")
+    if (scrub.containsThirdPartyHandles) reasons.push("third-party handles/PII")
+    if (scrub.containsSecrets) reasons.push("secrets")
+    const summary = `Rejected unclean edit to ${capsuleId}: detected ${reasons.join(", ")}`
+    try appendConsoleAudit("projection", summary, "Projection Gate", summary)
+    return try readSnapshot()
+  }
+  if (Projection.enabled(current, { type: "editDraft", capsuleId, newContentHash: newHash, scrub })) {
+    try sendProjection({ type: "editDraft", capsuleId, newContentHash: newHash, scrub })
+    try SubscriptionRef.update(metaStore.ref, (m) => {
+      const existing = m.capsules[capsuleId]
+      return {
+        ...m,
+        capsules: {
+          ...m.capsules,
+          [capsuleId]: {
+            capsuleId,
+            title: existing?.title ?? capsuleId,
+            payloadJson: trimmed,
+          },
+        },
+      }
+    })
+    try appendConsoleAudit(
+      "projection",
+      `Edited capsule ${capsuleId} (hash ${newHash.slice(0, 10)}); prior approval cleared`,
+      "Operator",
+      `Updated ${capsuleId} — re-approval required`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function approveAndDispatchCapsule(capsuleId: string) {
+  const projectionMachine = try Projection.Machine
+  let current = try projectionMachine.get()
+  const capsule = Projection.findCapsule(current.capsules, capsuleId)
+  if (capsule.capsuleId === "") {
+    return try readSnapshot()
+  }
+  if (capsule.status === "Drafted") {
+    current = try sendProjection({ type: "approveCapsule", capsuleId, previewedHash: capsule.contentHash })
+  }
+  if (Projection.enabled(current, { type: "dispatchCapsule", capsuleId })) {
+    try sendProjection({ type: "dispatchCapsule", capsuleId })
+    try appendConsoleAudit(
+      "projection",
+      `Approved exact hash ${capsule.contentHash.slice(0, 12)} and dispatched ${capsuleId} to ${capsule.targetApp}`,
+      "Operator",
+      `Dispatched ${capsuleId} to ${capsule.targetApp}`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export effect function revokeProjectionCapsule(capsuleId: string) {
+  const projectionMachine = try Projection.Machine
+  const current = try projectionMachine.get()
+  if (Projection.enabled(current, { type: "revokeCapsule", capsuleId })) {
+    try sendProjection({ type: "revokeCapsule", capsuleId })
+    try appendConsoleAudit(
+      "projection",
+      `Permanently revoked projection capsule ${capsuleId}`,
+      "Operator",
+      `Revoked capsule ${capsuleId}`,
+    )
+  }
+  return try readSnapshot()
+}
+
+export function makeConsoleLayer() {
+  const seededPolicy = seedPolicyState()
+  const { vault: seededVault, items, people } = seedVaultAndMeta()
+  const seededDispatch = seedDispatchState()
+  const { projection: seededProjection, capsules } = seedProjectionAndMeta()
+  const seededMeta = seedMetadata(items, people, capsules)
+
+  const metaLayer = Layer.effect(
+    ConsoleMetaStore,
+    effect {
+      const ref = try SubscriptionRef.make(seededMeta)
+      return { ref }
+    },
+  )
+
+  return Layer.mergeAll(
+    Policy.machine(seededPolicy),
+    Vault.machine(seededVault),
+    Dispatch.machine(seededDispatch),
+    Projection.machine(seededProjection),
+    metaLayer,
+  )
+}
+
+export type ConsoleServices =
+  | Policy.Machine
+  | Vault.Machine
+  | Dispatch.Machine
+  | Projection.Machine
+  | ConsoleMetaStore
+
+export function createConsoleRuntime(): ManagedRuntime.ManagedRuntime<ConsoleServices, never> {
+  return ManagedRuntime.make(makeConsoleLayer())
+}

@@ -1,0 +1,150 @@
+// spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/policy/index.md, "Story: Manage capability grant lifecycle with immediate revocation and expiration"; spec/policy/index.md, "Story: Authorize every vault query and append an audit record"; spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/dispatch/index.md, "Story: Register runners and caller grants while keeping credentials airgapped"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"; spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"
+import { assert, it } from "@effect/vitest"
+import {
+  advanceDispatchTask,
+  approveAndDispatchCapsule,
+  approveDispatchTask,
+  approveGrantWithPreset,
+  dropFileToVault,
+  editProjectionCapsule,
+  makeConsoleLayer,
+  mergeDuplicatePerson,
+  readSnapshot,
+  revokeProjectionCapsule,
+  runAuditedVaultQuery,
+  storeIsolatedCredential,
+  switchVaultPosture,
+  triggerKillSwitch,
+} from "../src/runtime.vibe"
+
+it.effect("Posture switching, isolated credentials, grant presets, audited search, and kill switch", effect () => {
+  provide makeConsoleLayer() {
+    const start = try readSnapshot()
+    try Effect.try(() => assert.strictEqual(start.policy.posture, "Compartments"))
+    try Effect.try(() => assert.strictEqual(start.policy.encryptionAtRest, true))
+
+    const paranoid = try switchVaultPosture("Paranoid")
+    try Effect.try(() => assert.strictEqual(paranoid.policy.posture, "Paranoid"))
+    try Effect.try(() => assert.strictEqual(paranoid.dispatch.posture, "DispatchParanoid"))
+
+    const unconfirmed = try runAuditedVaultQuery("grant-antigravity-mac", "shaw", false)
+    const confirmed = try runAuditedVaultQuery("grant-antigravity-mac", "shaw", true)
+    try Effect.try(() =>
+      assert.ok(confirmed.policy.lastDeliveredItemIds.length > unconfirmed.policy.lastDeliveredItemIds.length),
+    )
+    try Effect.try(() => assert.strictEqual(confirmed.policy.auditLog.length, start.policy.auditLog.length + 2))
+
+    const withCred = try storeIsolatedCredential("cred-telegram-test", "Telegram RO", "super-secret-tg-token-999")
+    try Effect.try(() => assert.ok(withCred.policy.credentialIds.includes("cred-telegram-test")))
+    try Effect.try(() =>
+      assert.strictEqual(JSON.stringify(withCred.metadata).includes("super-secret-tg-token-999"), false),
+    )
+
+    const approved = try approveGrantWithPreset("grant-eliza-phone", "dev-only")
+    const activatedEliza = approved.policy.grants.find(
+      (g) => g.actorId === "ElizaOS · iPhone" && g.status === "GrantActive",
+    )
+    try Effect.try(() => assert.ok(activatedEliza !== undefined))
+    try Effect.try(() => assert.deepStrictEqual(activatedEliza?.allowedSpaces, ["SpaceDev", "SpaceFiles"]))
+
+    const killed = try triggerKillSwitch()
+    const remainingActive = killed.policy.grants.filter(
+      (g) => g.status === "GrantActive" || g.status === "GrantPending",
+    )
+    try Effect.try(() => assert.strictEqual(remainingActive.length, 0))
+  }
+})
+
+it.effect("Content-addressed SHA-256 file drop deduplication and cycle-free people merge", effect () => {
+  provide makeConsoleLayer() {
+    const before = try readSnapshot()
+    const sampleBytes = [78, 117, 98, 83, 116, 97, 99, 107]
+    const firstDrop = try dropFileToVault({
+      fileName: "architecture-notes.md",
+      mimeKind: "text/markdown",
+      bytes: sampleBytes,
+      snippet: "NubStack",
+      space: "Notes",
+      kind: "NoteItem",
+      sensitivity: "StandardLevel",
+    })
+    const secondDrop = try dropFileToVault({
+      fileName: "architecture-notes-copy.md",
+      mimeKind: "text/markdown",
+      bytes: sampleBytes,
+      snippet: "NubStack duplicate",
+      space: "Notes",
+      kind: "NoteItem",
+      sensitivity: "StandardLevel",
+    })
+    try Effect.try(() => assert.strictEqual(firstDrop.vault.blobs.length, before.vault.blobs.length + 1))
+    try Effect.try(() => assert.strictEqual(secondDrop.vault.blobs.length, firstDrop.vault.blobs.length))
+    try Effect.try(() => assert.strictEqual(secondDrop.vault.outboundDispatched, 0))
+
+    const merged = try mergeDuplicatePerson("person-shaw-tg", "person-shaw")
+    try Effect.try(() => assert.strictEqual(merged.vault.people.includes("person-shaw-tg"), false))
+    try Effect.try(() => assert.strictEqual(merged.vault.retiredPeople.includes("person-shaw-tg"), true))
+    const shawClaims = merged.vault.identities.filter((c) => c.personId === "person-shaw")
+    try Effect.try(() => assert.strictEqual(shawClaims.length, 4))
+  }
+})
+
+it.effect("Cross-device dispatch approval lifecycle and Network projection exact-hash gate", effect () => {
+  provide makeConsoleLayer() {
+    const approved = try approveDispatchTask("task-phone-01")
+    const queuedTask = approved.dispatch.tasks.find((t) => t.taskId === "task-phone-01")
+    try Effect.try(() => assert.strictEqual(queuedTask?.status, "Queued"))
+    try Effect.try(() => assert.strictEqual(queuedTask?.humanApproved, true))
+
+    const claimed = try advanceDispatchTask("task-phone-01")
+    const started = try advanceDispatchTask("task-phone-01")
+    const completed = try advanceDispatchTask("task-phone-01")
+    const finalTask = completed.dispatch.tasks.find((t) => t.taskId === "task-phone-01")
+    try Effect.try(() => assert.strictEqual(claimed.dispatch.tasks.find((t) => t.taskId === "task-phone-01")?.status, "Claimed"))
+    try Effect.try(() => assert.strictEqual(started.dispatch.tasks.find((t) => t.taskId === "task-phone-01")?.status, "Running"))
+    try Effect.try(() => assert.strictEqual(finalTask?.status, "Completed"))
+
+    const dirtyHandleAttempt = try editProjectionCapsule(
+      "cap-redlines-03",
+      JSON.stringify({ schema: "the-network.red-lines.v1", contact: "shaw@elizaos.ai", handle: "@shaw_dev" }),
+    )
+    const afterDirtyHandle = dirtyHandleAttempt.projection.capsules.find((c) => c.capsuleId === "cap-redlines-03")
+    try Effect.try(() => assert.strictEqual(afterDirtyHandle?.status, "Approved"))
+    try Effect.try(() => assert.strictEqual(afterDirtyHandle?.revision, 1))
+    try Effect.try(() => assert.ok(dirtyHandleAttempt.metadata.lastNotice.includes("Rejected unclean edit")))
+
+    const dirtySecretAttempt = try editProjectionCapsule(
+      "cap-match-01",
+      JSON.stringify({ schema: "the-network.match-profile.v1", leaked: "sk-live-secret999999" }),
+    )
+    const afterDirtySecret = dirtySecretAttempt.projection.capsules.find((c) => c.capsuleId === "cap-match-01")
+    try Effect.try(() => assert.strictEqual(afterDirtySecret?.revision, 1))
+    try Effect.try(() => assert.ok(dirtySecretAttempt.metadata.lastNotice.includes("secrets")))
+
+    const dirtyRawAttempt = try editProjectionCapsule(
+      "cap-match-01",
+      "iMessage transcript export\n> hey let us meet later",
+    )
+    const afterDirtyRaw = dirtyRawAttempt.projection.capsules.find((c) => c.capsuleId === "cap-match-01")
+    try Effect.try(() => assert.strictEqual(afterDirtyRaw?.revision, 1))
+    try Effect.try(() => assert.ok(dirtyRawAttempt.metadata.lastNotice.includes("raw messages")))
+
+    const edited = try editProjectionCapsule(
+      "cap-redlines-03",
+      JSON.stringify({ schema: "the-network.red-lines.v1", requireDoubleOptIn: true, updated: true }),
+    )
+    const editedCapsule = edited.projection.capsules.find((c) => c.capsuleId === "cap-redlines-03")
+    try Effect.try(() => assert.strictEqual(editedCapsule?.status, "Drafted"))
+    try Effect.try(() => assert.strictEqual(editedCapsule?.approvedHash, ""))
+
+    const dispatched = try approveAndDispatchCapsule("cap-match-01")
+    const dispatchedCapsule = dispatched.projection.capsules.find((c) => c.capsuleId === "cap-match-01")
+    try Effect.try(() => assert.strictEqual(dispatchedCapsule?.status, "Dispatched"))
+    try Effect.try(() => assert.strictEqual(dispatchedCapsule?.dispatchCount, 1))
+    try Effect.try(() => assert.strictEqual(dispatched.projection.dispatchedReceipts.length, 1))
+
+    const revoked = try revokeProjectionCapsule("cap-avail-02")
+    const revokedCapsule = revoked.projection.capsules.find((c) => c.capsuleId === "cap-avail-02")
+    try Effect.try(() => assert.strictEqual(revokedCapsule?.status, "Revoked"))
+  }
+})

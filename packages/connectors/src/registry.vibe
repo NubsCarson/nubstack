@@ -1,0 +1,825 @@
+// spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
+import { NUBSTACK_VERSION, Vault } from "@nubstack/core"
+
+module node {
+  import * as crypto from "node:crypto"
+  import * as os from "node:os"
+
+  /** @throws {never} */
+  export function sha256HexBytes(input: string | Uint8Array): string {
+    return crypto.createHash("sha256").update(input).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function toBase64(input: Uint8Array): string {
+    return Buffer.from(input).toString("base64")
+  }
+
+  /** @throws {never} */
+  export function fromBase64(input: string): Uint8Array {
+    return new Uint8Array(Buffer.from(input, "base64"))
+  }
+
+  /** @throws {never} */
+  export function currentPlatform(): string {
+    return process.platform
+  }
+
+  /** @throws {never} */
+  export function homeDirectory(): string {
+    return os.homedir()
+  }
+}
+
+import { sha256HexBytes, toBase64, fromBase64, currentPlatform, homeDirectory } from node
+
+module pure {
+  interface ScrubRule {
+    readonly kind: string
+    readonly pattern: RegExp
+  }
+
+  const SCRUB_RULES: readonly ScrubRule[] = [
+    {
+      kind: "PRIVATE_KEY",
+      pattern: /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
+    },
+    {
+      kind: "ANTHROPIC_KEY",
+      pattern: /\bsk-ant-[A-Za-z0-9_-]{16,}\b/g,
+    },
+    {
+      kind: "OPENAI_KEY",
+      pattern: /\bsk-(?:proj-|svcacct-)?[A-Za-z0-9_-]{20,}\b/g,
+    },
+    {
+      kind: "GITHUB_TOKEN",
+      pattern: /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b|\bgithub_pat_[A-Za-z0-9_]{20,}\b/g,
+    },
+    {
+      kind: "SLACK_TOKEN",
+      pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g,
+    },
+    {
+      kind: "AWS_ACCESS_KEY",
+      pattern: /\bAKIA[0-9A-Z]{16}\b/g,
+    },
+    {
+      kind: "GOOGLE_API_KEY",
+      pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g,
+    },
+    {
+      kind: "BEARER_TOKEN",
+      pattern: /\bBearer\s+[A-Za-z0-9._~+/=-]{20,}\b/gi,
+    },
+    {
+      kind: "URL_CREDENTIALS",
+      pattern: /\b([a-z][a-z0-9+.-]*:\/\/)([^/\s:@]+):([^/\s@]+)@/gi,
+    },
+    {
+      kind: "SECRET_ASSIGNMENT",
+      pattern: /\b(api[_-]?key|access[_-]?token|auth[_-]?token|secret[_-]?key|client[_-]?secret|password|passwd|private[_-]?key)\s*([:=])\s*(['"]?)([^\s'",;]{8,})\3/gi,
+    },
+  ]
+
+  /** @throws {never} */
+  export function scrubSecretsText(input: string): {
+    readonly text: string
+    readonly redactedCount: number
+    readonly kinds: readonly string[]
+  } {
+    let text = input
+    let redactedCount = 0
+    const foundKinds: string[] = []
+    for (const rule of SCRUB_RULES) {
+      let ruleHits = 0
+      if (rule.kind === "URL_CREDENTIALS") {
+        text = text.replace(rule.pattern, (_match, scheme: string) => {
+          ruleHits += 1
+          return `${scheme}[REDACTED:URL_CREDENTIALS]@`
+        })
+      } else if (rule.kind === "SECRET_ASSIGNMENT") {
+        text = text.replace(
+          rule.pattern,
+          (_match, key: string, sep: string, quote: string) => {
+            ruleHits += 1
+            return `${key}${sep}${quote}[REDACTED:SECRET_ASSIGNMENT]${quote}`
+          },
+        )
+      } else {
+        text = text.replace(rule.pattern, () => {
+          ruleHits += 1
+          return `[REDACTED:${rule.kind}]`
+        })
+      }
+      if (ruleHits > 0) {
+        redactedCount += ruleHits
+        foundKinds.push(rule.kind)
+      }
+    }
+    return { text, redactedCount, kinds: foundKinds }
+  }
+
+  /** @throws {never} */
+  export function extractEmailAddress(raw: string): string {
+    const trimmed = raw.trim()
+    const bracketed = /<([^<>@\s]+@[^<>@\s]+)>/.exec(trimmed)
+    const candidate = bracketed?.[1] ?? trimmed
+    return candidate.replace(/^mailto:/i, "").trim().toLowerCase()
+  }
+
+  /** @throws {never} */
+  export function normalizePhone(raw: string): string {
+    const trimmed = raw.trim()
+    const withoutPrefix = trimmed.replace(/^(?:imessage|sms|tel);-;|^tel:/i, "").trim()
+    const hasPlus = withoutPrefix.startsWith("+")
+    const digits = withoutPrefix.replace(/\D/g, "")
+    if (digits.length === 0) return withoutPrefix.toLowerCase()
+    if (hasPlus) return `+${digits}`
+    if (digits.length === 10) return `+1${digits}`
+    if (digits.length === 11 && digits.startsWith("1")) return `+${digits}`
+    return `+${digits}`
+  }
+
+  /** @throws {never} */
+  export function normalizeImessage(raw: string): string {
+    const stripped = raw.trim().replace(/^(?:imessage|sms);-;/i, "").trim()
+    if (stripped.includes("@")) return extractEmailAddress(stripped)
+    return normalizePhone(stripped)
+  }
+
+  /** @throws {never} */
+  export function normalizeSocial(raw: string): string {
+    const trimmed = raw.trim().replace(/^@+/, "")
+    return trimmed.toLowerCase()
+  }
+
+  /** @throws {never} */
+  export function normalizeByNamespace(namespace: string, raw: string): string {
+    const ns = namespace.trim().toLowerCase()
+    if (ns === "email" || ns === "mail") return extractEmailAddress(raw)
+    if (ns === "imessage" || ns === "sms" || ns === "phone") return normalizeImessage(raw)
+    if (ns === "discord" || ns === "telegram") return normalizeSocial(raw)
+    return raw.trim().toLowerCase()
+  }
+
+  /** @throws {never} */
+  export function slugifyPerson(nameOrHandle: string): string {
+    const cleaned = nameOrHandle
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+    return cleaned.length > 0 ? `person:${cleaned}` : "person:unknown"
+  }
+
+  /** @throws {never} */
+  export function extractDisplayNameFromHeader(raw: string): string {
+    const trimmed = raw.trim()
+    const match = /^"?([^"<]+?)"?\s*<[^>]+>$/.exec(trimmed)
+    if (match?.[1]) return match[1].trim()
+    return ""
+  }
+
+  /** @throws {never} */
+  export function lookupContactName(
+    contactNames: Record<string, string> | undefined,
+    namespace: string,
+    normalizedHandle: string,
+    rawHandle: string,
+  ): string {
+    if (!contactNames) return ""
+    const keys = [
+      `${namespace}:${normalizedHandle}`,
+      normalizedHandle,
+      rawHandle,
+      rawHandle.trim().toLowerCase(),
+    ]
+    for (const key of keys) {
+      const value = contactNames[key]
+      if (typeof value === "string" && value.trim().length > 0) return value.trim()
+    }
+    return ""
+  }
+
+  /** @throws {never} */
+  export function readVaultCursor(cursors: Record<string, number>, sourceId: string): number {
+    const prefixed = cursors[`$${sourceId}`]
+    if (typeof prefixed === "number" && Number.isSafeInteger(prefixed)) return prefixed
+    const plain = cursors[sourceId]
+    if (typeof plain === "number" && Number.isSafeInteger(plain)) return plain
+    return 0
+  }
+}
+
+import {
+  scrubSecretsText,
+  extractEmailAddress,
+  normalizePhone,
+  normalizeImessage,
+  normalizeSocial,
+  normalizeByNamespace,
+  slugifyPerson,
+  extractDisplayNameFromHeader,
+  lookupContactName,
+  readVaultCursor,
+} from pure
+
+export schema ConnectorKind =
+  | "files"
+  | "antigravity"
+  | "codex"
+  | "claude-code"
+  | "imessage"
+  | "discord"
+  | "telegram"
+  | "email"
+
+export schema ConnectorVaultSpace = "PersonalComms" | "Dev" | "Files" | "Notes" | "Restricted"
+
+export schema ConnectorItemKind =
+  | "FileItem"
+  | "NoteItem"
+  | "MessageItem"
+  | "EmailItem"
+  | "CodingSessionItem"
+
+export schema ReadOnlyCapability = "ReadLocalCursor" | "WriteLocalIndex"
+
+export schema ConnectorPlatform = "darwin" | "linux" | "win32" | "all"
+
+export schema ConnectorKnowledge {
+  readonly format: "okf/1"
+  readonly summary: string
+  readonly dataSources: readonly string[]
+  readonly emittedSpaces: readonly ConnectorVaultSpace[]
+  readonly emittedKinds: readonly ConnectorItemKind[]
+  readonly identityNamespaces: readonly string[]
+  readonly cursorSemantics: string
+  readonly safetyGuarantees: readonly string[]
+  readonly agentGuidance: string
+}
+
+export schema ConnectorManifest {
+  readonly id: string
+  readonly name: string
+  readonly kind: ConnectorKind
+  readonly version: string
+  readonly readOnly: true
+  readonly capabilities: readonly ReadOnlyCapability[]
+  readonly platforms: readonly ConnectorPlatform[]
+  readonly defaultSpace: ConnectorVaultSpace
+  readonly defaultItemKind: ConnectorItemKind
+  readonly knowledge: ConnectorKnowledge
+}
+
+export schema RedactionResult {
+  readonly text: string
+  readonly redactedCount: number
+  readonly kinds: readonly string[]
+}
+
+export schema NormalizedBlob {
+  readonly sha256: string
+  readonly byteSize: number
+  readonly mimeKind: string
+  readonly logicalPath: string
+  readonly contentBase64: string
+}
+
+export schema NormalizedPerson {
+  readonly personId: string
+  readonly displayName: string
+  readonly isSelf: boolean
+}
+
+export schema NormalizedIdentity {
+  readonly namespace: string
+  readonly handle: string
+  readonly rawHandle: string
+  readonly personId: string
+  readonly displayName: string
+}
+
+export schema NormalizedItem {
+  readonly itemId: string
+  readonly threadId: string
+  readonly space: ConnectorVaultSpace
+  readonly kind: ConnectorItemKind
+  readonly sourceId: string
+  readonly sourceSeq: number
+  readonly blobSha256: string
+  readonly authorPersonId: string
+  readonly title: string
+  readonly body: string
+  readonly logicalPath: string
+  readonly timestampMs: number
+  readonly isFromMe: boolean
+  readonly redactionCount: number
+  readonly metadata: Record<string, string>
+}
+
+export schema NormalizedIngestBatch {
+  readonly sourceId: string
+  readonly connectorId: string
+  readonly kind: ConnectorKind
+  readonly previousCursor: number
+  readonly nextCursor: number
+  readonly skipped: boolean
+  readonly skipReason: string
+  readonly blobs: readonly NormalizedBlob[]
+  readonly people: readonly NormalizedPerson[]
+  readonly identities: readonly NormalizedIdentity[]
+  readonly items: readonly NormalizedItem[]
+}
+
+export interface IngestContext {
+  readonly cursor?: number
+  readonly selfPersonId?: string
+  readonly selfDisplayName?: string
+  readonly contactNames?: Record<string, string>
+  readonly scrubSecrets?: boolean
+}
+
+export error OutboundCapabilityForbidden {
+  connectorId: string
+  capability: string
+}
+
+export error ConnectorNotFound {
+  connectorId: string
+}
+
+export error CursorRegressionError {
+  sourceId: string
+  currentCursor: number
+  attemptedCursor: number
+}
+
+export error ConnectorIoError {
+  connectorId: string
+  operation: string
+  detail: string
+}
+
+export error VaultValidationError {
+  sourceId: string
+  reason: string
+}
+
+export type ConnectorError =
+  | OutboundCapabilityForbidden
+  | ConnectorNotFound
+  | CursorRegressionError
+  | ConnectorIoError
+  | VaultValidationError
+
+export interface ReadOnlyConnector<Config = unknown> {
+  readonly manifest: ConnectorManifest
+  readonly ingest: (config: Config, context?: IngestContext) => NormalizedIngestBatch!ConnectorError
+}
+
+export interface ConnectorKnowledgeEntry {
+  readonly id: string
+  readonly kind: ConnectorKind
+  readonly manifest: ConnectorManifest
+  readonly knowledgeMarkdown: string
+}
+
+export interface ConnectorRegistry {
+  readonly list: () => readonly ConnectorManifest[]
+  readonly get: (id: string) => ReadOnlyConnector | undefined
+  readonly register: (connector: ReadOnlyConnector) => ConnectorRegistry!OutboundCapabilityForbidden
+  readonly describeKnowledge: () => readonly ConnectorKnowledgeEntry[]
+}
+
+export const READ_ONLY_CAPABILITIES: readonly ReadOnlyCapability[] = [
+  "ReadLocalCursor",
+  "WriteLocalIndex",
+]
+
+export const DEFAULT_SELF_PERSON_ID = "person:self"
+
+export const DEFAULT_SELF_DISPLAY_NAME = "Me"
+
+export function sha256Hex(input: string | Uint8Array): string {
+  return sha256HexBytes(input)
+}
+
+export function encodeBlobBase64(input: Uint8Array): string {
+  return toBase64(input)
+}
+
+export function decodeBlobBase64(input: string): Uint8Array {
+  return fromBase64(input)
+}
+
+export function getHostPlatform(): string {
+  return currentPlatform()
+}
+
+export function getHomeDirectory(): string {
+  return homeDirectory()
+}
+
+export function scrubSecrets(input: string): RedactionResult {
+  return scrubSecretsText(input)
+}
+
+export function normalizeEmailHandle(raw: string): string {
+  return extractEmailAddress(raw)
+}
+
+export function normalizePhoneHandle(raw: string): string {
+  return normalizePhone(raw)
+}
+
+export function normalizeImessageHandle(raw: string): string {
+  return normalizeImessage(raw)
+}
+
+export function normalizeDiscordHandle(raw: string): string {
+  return normalizeSocial(raw)
+}
+
+export function normalizeTelegramHandle(raw: string): string {
+  return normalizeSocial(raw)
+}
+
+export function normalizeHandle(namespace: string, raw: string): string {
+  return normalizeByNamespace(namespace, raw)
+}
+
+export function slugifyPersonId(nameOrHandle: string): string {
+  return slugifyPerson(nameOrHandle)
+}
+
+export function extractHeaderDisplayName(raw: string): string {
+  return extractDisplayNameFromHeader(raw)
+}
+
+export function getVaultCursor(state: Vault.VaultState, sourceId: string): number {
+  return readVaultCursor(state.cursors, sourceId)
+}
+
+export function resolvePersonIdentity(
+  namespace: string,
+  rawHandle: string,
+  displayNameHint: string,
+  contactNames?: Record<string, string>,
+): { readonly person: NormalizedPerson; readonly identity: NormalizedIdentity } {
+  const normalizedHandle = normalizeByNamespace(namespace, rawHandle)
+  const lookedUp = lookupContactName(contactNames, namespace, normalizedHandle, rawHandle)
+  const displayName = lookedUp || displayNameHint.trim() || normalizedHandle
+  const personId =
+    lookedUp.length > 0 || displayNameHint.trim().length > 0
+      ? slugifyPerson(displayName)
+      : `person:${namespace}:${normalizedHandle}`
+  return {
+    person: {
+      personId,
+      displayName,
+      isSelf: false,
+    },
+    identity: {
+      namespace,
+      handle: normalizedHandle,
+      rawHandle,
+      personId,
+      displayName,
+    },
+  }
+}
+
+export function emptySkippedBatch(
+  connectorId: string,
+  kind: ConnectorKind,
+  sourceId: string,
+  previousCursor: number,
+  skipReason: string,
+): NormalizedIngestBatch {
+  return {
+    sourceId,
+    connectorId,
+    kind,
+    previousCursor,
+    nextCursor: previousCursor,
+    skipped: true,
+    skipReason,
+    blobs: [],
+    people: [],
+    identities: [],
+    items: [],
+  }
+}
+
+export function renderKnowledgeMarkdown(manifest: ConnectorManifest): string {
+  const k = manifest.knowledge
+  const lines = [
+    `# ${manifest.name} (\`${manifest.id}\`)`,
+    "",
+    `- Format: \`${k.format}\``,
+    `- Kind: \`${manifest.kind}\``,
+    `- Version: \`${manifest.version}\``,
+    `- Read-Only: \`${String(manifest.readOnly)}\``,
+    `- Capabilities: ${manifest.capabilities.map((c) => `\`${c}\``).join(", ")}`,
+    `- Platforms: ${manifest.platforms.map((p) => `\`${p}\``).join(", ")}`,
+    `- Default Space: \`${manifest.defaultSpace}\``,
+    `- Default Item Kind: \`${manifest.defaultItemKind}\``,
+    "",
+    "## Summary",
+    k.summary,
+    "",
+    "## Data Sources",
+    ...k.dataSources.map((s) => `- ${s}`),
+    "",
+    "## Cursor Semantics",
+    k.cursorSemantics,
+    "",
+    "## Safety Guarantees",
+    ...k.safetyGuarantees.map((g) => `- ${g}`),
+    "",
+    "## Agent Guidance",
+    k.agentGuidance,
+  ]
+  return lines.join("\n")
+}
+
+export effect function assertReadOnlyCapabilities(
+  connectorId: string,
+  capabilities: readonly Vault.IngestCapability[],
+): readonly ReadOnlyCapability[]!OutboundCapabilityForbidden {
+  const validated: ReadOnlyCapability[] = []
+  for (const cap of capabilities) {
+    if (!Vault.connectorCapabilityAllowed(cap)) {
+      throw new OutboundCapabilityForbidden({ connectorId, capability: cap })
+    }
+    if (cap === "ReadLocalCursor" || cap === "WriteLocalIndex") {
+      validated.push(cap)
+    }
+  }
+  return validated
+}
+
+export effect function validateConnectorManifest(
+  manifest: ConnectorManifest,
+): ConnectorManifest!OutboundCapabilityForbidden {
+  try assertReadOnlyCapabilities(manifest.id, manifest.capabilities)
+  return manifest
+}
+
+export effect function validateAndApplyBatch(
+  state: Vault.VaultState,
+  batch: NormalizedIngestBatch,
+): Vault.VaultState!(CursorRegressionError | VaultValidationError) {
+  if (batch.sourceId.length === 0) {
+    throw new VaultValidationError({ sourceId: batch.sourceId, reason: "sourceId must be non-empty" })
+  }
+  const currentCursor = getVaultCursor(state, batch.sourceId)
+  if (batch.nextCursor < currentCursor) {
+    throw new CursorRegressionError({
+      sourceId: batch.sourceId,
+      currentCursor,
+      attemptedCursor: batch.nextCursor,
+    })
+  }
+  let next = state
+  for (const blob of batch.blobs) {
+    if (!Vault.canPutBlob(next, blob.sha256, blob.byteSize, blob.mimeKind)) {
+      throw new VaultValidationError({
+        sourceId: batch.sourceId,
+        reason: `invalid blob ${blob.sha256}`,
+      })
+    }
+    next = Vault.putBlob(next, blob.sha256, blob.byteSize, blob.mimeKind)
+  }
+  for (const person of batch.people) {
+    if (next.retiredPeople.includes(person.personId)) {
+      throw new VaultValidationError({
+        sourceId: batch.sourceId,
+        reason: `cannot resurrect retired person ${person.personId}`,
+      })
+    }
+    if (Vault.canAddPerson(next, person.personId)) {
+      next = Vault.addPerson(next, person.personId)
+    }
+  }
+  for (const identity of batch.identities) {
+    if (Vault.canAddPerson(next, identity.personId)) {
+      next = Vault.addPerson(next, identity.personId)
+    }
+    if (Vault.canLinkIdentity(next, identity.namespace, identity.handle, identity.personId)) {
+      next = Vault.linkIdentity(next, identity.namespace, identity.handle, identity.personId)
+    }
+  }
+  const orderedItems = [...batch.items].sort((a, b) => a.sourceSeq - b.sourceSeq)
+  for (const item of orderedItems) {
+    if (item.sourceId !== batch.sourceId) {
+      throw new VaultValidationError({
+        sourceId: batch.sourceId,
+        reason: `item ${item.itemId} sourceId mismatch ${item.sourceId}`,
+      })
+    }
+    if (item.authorPersonId.length > 0 && Vault.canAddPerson(next, item.authorPersonId)) {
+      next = Vault.addPerson(next, item.authorPersonId)
+    }
+    const itemCursor = getVaultCursor(next, item.sourceId)
+    if (!next.ingestedKeys.includes(item.itemId) && item.sourceSeq < itemCursor) {
+      throw new CursorRegressionError({
+        sourceId: item.sourceId,
+        currentCursor: itemCursor,
+        attemptedCursor: item.sourceSeq,
+      })
+    }
+    if (
+      !Vault.canIngestItem(
+        next,
+        item.itemId,
+        item.threadId,
+        item.space,
+        item.kind,
+        item.sourceId,
+        item.sourceSeq,
+        item.blobSha256,
+        item.authorPersonId,
+      )
+    ) {
+      throw new VaultValidationError({
+        sourceId: batch.sourceId,
+        reason: `vault rejected item ${item.itemId}`,
+      })
+    }
+    next = Vault.ingestItem(
+      next,
+      item.itemId,
+      item.threadId,
+      item.space,
+      item.kind,
+      item.sourceId,
+      item.sourceSeq,
+      item.blobSha256,
+      item.authorPersonId,
+    )
+  }
+  const postCursor = getVaultCursor(next, batch.sourceId)
+  if (batch.nextCursor > 0 && batch.nextCursor >= postCursor) {
+    if (!Vault.canAdvanceCursor(next, batch.sourceId, batch.nextCursor)) {
+      throw new VaultValidationError({
+        sourceId: batch.sourceId,
+        reason: `cannot advance cursor to ${String(batch.nextCursor)}`,
+      })
+    }
+    next = Vault.advanceCursor(next, batch.sourceId, batch.nextCursor)
+  }
+  if (!Vault.alwaysIngestionIsReadOnly(next) || !Vault.inv(next)) {
+    throw new VaultValidationError({
+      sourceId: batch.sourceId,
+      reason: "vault invariant violated after batch ingestion",
+    })
+  }
+  return next
+}
+
+export effect function ingestBatchIntoVaultMachine(
+  batch: NormalizedIngestBatch,
+): Vault.VaultState!(CursorRegressionError | VaultValidationError | Vault.Rejected)!Vault.Machine {
+  if (batch.sourceId.length === 0) {
+    throw new VaultValidationError({ sourceId: batch.sourceId, reason: "sourceId must be non-empty" })
+  }
+  const machine = try Vault.Machine
+  const start = try machine.get()
+  const currentCursor = getVaultCursor(start, batch.sourceId)
+  if (batch.nextCursor < currentCursor) {
+    throw new CursorRegressionError({
+      sourceId: batch.sourceId,
+      currentCursor,
+      attemptedCursor: batch.nextCursor,
+    })
+  }
+  let state = start
+  for (const blob of batch.blobs) {
+    if (!Vault.canPutBlob(state, blob.sha256, blob.byteSize, blob.mimeKind)) {
+      throw new VaultValidationError({
+        sourceId: batch.sourceId,
+        reason: `invalid blob ${blob.sha256}`,
+      })
+    }
+    state = try machine.send({
+      type: "putBlob",
+      sha256: blob.sha256,
+      byteSize: blob.byteSize,
+      mimeKind: blob.mimeKind,
+    })
+  }
+  for (const person of batch.people) {
+    if (Vault.canAddPerson(state, person.personId)) {
+      state = try machine.send({ type: "addPerson", personId: person.personId })
+    }
+  }
+  for (const identity of batch.identities) {
+    if (Vault.canAddPerson(state, identity.personId)) {
+      state = try machine.send({ type: "addPerson", personId: identity.personId })
+    }
+    if (Vault.canLinkIdentity(state, identity.namespace, identity.handle, identity.personId)) {
+      state = try machine.send({
+        type: "linkIdentity",
+        namespace: identity.namespace,
+        handle: identity.handle,
+        personId: identity.personId,
+      })
+    }
+  }
+  const orderedItems = [...batch.items].sort((a, b) => a.sourceSeq - b.sourceSeq)
+  for (const item of orderedItems) {
+    if (item.authorPersonId.length > 0 && Vault.canAddPerson(state, item.authorPersonId)) {
+      try machine.send({ type: "addPerson", personId: item.authorPersonId })
+    }
+    state = try machine.send({
+      type: "ingestItem",
+      itemId: item.itemId,
+      threadId: item.threadId,
+      space: item.space,
+      kind: item.kind,
+      sourceId: item.sourceId,
+      sourceSeq: item.sourceSeq,
+      blobSha256: item.blobSha256,
+      authorPersonId: item.authorPersonId,
+    })
+  }
+  const postCursor = getVaultCursor(state, batch.sourceId)
+  if (batch.nextCursor > 0 && batch.nextCursor >= postCursor) {
+    state = try machine.send({
+      type: "advanceCursor",
+      sourceId: batch.sourceId,
+      nextSeq: batch.nextCursor,
+    })
+  }
+  return state
+}
+
+export function createConnectorManifest(params: {
+  readonly id: string
+  readonly name: string
+  readonly kind: ConnectorKind
+  readonly platforms: readonly ConnectorPlatform[]
+  readonly defaultSpace: ConnectorVaultSpace
+  readonly defaultItemKind: ConnectorItemKind
+  readonly knowledge: ConnectorKnowledge
+}): ConnectorManifest {
+  return {
+    id: params.id,
+    name: params.name,
+    kind: params.kind,
+    version: NUBSTACK_VERSION,
+    readOnly: true,
+    capabilities: READ_ONLY_CAPABILITIES,
+    platforms: params.platforms,
+    defaultSpace: params.defaultSpace,
+    defaultItemKind: params.defaultItemKind,
+    knowledge: params.knowledge,
+  }
+}
+
+function buildRegistryFromMap(entries: ReadonlyMap<string, ReadOnlyConnector>): ConnectorRegistry {
+  return {
+    list() {
+      const manifests: ConnectorManifest[] = []
+      for (const connector of entries.values()) {
+        manifests.push(connector.manifest)
+      }
+      return manifests
+    },
+    get(id: string) {
+      return entries.get(id)
+    },
+    effect register(connector: ReadOnlyConnector) {
+      try validateConnectorManifest(connector.manifest)
+      const next = new Map(entries)
+      next.set(connector.manifest.id, connector)
+      return buildRegistryFromMap(next)
+    },
+    describeKnowledge() {
+      const result: ConnectorKnowledgeEntry[] = []
+      for (const connector of entries.values()) {
+        result.push({
+          id: connector.manifest.id,
+          kind: connector.manifest.kind,
+          manifest: connector.manifest,
+          knowledgeMarkdown: renderKnowledgeMarkdown(connector.manifest),
+        })
+      }
+      return result
+    },
+  }
+}
+
+export effect function createConnectorRegistry(
+  initialConnectors: readonly ReadOnlyConnector[] = [],
+): ConnectorRegistry!OutboundCapabilityForbidden {
+  const entries = new Map<string, ReadOnlyConnector>()
+  for (const connector of initialConnectors) {
+    try validateConnectorManifest(connector.manifest)
+    entries.set(connector.manifest.id, connector)
+  }
+  return buildRegistryFromMap(entries)
+}

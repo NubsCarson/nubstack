@@ -1,0 +1,164 @@
+import { type Policy, type Vault } from "@nubstack/core"
+
+export schema StorageLayout {
+  readonly dataDir: string
+  readonly sqliteFilename: string
+  readonly blobsDirName: string
+  readonly markdownMirrorDirName: string
+  readonly version: string
+}
+
+export schema OpenVaultOptions {
+  readonly dataDir: string
+  readonly ownerId?: string
+  readonly leaseTtlMs?: number
+  readonly masterKeyHex?: string
+  readonly encryptBlobsAtRest?: boolean
+  readonly embeddingBaseUrl?: string
+  readonly embeddingApiKey?: string
+  readonly embeddingModel?: string
+  readonly autoMirrorMarkdown?: boolean
+}
+
+export type MachineName = "vault" | "policy" | "projection" | "dispatch" | "sync"
+
+export interface StoredBlobRecord {
+  readonly sha256: string
+  readonly byteSize: number
+  readonly mimeKind: string
+  readonly logicalPath: string
+  readonly encrypted: boolean
+  readonly createdAt: number
+}
+
+export interface BlobPayload {
+  readonly record: StoredBlobRecord
+  readonly bytes: Uint8Array
+}
+
+export interface ItemRecord {
+  readonly itemId: string
+  readonly threadId: string
+  readonly space: Vault.VaultSpace
+  readonly kind: Vault.ItemKind
+  readonly sourceId: string
+  readonly sourceSeq: number
+  readonly blobSha256: string
+  readonly authorPersonId: string
+  readonly authorName: string
+  readonly title: string
+  readonly body: string
+  readonly logicalPath: string
+  readonly sensitivity: Policy.Sensitivity
+  readonly createdAt: number
+  readonly metadataJson: string
+}
+
+export interface IngestItemInput {
+  readonly itemId: string
+  readonly threadId: string
+  readonly space: Vault.VaultSpace
+  readonly kind: Vault.ItemKind
+  readonly sourceId: string
+  readonly sourceSeq: number
+  readonly blobSha256?: string
+  readonly authorPersonId?: string
+  readonly authorName?: string
+  readonly title?: string
+  readonly body: string
+  readonly logicalPath?: string
+  readonly sensitivity?: Policy.Sensitivity
+  readonly createdAt?: number
+  readonly metadata?: Record<string, unknown>
+  readonly vector?: readonly number[]
+}
+
+export interface ThreadSummary {
+  readonly threadId: string
+  readonly title: string
+  readonly space: Vault.VaultSpace
+  readonly sourceId: string
+  readonly itemCount: number
+  readonly latestAt: number
+}
+
+export interface SearchQuery {
+  readonly query?: string
+  readonly spaces?: readonly Vault.VaultSpace[]
+  readonly sources?: readonly string[]
+  readonly kinds?: readonly Vault.ItemKind[]
+  readonly authorPersonId?: string
+  readonly threadId?: string
+  readonly sinceMs?: number
+  readonly untilMs?: number
+  readonly limit?: number
+  readonly vector?: readonly number[]
+  readonly hybridWeight?: number
+}
+
+export interface SearchHit {
+  readonly item: ItemRecord
+  readonly score: number
+  readonly bm25Score: number
+  readonly vectorScore: number
+  readonly snippet: string
+}
+
+export interface PersonRecord {
+  readonly personId: string
+  readonly displayName: string
+  readonly slug: string
+  readonly retired: boolean
+  readonly mergedInto: string
+  readonly notes: string
+  readonly identities: readonly Vault.IdentityClaim[]
+  readonly edges: readonly Vault.PersonEdge[]
+}
+
+export interface CursorRecord {
+  readonly sourceId: string
+  readonly seq: number
+  readonly updatedAt: number
+}
+
+export interface AuditEntryRecord {
+  readonly seq: number
+  readonly category: string
+  readonly actorId: string
+  readonly grantId: string
+  readonly action: string
+  readonly targetId: string
+  readonly detailJson: string
+  readonly timestamp: number
+}
+
+export interface SecretMetadata {
+  readonly credId: string
+  readonly label: string
+  readonly createdAt: number
+  readonly rotatedAt: number
+}
+
+export type MarkdownMirrorKind = "memory" | "person" | "note" | "decision"
+
+export interface MarkdownMirrorEntry {
+  readonly kind: MarkdownMirrorKind
+  readonly relativePath: string
+  readonly title: string
+  readonly updatedAt: number
+}
+
+export interface VaultStats {
+  readonly schemaVersion: number
+  readonly blobCount: number
+  readonly itemCount: number
+  readonly threadCount: number
+  readonly peopleCount: number
+  readonly identityCount: number
+  readonly cursorCount: number
+  readonly embeddingCount: number
+  readonly auditCount: number
+  readonly secretCount: number
+  readonly posture: Policy.VaultPosture
+  readonly encryptionAtRest: boolean
+}

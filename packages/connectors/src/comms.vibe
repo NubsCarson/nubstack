@@ -1,0 +1,1055 @@
+// spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
+import {
+  DEFAULT_SELF_DISPLAY_NAME,
+  DEFAULT_SELF_PERSON_ID,
+  createConnectorManifest,
+  emptySkippedBatch,
+  extractHeaderDisplayName,
+  normalizeDiscordHandle,
+  normalizeEmailHandle,
+  normalizeTelegramHandle,
+  resolvePersonIdentity,
+  scrubSecrets,
+  sha256Hex,
+  type ConnectorError,
+  type ConnectorManifest,
+  type IngestContext,
+  type NormalizedIdentity,
+  type NormalizedIngestBatch,
+  type NormalizedItem,
+  type NormalizedPerson,
+  type ReadOnlyConnector,
+} from "./registry.vibe"
+
+module node {
+  import * as fs from "node:fs"
+  import * as path from "node:path"
+
+  export interface ReadTextEntry {
+    readonly filePath: string
+    readonly logicalPath: string
+    readonly extension: string
+    readonly content: string
+    readonly mtimeMs: number
+  }
+
+  /** @throws {never} */
+  export function collectConfiguredFiles(
+    inputPaths: readonly string[],
+    allowedExtensions: readonly string[],
+  ): {
+    readonly existingPaths: number
+    readonly entries: readonly ReadTextEntry[]
+  } {
+    const extSet = new Set(allowedExtensions.map((e) => e.toLowerCase()))
+    const entries: ReadTextEntry[] = []
+    let existingPaths = 0
+
+    const pushFile = (baseDir: string, filePath: string): void => {
+      const ext = path.extname(filePath).toLowerCase()
+      if (extSet.size > 0 && !extSet.has(ext)) return
+      try {
+        const stat = fs.statSync(filePath)
+        const content = fs.readFileSync(filePath, "utf8")
+        const rel =
+          baseDir === filePath
+            ? path.basename(filePath)
+            : path.relative(baseDir, filePath).split(path.sep).join("/")
+        entries.push({
+          filePath,
+          logicalPath: rel,
+          extension: ext,
+          content,
+          mtimeMs: Math.max(1, Math.floor(stat.mtimeMs)),
+        })
+      } catch {
+        return
+      }
+    }
+
+    const walk = (baseDir: string, currentDir: string): void => {
+      let dirEntries: fs.Dirent[]
+      try {
+        dirEntries = fs.readdirSync(currentDir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      dirEntries.sort((a, b) => a.name.localeCompare(b.name))
+      for (const entry of dirEntries) {
+        const fullPath = path.join(currentDir, entry.name)
+        if (entry.isDirectory()) {
+          walk(baseDir, fullPath)
+        } else if (entry.isFile()) {
+          pushFile(baseDir, fullPath)
+        }
+      }
+    }
+
+    for (const rawPath of inputPaths) {
+      const resolved = path.resolve(rawPath)
+      if (!fs.existsSync(resolved)) continue
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(resolved)
+      } catch {
+        continue
+      }
+      existingPaths += 1
+      if (stat.isDirectory()) {
+        walk(resolved, resolved)
+      } else if (stat.isFile()) {
+        pushFile(resolved, resolved)
+      }
+    }
+
+    return { existingPaths, entries }
+  }
+
+  /** @throws {never} */
+  export function parseJsonSafe(raw: string): unknown {
+    try {
+      return JSON.parse(raw) as unknown
+    } catch {
+      return undefined
+    }
+  }
+
+  /** @throws {never} */
+  export function decodeBase64Utf8(raw: string): string {
+    try {
+      return Buffer.from(raw.replace(/\s+/g, ""), "base64").toString("utf8")
+    } catch {
+      return raw
+    }
+  }
+
+  /** @throws {never} */
+  export function decodeQuotedPrintableUtf8(raw: string): string {
+    const softUnwrapped = raw.replace(/=\r?\n/g, "")
+    const bytes: number[] = []
+    for (let i = 0; i < softUnwrapped.length; i++) {
+      const ch = softUnwrapped[i]
+      if (ch === "=" && i + 2 < softUnwrapped.length) {
+        const hex = softUnwrapped.slice(i + 1, i + 3)
+        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+          bytes.push(Number.parseInt(hex, 16))
+          i += 2
+          continue
+        }
+      }
+      bytes.push(softUnwrapped.charCodeAt(i) & 0xff)
+    }
+    return Buffer.from(bytes).toString("utf8")
+  }
+
+  /** @throws {never} */
+  export function discordSnowflakeToMs(id: string): number {
+    if (!/^\d{15,22}$/.test(id)) return 0
+    try {
+      const snowflake = BigInt(id)
+      const ms = Number((snowflake >> 22n) + 1420070400000n)
+      return Number.isSafeInteger(ms) && ms > 0 ? ms : 0
+    } catch {
+      return 0
+    }
+  }
+}
+
+import {
+  collectConfiguredFiles,
+  parseJsonSafe,
+  decodeBase64Utf8,
+  decodeQuotedPrintableUtf8,
+  discordSnowflakeToMs,
+} from node
+
+export interface ParsedEmailMessage {
+  readonly messageId: string
+  readonly threadId: string
+  readonly fromRaw: string
+  readonly fromAddress: string
+  readonly fromName: string
+  readonly toRaw: string
+  readonly subject: string
+  readonly timestampMs: number
+  readonly body: string
+  readonly uid: number
+}
+
+function normalizeEmailSubject(subject: string): string {
+  return subject
+    .replace(/^(?:\s*(?:re|fwd|fw)\s*:\s*)+/gi, "")
+    .trim()
+    .toLowerCase()
+}
+
+export function parseEmlMessage(rawEml: string, fallbackTimestampMs = 1): ParsedEmailMessage {
+  const normalized = rawEml.replace(/\r\n/g, "\n")
+  const splitIndex = normalized.indexOf("\n\n")
+  const headerBlock = splitIndex >= 0 ? normalized.slice(0, splitIndex) : normalized
+  const rawBody = splitIndex >= 0 ? normalized.slice(splitIndex + 2) : ""
+
+  const headers: Record<string, string> = {}
+  let currentKey = ""
+  for (const line of headerBlock.split("\n")) {
+    if (/^[ \t]/.test(line) && currentKey.length > 0) {
+      headers[currentKey] = `${headers[currentKey] ?? ""} ${line.trim()}`.trim()
+      continue
+    }
+    const colon = line.indexOf(":")
+    if (colon <= 0) continue
+    const key = line.slice(0, colon).trim().toLowerCase()
+    const value = line.slice(colon + 1).trim()
+    currentKey = key
+    headers[key] = value
+  }
+
+  const fromRaw = headers["from"] ?? ""
+  const fromAddress = normalizeEmailHandle(fromRaw)
+  const fromName = extractHeaderDisplayName(fromRaw)
+  const toRaw = headers["to"] ?? ""
+  const subject = headers["subject"] ?? "(no subject)"
+  const rawMessageId = (headers["message-id"] ?? "").replace(/^<|>$/g, "").trim()
+  const references = headers["references"] ?? headers["in-reply-to"] ?? ""
+  const firstRefMatch = /<([^<>]+)>/.exec(references)
+  const rawDate = headers["date"] ?? ""
+  const parsedDate = rawDate.length > 0 ? Date.parse(rawDate) : Number.NaN
+  const timestampMs =
+    Number.isFinite(parsedDate) && parsedDate > 0 ? Math.floor(parsedDate) : fallbackTimestampMs
+
+  const encoding = (headers["content-transfer-encoding"] ?? "").trim().toLowerCase()
+  const body =
+    encoding === "base64"
+      ? decodeBase64Utf8(rawBody).trim()
+      : encoding === "quoted-printable"
+        ? decodeQuotedPrintableUtf8(rawBody).trim()
+        : rawBody.trim()
+
+  const messageId =
+    rawMessageId.length > 0
+      ? rawMessageId
+      : `eml-${sha256Hex(`${fromAddress}:${subject}:${String(timestampMs)}:${body}`).slice(0, 16)}`
+  const threadId = firstRefMatch?.[1]
+    ? `email:${firstRefMatch[1]}`
+    : normalizeEmailSubject(subject).length > 0
+      ? `email:subj:${sha256Hex(normalizeEmailSubject(subject)).slice(0, 16)}`
+      : `email:${messageId}`
+
+  return {
+    messageId,
+    threadId,
+    fromRaw,
+    fromAddress,
+    fromName,
+    toRaw,
+    subject,
+    timestampMs,
+    body,
+    uid: 0,
+  }
+}
+
+export function parseMboxMessages(rawMbox: string, fallbackTimestampMs = 1): readonly ParsedEmailMessage[] {
+  const normalized = rawMbox.replace(/\r\n/g, "\n")
+  const chunks = normalized.split(/^From [^\n]*\n/m)
+  const results: ParsedEmailMessage[] = []
+  let index = 0
+  for (const chunk of chunks) {
+    const trimmed = chunk.trim()
+    if (trimmed.length === 0) continue
+    const unescaped = trimmed.replace(/^>From /gm, "From ")
+    results.push(parseEmlMessage(unescaped, fallbackTimestampMs + index))
+    index += 1
+  }
+  return results
+}
+
+function parseIsoTimestampMs(raw: unknown, fallbackMs: number): number {
+  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
+    return raw > 1e12 ? Math.floor(raw) : Math.floor(raw * 1000)
+  }
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    const numeric = Number(raw)
+    if (Number.isFinite(numeric) && numeric > 0) {
+      return numeric > 1e12 ? Math.floor(numeric) : Math.floor(numeric * 1000)
+    }
+    const parsed = Date.parse(raw)
+    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed)
+  }
+  return fallbackMs
+}
+
+function extractTelegramText(raw: unknown): string {
+  if (typeof raw === "string") return raw
+  if (Array.isArray(raw)) {
+    const parts: string[] = []
+    for (const part of raw) {
+      if (typeof part === "string") {
+        parts.push(part)
+      } else if (typeof part === "object" && part !== null) {
+        const rec = part as Record<string, unknown>
+        if (typeof rec["text"] === "string") parts.push(rec["text"])
+      }
+    }
+    return parts.join("")
+  }
+  return ""
+}
+
+export interface DiscordConnectorConfig {
+  readonly exportPaths?: readonly string[]
+  readonly sourceId?: string
+  readonly selfHandles?: readonly string[]
+  readonly contactNames?: Record<string, string>
+}
+
+export const discordConnectorManifest: ConnectorManifest = createConnectorManifest({
+  id: "discord",
+  name: "Discord Read-Only History & Exports",
+  kind: "discord",
+  platforms: ["all"],
+  defaultSpace: "PersonalComms",
+  defaultItemKind: "MessageItem",
+  knowledge: {
+    format: "okf/1",
+    summary:
+      "Read-only ingestion adapter for Discord JSON exports (DiscordChatExporter) and read-only bot/history JSON snapshots with People Graph identity extraction.",
+    dataSources: ["Discord JSON export files or read-only channel history snapshots"],
+    emittedSpaces: ["PersonalComms"],
+    emittedKinds: ["MessageItem"],
+    identityNamespaces: ["discord"],
+    cursorSemantics:
+      "Monotonic safe-integer timestamp/snowflake-epoch microsecond sequence preventing duplicate ingestion.",
+    safetyGuarantees: [
+      "Strictly read-only; zero Discord send/webhook/reply capability.",
+      "Converts 64-bit Discord snowflakes into safe integers validated by Vault.",
+      "Scrubs secrets and tokens before indexing.",
+    ],
+    agentGuidance:
+      "Use to search past Discord conversations and connect Discord usernames with unified People Graph identities.",
+  },
+})
+
+interface RawDiscordMessage {
+  readonly id: string
+  readonly channelId: string
+  readonly channelName: string
+  readonly guildName: string
+  readonly authorHandle: string
+  readonly authorDisplayName: string
+  readonly content: string
+  readonly timestampMs: number
+  readonly logicalPath: string
+  readonly indexOffset: number
+}
+
+export effect function ingestDiscord(
+  config: DiscordConnectorConfig = {},
+  context?: IngestContext,
+): NormalizedIngestBatch!ConnectorError {
+  const sourceId = config.sourceId ?? discordConnectorManifest.id
+  const previousCursor = context?.cursor ?? 0
+  const shouldScrub = context?.scrubSecrets ?? true
+  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
+  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeDiscordHandle(h)))
+  const mergedContacts: Record<string, string> = {
+    ...(context?.contactNames ?? {}),
+    ...(config.contactNames ?? {}),
+  }
+
+  const paths = config.exportPaths ?? []
+  const collected = collectConfiguredFiles(paths, [".json"])
+  if (collected.existingPaths === 0) {
+    return emptySkippedBatch(
+      discordConnectorManifest.id,
+      discordConnectorManifest.kind,
+      sourceId,
+      previousCursor,
+      "no configured Discord export paths exist",
+    )
+  }
+
+  const rawMessages: RawDiscordMessage[] = []
+  for (const file of collected.entries) {
+    const parsed = parseJsonSafe(file.content)
+    if (!parsed) continue
+    let guildName = ""
+    let channelId = sha256Hex(file.logicalPath).slice(0, 12)
+    let channelName = file.logicalPath
+    let list: unknown[] = []
+
+    if (Array.isArray(parsed)) {
+      list = parsed
+    } else if (typeof parsed === "object" && parsed !== null) {
+      const rec = parsed as Record<string, unknown>
+      if (typeof rec["guild"] === "object" && rec["guild"] !== null) {
+        const g = rec["guild"] as Record<string, unknown>
+        if (typeof g["name"] === "string") guildName = g["name"]
+      }
+      if (typeof rec["channel"] === "object" && rec["channel"] !== null) {
+        const c = rec["channel"] as Record<string, unknown>
+        if (typeof c["id"] === "string" && c["id"].length > 0) channelId = c["id"]
+        if (typeof c["name"] === "string" && c["name"].length > 0) channelName = c["name"]
+      }
+      if (Array.isArray(rec["messages"])) {
+        list = rec["messages"] as unknown[]
+      }
+    }
+
+    for (let i = 0; i < list.length; i++) {
+      const item = list[i]
+      if (typeof item !== "object" || item === null) continue
+      const msg = item as Record<string, unknown>
+      const content = typeof msg["content"] === "string" ? msg["content"].trim() : ""
+      if (content.length === 0) continue
+      const id =
+        typeof msg["id"] === "string" && msg["id"].length > 0
+          ? msg["id"]
+          : `${channelId}-${String(i + 1)}`
+      const msgChannelId =
+        typeof msg["channel_id"] === "string" && msg["channel_id"].length > 0
+          ? msg["channel_id"]
+          : channelId
+      const author =
+        typeof msg["author"] === "object" && msg["author"] !== null
+          ? (msg["author"] as Record<string, unknown>)
+          : undefined
+      const authorHandle =
+        typeof author?.["username"] === "string"
+          ? author["username"]
+          : typeof author?.["name"] === "string"
+            ? author["name"]
+            : typeof author?.["id"] === "string"
+              ? author["id"]
+              : "unknown"
+      const authorDisplayName =
+        typeof author?.["displayName"] === "string"
+          ? author["displayName"]
+          : typeof author?.["nickname"] === "string"
+            ? author["nickname"]
+            : typeof author?.["global_name"] === "string"
+              ? author["global_name"]
+              : ""
+      const snowflakeMs = discordSnowflakeToMs(id)
+      const timestampMs = parseIsoTimestampMs(
+        msg["timestamp"],
+        snowflakeMs > 0 ? snowflakeMs : file.mtimeMs + i,
+      )
+      rawMessages.push({
+        id,
+        channelId: msgChannelId,
+        channelName,
+        guildName,
+        authorHandle,
+        authorDisplayName,
+        content,
+        timestampMs,
+        logicalPath: `discord/${file.logicalPath}`,
+        indexOffset: i + 1,
+      })
+    }
+  }
+
+  const ordered = rawMessages
+    .map((m) => ({
+      seq: Math.max(1, m.timestampMs * 1000 + (m.indexOffset % 1000)),
+      msg: m,
+    }))
+    .sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.msg.id.localeCompare(b.msg.id)))
+
+  const peopleById = new Map<string, NormalizedPerson>()
+  const identityByKey = new Map<string, NormalizedIdentity>()
+  const items: NormalizedItem[] = []
+  let maxSeq = previousCursor
+
+  for (const entry of ordered) {
+    if (entry.seq <= previousCursor) continue
+    const sourceSeq = entry.seq > maxSeq ? entry.seq : maxSeq + 1
+    maxSeq = sourceSeq
+    const msg = entry.msg
+    const normalizedHandle = normalizeDiscordHandle(msg.authorHandle)
+    const isFromMe = selfSet.has(normalizedHandle)
+    let authorPersonId = selfPersonId
+    if (isFromMe) {
+      if (!peopleById.has(selfPersonId)) {
+        peopleById.set(selfPersonId, {
+          personId: selfPersonId,
+          displayName: selfDisplayName,
+          isSelf: true,
+        })
+      }
+    } else {
+      const resolved = resolvePersonIdentity(
+        "discord",
+        msg.authorHandle,
+        msg.authorDisplayName,
+        mergedContacts,
+      )
+      authorPersonId = resolved.person.personId
+      if (!peopleById.has(resolved.person.personId)) {
+        peopleById.set(resolved.person.personId, resolved.person)
+      }
+      const idKey = `discord:${resolved.identity.handle}:${resolved.identity.personId}`
+      if (!identityByKey.has(idKey)) {
+        identityByKey.set(idKey, resolved.identity)
+      }
+    }
+
+    const scrubbed = shouldScrub
+      ? scrubSecrets(msg.content)
+      : { text: msg.content, redactedCount: 0, kinds: [] }
+
+    items.push({
+      itemId: `discord:${msg.channelId}:${msg.id}`,
+      threadId: `discord:${msg.channelId}`,
+      space: "PersonalComms",
+      kind: "MessageItem",
+      sourceId,
+      sourceSeq,
+      blobSha256: "",
+      authorPersonId,
+      title: `Discord #${msg.channelName} (${msg.authorDisplayName || normalizedHandle})`,
+      body: scrubbed.text,
+      logicalPath: msg.logicalPath,
+      timestampMs: msg.timestampMs,
+      isFromMe,
+      redactionCount: scrubbed.redactedCount,
+      metadata: {
+        channelId: msg.channelId,
+        channelName: msg.channelName,
+        guildName: msg.guildName,
+        handle: normalizedHandle,
+      },
+    })
+  }
+
+  return {
+    sourceId,
+    connectorId: discordConnectorManifest.id,
+    kind: discordConnectorManifest.kind,
+    previousCursor,
+    nextCursor: maxSeq,
+    skipped: false,
+    skipReason: "",
+    blobs: [],
+    people: [...peopleById.values()],
+    identities: [...identityByKey.values()],
+    items,
+  }
+}
+
+export const discordConnector: ReadOnlyConnector<DiscordConnectorConfig> = {
+  manifest: discordConnectorManifest,
+  ingest: ingestDiscord,
+}
+
+export interface TelegramConnectorConfig {
+  readonly exportPaths?: readonly string[]
+  readonly sourceId?: string
+  readonly selfHandles?: readonly string[]
+  readonly contactNames?: Record<string, string>
+}
+
+export const telegramConnectorManifest: ConnectorManifest = createConnectorManifest({
+  id: "telegram",
+  name: "Telegram Read-Only Export & Updates",
+  kind: "telegram",
+  platforms: ["all"],
+  defaultSpace: "PersonalComms",
+  defaultItemKind: "MessageItem",
+  knowledge: {
+    format: "okf/1",
+    summary:
+      "Read-only ingestion adapter for Telegram Desktop JSON exports and Bot API getUpdates read-only snapshots with People Graph identity claims.",
+    dataSources: ["Telegram Desktop result.json exports", "Telegram Bot API getUpdates JSON snapshots"],
+    emittedSpaces: ["PersonalComms"],
+    emittedKinds: ["MessageItem"],
+    identityNamespaces: ["telegram"],
+    cursorSemantics:
+      "Monotonic update_id (for Bot API snapshots) or microsecond unix timestamp + message ID sequence.",
+    safetyGuarantees: [
+      "Strictly read-only; never calls sendMessage or any outbound Telegram API.",
+      "Gracefully skips missing paths on any platform.",
+      "Redacts secrets before emitting items.",
+    ],
+    agentGuidance:
+      "Use to search Telegram chat history and link Telegram handles into the unified People Graph.",
+  },
+})
+
+interface RawTelegramMessage {
+  readonly id: string
+  readonly chatId: string
+  readonly chatName: string
+  readonly authorHandle: string
+  readonly authorDisplayName: string
+  readonly text: string
+  readonly timestampMs: number
+  readonly seq: number
+  readonly logicalPath: string
+}
+
+export effect function ingestTelegram(
+  config: TelegramConnectorConfig = {},
+  context?: IngestContext,
+): NormalizedIngestBatch!ConnectorError {
+  const sourceId = config.sourceId ?? telegramConnectorManifest.id
+  const previousCursor = context?.cursor ?? 0
+  const shouldScrub = context?.scrubSecrets ?? true
+  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
+  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeTelegramHandle(h)))
+  const mergedContacts: Record<string, string> = {
+    ...(context?.contactNames ?? {}),
+    ...(config.contactNames ?? {}),
+  }
+
+  const paths = config.exportPaths ?? []
+  const collected = collectConfiguredFiles(paths, [".json"])
+  if (collected.existingPaths === 0) {
+    return emptySkippedBatch(
+      telegramConnectorManifest.id,
+      telegramConnectorManifest.kind,
+      sourceId,
+      previousCursor,
+      "no configured Telegram export paths exist",
+    )
+  }
+
+  const rawMessages: RawTelegramMessage[] = []
+
+  const appendDesktopChat = (
+    chatObj: Record<string, unknown>,
+    logicalPath: string,
+    fallbackMs: number,
+  ): void => {
+    const chatId = String(chatObj["id"] ?? sha256Hex(logicalPath).slice(0, 12))
+    const chatName = typeof chatObj["name"] === "string" ? chatObj["name"] : chatId
+    const msgs = Array.isArray(chatObj["messages"]) ? (chatObj["messages"] as unknown[]) : []
+    for (let i = 0; i < msgs.length; i++) {
+      const entry = msgs[i]
+      if (typeof entry !== "object" || entry === null) continue
+      const msg = entry as Record<string, unknown>
+      const text = extractTelegramText(msg["text"]).trim()
+      if (text.length === 0) continue
+      const msgIdNum = typeof msg["id"] === "number" ? msg["id"] : i + 1
+      const timestampMs = parseIsoTimestampMs(
+        msg["date_unixtime"] ?? msg["date"],
+        fallbackMs + i,
+      )
+      const fromName = typeof msg["from"] === "string" ? msg["from"] : ""
+      const fromHandle =
+        typeof msg["from_username"] === "string"
+          ? msg["from_username"]
+          : typeof msg["from_id"] === "string"
+            ? msg["from_id"]
+            : fromName || "unknown"
+      rawMessages.push({
+        id: String(msgIdNum),
+        chatId,
+        chatName,
+        authorHandle: fromHandle,
+        authorDisplayName: fromName,
+        text,
+        timestampMs,
+        seq: Math.max(1, timestampMs * 1000 + (msgIdNum % 1000)),
+        logicalPath: `telegram/${logicalPath}`,
+      })
+    }
+  }
+
+  for (const file of collected.entries) {
+    const parsed = parseJsonSafe(file.content)
+    if (typeof parsed !== "object" || parsed === null) continue
+    const rec = parsed as Record<string, unknown>
+
+    if (Array.isArray(rec["result"])) {
+      const updates = rec["result"] as unknown[]
+      for (const upd of updates) {
+        if (typeof upd !== "object" || upd === null) continue
+        const updRec = upd as Record<string, unknown>
+        const updateId = Number(updRec["update_id"] ?? 0)
+        const msg =
+          typeof updRec["message"] === "object" && updRec["message"] !== null
+            ? (updRec["message"] as Record<string, unknown>)
+            : undefined
+        if (!msg) continue
+        const text = extractTelegramText(msg["text"] ?? msg["caption"]).trim()
+        if (text.length === 0) continue
+        const chat =
+          typeof msg["chat"] === "object" && msg["chat"] !== null
+            ? (msg["chat"] as Record<string, unknown>)
+            : undefined
+        const from =
+          typeof msg["from"] === "object" && msg["from"] !== null
+            ? (msg["from"] as Record<string, unknown>)
+            : undefined
+        const firstName = typeof from?.["first_name"] === "string" ? from["first_name"] : ""
+        const lastName = typeof from?.["last_name"] === "string" ? from["last_name"] : ""
+        const displayName = `${firstName} ${lastName}`.trim()
+        const handle =
+          typeof from?.["username"] === "string"
+            ? from["username"]
+            : from?.["id"] !== undefined
+              ? `user${String(from["id"])}`
+              : displayName || "unknown"
+        const timestampMs = parseIsoTimestampMs(msg["date"], file.mtimeMs)
+        const seq =
+          Number.isSafeInteger(updateId) && updateId > 0
+            ? updateId
+            : Math.max(1, timestampMs * 1000)
+        rawMessages.push({
+          id: String(msg["message_id"] ?? seq),
+          chatId: String(chat?.["id"] ?? "bot"),
+          chatName: String(chat?.["title"] ?? chat?.["username"] ?? "Telegram"),
+          authorHandle: handle,
+          authorDisplayName: displayName,
+          text,
+          timestampMs,
+          seq,
+          logicalPath: `telegram/${file.logicalPath}`,
+        })
+      }
+      continue
+    }
+
+    if (typeof rec["chats"] === "object" && rec["chats"] !== null) {
+      const chatsObj = rec["chats"] as Record<string, unknown>
+      const list = Array.isArray(chatsObj["list"]) ? (chatsObj["list"] as unknown[]) : []
+      for (const chatEntry of list) {
+        if (typeof chatEntry === "object" && chatEntry !== null) {
+          appendDesktopChat(chatEntry as Record<string, unknown>, file.logicalPath, file.mtimeMs)
+        }
+      }
+      continue
+    }
+
+    if (Array.isArray(rec["messages"])) {
+      appendDesktopChat(rec, file.logicalPath, file.mtimeMs)
+    }
+  }
+
+  rawMessages.sort((a, b) =>
+    a.seq !== b.seq ? a.seq - b.seq : a.id.localeCompare(b.id),
+  )
+
+  const peopleById = new Map<string, NormalizedPerson>()
+  const identityByKey = new Map<string, NormalizedIdentity>()
+  const items: NormalizedItem[] = []
+  let maxSeq = previousCursor
+
+  for (const msg of rawMessages) {
+    if (msg.seq <= previousCursor) continue
+    const sourceSeq = msg.seq > maxSeq ? msg.seq : maxSeq + 1
+    maxSeq = sourceSeq
+    const normalizedHandle = normalizeTelegramHandle(msg.authorHandle)
+    const isFromMe = selfSet.has(normalizedHandle)
+    let authorPersonId = selfPersonId
+    if (isFromMe) {
+      if (!peopleById.has(selfPersonId)) {
+        peopleById.set(selfPersonId, {
+          personId: selfPersonId,
+          displayName: selfDisplayName,
+          isSelf: true,
+        })
+      }
+    } else {
+      const resolved = resolvePersonIdentity(
+        "telegram",
+        msg.authorHandle,
+        msg.authorDisplayName,
+        mergedContacts,
+      )
+      authorPersonId = resolved.person.personId
+      if (!peopleById.has(resolved.person.personId)) {
+        peopleById.set(resolved.person.personId, resolved.person)
+      }
+      const idKey = `telegram:${resolved.identity.handle}:${resolved.identity.personId}`
+      if (!identityByKey.has(idKey)) {
+        identityByKey.set(idKey, resolved.identity)
+      }
+    }
+
+    const scrubbed = shouldScrub
+      ? scrubSecrets(msg.text)
+      : { text: msg.text, redactedCount: 0, kinds: [] }
+
+    items.push({
+      itemId: `telegram:${msg.chatId}:${msg.id}`,
+      threadId: `telegram:${msg.chatId}`,
+      space: "PersonalComms",
+      kind: "MessageItem",
+      sourceId,
+      sourceSeq,
+      blobSha256: "",
+      authorPersonId,
+      title: `Telegram ${msg.chatName} (${msg.authorDisplayName || normalizedHandle})`,
+      body: scrubbed.text,
+      logicalPath: msg.logicalPath,
+      timestampMs: msg.timestampMs,
+      isFromMe,
+      redactionCount: scrubbed.redactedCount,
+      metadata: {
+        chatId: msg.chatId,
+        chatName: msg.chatName,
+        handle: normalizedHandle,
+      },
+    })
+  }
+
+  return {
+    sourceId,
+    connectorId: telegramConnectorManifest.id,
+    kind: telegramConnectorManifest.kind,
+    previousCursor,
+    nextCursor: maxSeq,
+    skipped: false,
+    skipReason: "",
+    blobs: [],
+    people: [...peopleById.values()],
+    identities: [...identityByKey.values()],
+    items,
+  }
+}
+
+export const telegramConnector: ReadOnlyConnector<TelegramConnectorConfig> = {
+  manifest: telegramConnectorManifest,
+  ingest: ingestTelegram,
+}
+
+export interface EmailConnectorConfig {
+  readonly paths?: readonly string[]
+  readonly sourceId?: string
+  readonly selfAddresses?: readonly string[]
+  readonly contactNames?: Record<string, string>
+}
+
+export const emailConnectorManifest: ConnectorManifest = createConnectorManifest({
+  id: "email",
+  name: "Email Read-Only Archive (MBOX / EML / IMAP-Gmail Snapshot)",
+  kind: "email",
+  platforms: ["all"],
+  defaultSpace: "PersonalComms",
+  defaultItemKind: "EmailItem",
+  knowledge: {
+    format: "okf/1",
+    summary:
+      "Read-only email ingestion adapter supporting RFC-5322 .eml files, .mbox archives, and read-only IMAP/Gmail JSON fixture snapshots with RFC threading and People Graph email identities.",
+    dataSources: ["Local .mbox archives", "Local .eml maildirs/files", "Read-only IMAP/Gmail JSON snapshots"],
+    emittedSpaces: ["PersonalComms"],
+    emittedKinds: ["EmailItem"],
+    identityNamespaces: ["email"],
+    cursorSemantics:
+      "Monotonic IMAP UID (when provided) or microsecond email Date header sequence for zero-duplicate incremental sync.",
+    safetyGuarantees: [
+      "Strictly read-only; zero SMTP or Gmail send capability.",
+      "Decodes quoted-printable and base64 bodies safely in memory.",
+      "Redacts secrets, passwords, and API keys before emitting items.",
+    ],
+    agentGuidance:
+      "Use to search personal emails, threads, and link sender email addresses into the unified People Graph.",
+  },
+})
+
+interface EmailCandidate {
+  readonly seq: number
+  readonly msg: ParsedEmailMessage
+  readonly logicalPath: string
+}
+
+export effect function ingestEmail(
+  config: EmailConnectorConfig = {},
+  context?: IngestContext,
+): NormalizedIngestBatch!ConnectorError {
+  const sourceId = config.sourceId ?? emailConnectorManifest.id
+  const previousCursor = context?.cursor ?? 0
+  const shouldScrub = context?.scrubSecrets ?? true
+  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
+  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const selfSet = new Set((config.selfAddresses ?? []).map((addr) => normalizeEmailHandle(addr)))
+  const mergedContacts: Record<string, string> = {
+    ...(context?.contactNames ?? {}),
+    ...(config.contactNames ?? {}),
+  }
+
+  const paths = config.paths ?? []
+  const collected = collectConfiguredFiles(paths, [".eml", ".mbox", ".json"])
+  if (collected.existingPaths === 0) {
+    return emptySkippedBatch(
+      emailConnectorManifest.id,
+      emailConnectorManifest.kind,
+      sourceId,
+      previousCursor,
+      "no configured email archive paths exist",
+    )
+  }
+
+  const candidates: EmailCandidate[] = []
+
+  for (const file of collected.entries) {
+    if (file.extension === ".eml") {
+      const parsed = parseEmlMessage(file.content, file.mtimeMs)
+      candidates.push({
+        seq: Math.max(1, parsed.timestampMs * 1000),
+        msg: parsed,
+        logicalPath: `email/${file.logicalPath}`,
+      })
+      continue
+    }
+    if (file.extension === ".mbox") {
+      const parsedList = parseMboxMessages(file.content, file.mtimeMs)
+      for (let i = 0; i < parsedList.length; i++) {
+        const msg = parsedList[i]
+        if (!msg) continue
+        candidates.push({
+          seq: Math.max(1, msg.timestampMs * 1000 + (i % 1000)),
+          msg,
+          logicalPath: `email/${file.logicalPath}#${String(i + 1)}`,
+        })
+      }
+      continue
+    }
+    if (file.extension === ".json") {
+      const parsed = parseJsonSafe(file.content)
+      if (typeof parsed !== "object" || parsed === null) continue
+      const rec = parsed as Record<string, unknown>
+      const messages = Array.isArray(rec["messages"])
+        ? (rec["messages"] as unknown[])
+        : Array.isArray(parsed)
+          ? (parsed as unknown[])
+          : []
+      for (let i = 0; i < messages.length; i++) {
+        const entry = messages[i]
+        if (typeof entry !== "object" || entry === null) continue
+        const msg = entry as Record<string, unknown>
+        const fromRaw = typeof msg["from"] === "string" ? msg["from"] : ""
+        const fromAddress = normalizeEmailHandle(fromRaw)
+        const fromName =
+          typeof msg["fromName"] === "string"
+            ? msg["fromName"]
+            : extractHeaderDisplayName(fromRaw)
+        const subject = typeof msg["subject"] === "string" ? msg["subject"] : "(no subject)"
+        const body = typeof msg["body"] === "string" ? msg["body"].trim() : ""
+        if (body.length === 0) continue
+        const timestampMs = parseIsoTimestampMs(msg["date"], file.mtimeMs + i)
+        const uid = typeof msg["uid"] === "number" && Number.isSafeInteger(msg["uid"]) ? msg["uid"] : 0
+        const messageId =
+          typeof msg["messageId"] === "string" && msg["messageId"].length > 0
+            ? msg["messageId"]
+            : `imap-${sha256Hex(`${fromAddress}:${subject}:${String(timestampMs)}:${body}`).slice(0, 16)}`
+        const threadId =
+          typeof msg["threadId"] === "string" && msg["threadId"].length > 0
+            ? `email:${msg["threadId"]}`
+            : `email:subj:${sha256Hex(normalizeEmailSubject(subject)).slice(0, 16)}`
+        candidates.push({
+          seq: uid > 0 ? uid : Math.max(1, timestampMs * 1000 + (i % 1000)),
+          msg: {
+            messageId,
+            threadId,
+            fromRaw,
+            fromAddress,
+            fromName,
+            toRaw: typeof msg["to"] === "string" ? msg["to"] : "",
+            subject,
+            timestampMs,
+            body,
+            uid,
+          },
+          logicalPath: `email/${file.logicalPath}#${String(i + 1)}`,
+        })
+      }
+    }
+  }
+
+  candidates.sort((a, b) =>
+    a.seq !== b.seq ? a.seq - b.seq : a.msg.messageId.localeCompare(b.msg.messageId),
+  )
+
+  const peopleById = new Map<string, NormalizedPerson>()
+  const identityByKey = new Map<string, NormalizedIdentity>()
+  const items: NormalizedItem[] = []
+  let maxSeq = previousCursor
+
+  for (const candidate of candidates) {
+    if (candidate.seq <= previousCursor) continue
+    const sourceSeq = candidate.seq > maxSeq ? candidate.seq : maxSeq + 1
+    maxSeq = sourceSeq
+    const msg = candidate.msg
+    const isFromMe = msg.fromAddress.length > 0 && selfSet.has(msg.fromAddress)
+    let authorPersonId = selfPersonId
+
+    if (isFromMe) {
+      if (!peopleById.has(selfPersonId)) {
+        peopleById.set(selfPersonId, {
+          personId: selfPersonId,
+          displayName: selfDisplayName,
+          isSelf: true,
+        })
+      }
+    } else if (msg.fromAddress.length > 0) {
+      const resolved = resolvePersonIdentity(
+        "email",
+        msg.fromAddress,
+        msg.fromName,
+        mergedContacts,
+      )
+      authorPersonId = resolved.person.personId
+      if (!peopleById.has(resolved.person.personId)) {
+        peopleById.set(resolved.person.personId, resolved.person)
+      }
+      const idKey = `email:${resolved.identity.handle}:${resolved.identity.personId}`
+      if (!identityByKey.has(idKey)) {
+        identityByKey.set(idKey, resolved.identity)
+      }
+    } else {
+      authorPersonId = ""
+    }
+
+    const scrubbed = shouldScrub
+      ? scrubSecrets(msg.body)
+      : { text: msg.body, redactedCount: 0, kinds: [] }
+
+    items.push({
+      itemId: `email:${msg.messageId}`,
+      threadId: msg.threadId,
+      space: "PersonalComms",
+      kind: "EmailItem",
+      sourceId,
+      sourceSeq,
+      blobSha256: "",
+      authorPersonId,
+      title: msg.subject,
+      body: scrubbed.text,
+      logicalPath: candidate.logicalPath,
+      timestampMs: msg.timestampMs,
+      isFromMe,
+      redactionCount: scrubbed.redactedCount,
+      metadata: {
+        from: msg.fromAddress,
+        fromName: msg.fromName,
+        to: msg.toRaw,
+        messageId: msg.messageId,
+      },
+    })
+  }
+
+  return {
+    sourceId,
+    connectorId: emailConnectorManifest.id,
+    kind: emailConnectorManifest.kind,
+    previousCursor,
+    nextCursor: maxSeq,
+    skipped: false,
+    skipReason: "",
+    blobs: [],
+    people: [...peopleById.values()],
+    identities: [...identityByKey.values()],
+    items,
+  }
+}
+
+export const emailConnector: ReadOnlyConnector<EmailConnectorConfig> = {
+  manifest: emailConnectorManifest,
+  ingest: ingestEmail,
+}

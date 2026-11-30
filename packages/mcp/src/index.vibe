@@ -17,3 +17,106 @@ export effect function describeMcpServer(transport: McpTransportMode): McpServer
     version: NUBSTACK_VERSION,
   }
 }
+
+export {
+  MCP_TOOL_DEFINITIONS,
+  attestProjectionPayload,
+  containsSecretText,
+  hashProjectionPayload,
+  isMcpToolName,
+  scrubSecretsFromText,
+  toSdkTools,
+  validateToolArguments,
+  type McpToolDefinition,
+  type McpToolName,
+  type ProjectionPayload,
+} from "./tools.vibe"
+
+export {
+  HumanConfirmationStore,
+  McpToolError,
+  McpVaultBackend,
+  executeMcpTool,
+  executeMcpToolAsCallResult,
+  humanConfirmationLayer,
+  inMemoryVaultBackendLayer,
+  makeHumanConfirmationStore,
+  makeInMemoryVaultBackend,
+  policySpaceToVaultSpace,
+  seedVaultItem,
+  syncPolicyAndDispatchPosture,
+  vaultPostureToDispatchPosture,
+  vaultSpaceToPolicySpace,
+  type HumanConfirmationEntry,
+  type McpCallContext,
+  type McpErrorCode,
+  type McpVaultBackendShape,
+  type SeedItemInput,
+  type StoredBlob,
+  type StoredDispatchPayload,
+  type StoredPersonProfile,
+  type StoredProjectionDraft,
+  type StoredVaultItem,
+  type VaultSearchFilter,
+} from "./backend.vibe"
+
+export {
+  ALL_STANDARD_SOURCES,
+  DEV_AND_FILE_SOURCES,
+  OAuthServerStore,
+  PERSONAL_COMMS_SOURCES,
+  SUPPORTED_OAUTH_SCOPES,
+  authenticateBearerHeader,
+  buildAuthorizationServerMetadata,
+  buildProtectedResourceMetadata,
+  handleOAuthRequest,
+  makeOAuthServerStore,
+  oauthServerStoreLayer,
+  type AuthorizationCodeRecord,
+  type HashedTokenRecord,
+  type OAuthAuthorizationServerMetadata,
+  type OAuthGrantApprovalInput,
+  type OAuthProtectedResourceMetadata,
+  type OAuthStoreState,
+  type PendingConsentRequest,
+  type RegisteredOAuthClient,
+} from "./oauth.vibe"
+
+export {
+  createCommandRunnerExecutor,
+  mapRunnerAliasToKind,
+  pollAndExecuteOnce,
+  registerLocalRunner,
+  runRunnerDaemonLoop,
+  type LocalRunnerConfig,
+  type LocalRunnerKindAlias,
+  type RunnerDaemonOptions,
+  type RunnerExecutionContext,
+  type RunnerExecutionResult,
+  type RunnerTaskExecutor,
+  type RunnerTickOutcome,
+} from "./runner.vibe"
+
+export {
+  buildScopedSdkServer,
+  connectInMemoryMcpClient,
+  startHttpMcpServer,
+  startStdioMcpServer,
+  type HttpMcpServerOptions,
+  type NubStackMcpServices,
+} from "./server.vibe"
+
+export {
+  makeStorageVaultBackend,
+  makeVaultStoreMcpLayer,
+} from "./storage-adapter.vibe"
+
+export {
+  sha256Base64Url,
+  sha256Hex,
+  type HttpResponseSpec,
+  type InMemoryMcpPair,
+  type RawHttpRequest,
+  type RawPreBodyHandler,
+  type RunningHttpServer,
+} from "./platform.ts"

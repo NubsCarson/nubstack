@@ -1,0 +1,526 @@
+// spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/policy/index.md, "Story: Manage capability grant lifecycle with immediate revocation and expiration"; spec/policy/index.md, "Story: Authorize every vault query and append an audit record"; spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Register runners and caller grants while keeping credentials airgapped"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"
+import { assert, describe, it } from "@effect/vitest"
+import {
+  LATEST_SCHEMA_VERSION,
+  VaultStore,
+  VaultStoreLayer,
+  openVaultStore,
+  utf8Decode,
+  utf8Encode,
+} from "../src/index.vibe"
+
+module node {
+  import * as fs from "node:fs"
+  import * as http from "node:http"
+  import { type AddressInfo } from "node:net"
+  import * as os from "node:os"
+  import * as path from "node:path"
+  import { DatabaseSync } from "node:sqlite"
+
+  /** @throws {Error} */
+  export function makeTempVaultDir(prefix: string): string {
+    return fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  }
+
+  /** @throws {never} */
+  export function removeDirRecursive(dir: string): void {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {
+      void 0
+    }
+  }
+
+  /** @throws {Error} */
+  export function readRawFileBytes(filePath: string): Uint8Array {
+    return new Uint8Array(fs.readFileSync(filePath))
+  }
+
+  /** @throws {Error} */
+  export function readUtf8File(filePath: string): string {
+    return fs.readFileSync(filePath, "utf8")
+  }
+
+  /** @throws {never} */
+  export function fileExists(filePath: string): boolean {
+    return fs.existsSync(filePath)
+  }
+
+  /** @throws {never} */
+  export function joinPath(...parts: string[]): string {
+    return path.join(...parts)
+  }
+
+  /** @throws {Error} */
+  export function dumpSqliteRawText(dbPath: string): string {
+    const db = new DatabaseSync(dbPath, { readOnly: true })
+    try {
+      const states = db.prepare("SELECT state_json FROM machine_states").all() as { readonly state_json: string }[]
+      const secrets = db.prepare("SELECT cred_id, label, ciphertext_b64 FROM secrets").all() as Record<string, unknown>[]
+      const audits = db.prepare("SELECT action, detail_json FROM audit_log").all() as Record<string, unknown>[]
+      return JSON.stringify({ states, secrets, audits })
+    } finally {
+      db.close()
+    }
+  }
+
+  /** @throws {Error} */
+  export function startMockEmbeddingServer(): Promise<{
+    readonly baseUrl: string
+    readonly close: () => Promise<void>
+  }> {
+    return new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        const chunks: Buffer[] = []
+        req.on("data", (c: Buffer) => chunks.push(c))
+        req.on("end", () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { readonly input: string[] }
+          const data = parsed.input.map((text, index) => {
+            const lower = text.toLowerCase()
+            const v0 = lower.includes("quantum") || lower.includes("lattice") ? 0.95 : 0.05
+            const v1 = lower.includes("sourdough") || lower.includes("bread") ? 0.95 : 0.05
+            const v2 = lower.includes("sync") || lower.includes("relay") ? 0.9 : 0.1
+            return { index, embedding: [v0, v1, v2] }
+          })
+          const out = JSON.stringify({ data })
+          res.statusCode = 200
+          res.setHeader("content-type", "application/json")
+          res.end(out)
+        })
+      })
+      server.on("error", reject)
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address() as AddressInfo
+        resolve({
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          close: () => new Promise<void>((done) => server.close(() => done())),
+        })
+      })
+    })
+  }
+}
+
+import {
+  dumpSqliteRawText,
+  fileExists,
+  joinPath,
+  makeTempVaultDir,
+  readRawFileBytes,
+  readUtf8File,
+  removeDirRecursive,
+  startMockEmbeddingServer,
+} from node
+
+describe("@nubstack/storage whole-journey suite", () => {
+  it.live(
+    'stores deduplicated SHA-256 blobs, enforces owner lease, and encrypts at rest in Paranoid posture (spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures")',
+    () =>
+      effect {
+        const dataDir = try Effect.try(() => makeTempVaultDir("nubstack-storage-blobs-"))
+        try ensuring(
+          effect {
+            const store = try openVaultStore({ dataDir, ownerId: "owner-alpha" })
+            try ensuring(
+              effect {
+                const version = try store.getSchemaVersion()
+                try Effect.try(() => assert.strictEqual(version, LATEST_SCHEMA_VERSION))
+
+                const leaseExit = try exit(openVaultStore({ dataDir, ownerId: "owner-beta" }))
+                try Effect.try(() => assert.strictEqual(Exit.isFailure(leaseExit), true))
+
+                const photoBytes = utf8Encode("nextcloud-photo-binary-payload-v1")
+                const firstPut = try store.putBlob({
+                  bytes: photoBytes,
+                  mimeKind: "image/png",
+                  logicalPath: "Photos/trip.png",
+                })
+                const secondPut = try store.putBlob({
+                  bytes: photoBytes,
+                  mimeKind: "image/png",
+                  logicalPath: "Photos/trip.png",
+                })
+                try Effect.try(() => {
+                  assert.strictEqual(firstPut.sha256, secondPut.sha256)
+                  assert.strictEqual(firstPut.encrypted, false)
+                })
+                const blobsAfterDedup = try store.listBlobs()
+                try Effect.try(() => assert.strictEqual(blobsAfterDedup.length, 1))
+
+                const keyResult = try store.configureMasterKey("mk-primary")
+                try store.policyMachine.send({ type: "setPosture", nextPosture: "Paranoid" })
+
+                const secretText = "PARANOID_ONLY_TAX_RETURN_PLAIN_MARKER_8841"
+                const encPut = try store.putBlob({
+                  bytes: utf8Encode(secretText),
+                  mimeKind: "application/pdf",
+                  logicalPath: "Restricted/taxes-2026.pdf",
+                })
+                try Effect.try(() => assert.strictEqual(encPut.encrypted, true))
+
+                const rawBlobPath = joinPath(dataDir, "blobs", encPut.sha256.slice(0, 2), `${encPut.sha256}.blob`)
+                const onDiskRaw = try Effect.try(() => readRawFileBytes(rawBlobPath))
+                try Effect.try(() => {
+                  assert.strictEqual(utf8Decode(onDiskRaw).includes("PARANOID_ONLY_TAX_RETURN"), false)
+                })
+
+                const decrypted = try store.getBlob(encPut.sha256)
+                try Effect.try(() => assert.strictEqual(utf8Decode(decrypted.bytes), secretText))
+
+                try store.close()
+
+                const reopened = try openVaultStore({
+                  dataDir,
+                  ownerId: "owner-reopen",
+                  masterKeyHex: keyResult.masterKeyHex,
+                })
+                try ensuring(
+                  effect {
+                    const reopenedPolicy = try reopened.policyMachine.get()
+                    const reopenedBlob = try reopened.getBlob(encPut.sha256)
+                    const stats = try reopened.stats()
+                    try Effect.try(() => {
+                      assert.strictEqual(reopenedPolicy.posture, "Paranoid")
+                      assert.strictEqual(utf8Decode(reopenedBlob.bytes), secretText)
+                      assert.strictEqual(stats.blobCount, 2)
+                      assert.strictEqual(stats.encryptionAtRest, true)
+                    })
+                  },
+                  reopened.close(),
+                )
+              },
+              store.close(),
+            )
+          },
+          sync(() => removeDirRecursive(dataDir)),
+        )
+      },
+  )
+
+  it.live(
+    'unifies Shaw across four networks, runs FTS5 BM25 + vector hybrid search, enforces monotonic cursors, and syncs curated Markdown mirror (spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")',
+    () =>
+      effect {
+        const dataDir = try Effect.try(() => makeTempVaultDir("nubstack-storage-graph-"))
+        const embedServer = try tryPromise(() => startMockEmbeddingServer())
+        try ensuring(
+          effect {
+            const store = try openVaultStore({
+              dataDir,
+              embeddingBaseUrl: embedServer.baseUrl,
+              embeddingModel: "local-test-embed",
+            })
+            try ensuring(
+              effect {
+                try store.addPerson({ personId: "person:nubs", displayName: "Nubs" })
+                try store.addPerson({ personId: "person:shaw", displayName: "Shaw", notes: "Co-founder and agent builder" })
+                try store.addPerson({ personId: "person:shaw-dup", displayName: "Shaw Alt" })
+
+                try store.linkIdentity({ namespace: "imessage", handle: "+15550199", personId: "person:shaw" })
+                try store.linkIdentity({ namespace: "discord", handle: "shaw#1337", personId: "person:shaw" })
+                try store.linkIdentity({ namespace: "telegram", handle: "@shaw_dev", personId: "person:shaw-dup" })
+                try store.linkIdentity({ namespace: "email", handle: "shaw@eliza.ai", personId: "person:shaw-dup" })
+
+                try store.addPersonEdge({
+                  fromPersonId: "person:shaw-dup",
+                  toPersonId: "person:nubs",
+                  relation: "collaborator",
+                })
+                try store.addPersonEdge({
+                  fromPersonId: "person:shaw-dup",
+                  toPersonId: "person:shaw",
+                  relation: "same-person",
+                })
+
+                try store.ingestItem({
+                  itemId: "imsg-1",
+                  threadId: "thread:imessage:shaw",
+                  space: "PersonalComms",
+                  kind: "MessageItem",
+                  sourceId: "imessage",
+                  sourceSeq: 10,
+                  authorPersonId: "person:shaw",
+                  title: "iMessage with Shaw",
+                  body: "Let us ship the quantum lattice relay before Friday.",
+                  createdAt: 1_700_000_100_000,
+                })
+                try store.ingestItem({
+                  itemId: "tg-1",
+                  threadId: "thread:telegram:shaw",
+                  space: "PersonalComms",
+                  kind: "MessageItem",
+                  sourceId: "telegram",
+                  sourceSeq: 5,
+                  authorPersonId: "person:shaw-dup",
+                  title: "Telegram from Shaw",
+                  body: "Sourdough bread starter recipe notes for the weekend.",
+                  createdAt: 1_700_000_200_000,
+                })
+
+                try store.ingestItem({
+                  itemId: "imsg-1",
+                  threadId: "thread:imessage:shaw",
+                  space: "PersonalComms",
+                  kind: "MessageItem",
+                  sourceId: "imessage",
+                  sourceSeq: 10,
+                  authorPersonId: "person:shaw",
+                  title: "iMessage with Shaw",
+                  body: "Duplicate ignored",
+                  createdAt: 1_700_000_100_000,
+                })
+                const regressExit = try exit(store.advanceCursor("imessage", 4))
+                try Effect.try(() => assert.strictEqual(Exit.isFailure(regressExit), true))
+                const cursorVal = try store.getCursor("imessage")
+                try Effect.try(() => assert.strictEqual(cursorVal, 10))
+
+                const mergedShaw = try store.mergePerson({
+                  sourcePersonId: "person:shaw-dup",
+                  targetPersonId: "person:shaw",
+                })
+                try store.addPerson({ personId: "person:shaw-same-name", displayName: "Shaw" })
+                try store.linkIdentity({
+                  namespace: "github",
+                  handle: "shawmakesmagic",
+                  personId: "person:shaw-same-name",
+                })
+                const mergedSameNameShaw = try store.mergePerson({
+                  sourcePersonId: "person:shaw-same-name",
+                  targetPersonId: "person:shaw",
+                })
+                const byEmail = try store.resolvePersonByIdentity("email", "shaw@eliza.ai")
+                const byImessage = try store.resolvePersonByIdentity("imessage", "+15550199")
+                const byGithub = try store.resolvePersonByIdentity("github", "shawmakesmagic")
+                const timeline = try store.getPersonTimeline("person:shaw")
+
+                try Effect.try(() => {
+                  assert.strictEqual(mergedShaw.identities.length, 4)
+                  assert.strictEqual(mergedSameNameShaw.identities.length, 5)
+                  assert.strictEqual(byEmail?.personId, "person:shaw")
+                  assert.strictEqual(byImessage?.personId, "person:shaw")
+                  assert.strictEqual(byGithub?.personId, "person:shaw")
+                  assert.strictEqual(timeline.length, 2)
+                  assert.strictEqual(
+                    mergedSameNameShaw.edges.some((e) => e.fromPersonId === e.toPersonId),
+                    false,
+                  )
+                  assert.strictEqual(
+                    mergedSameNameShaw.edges.some(
+                      (e) => e.fromPersonId === "person:shaw" && e.toPersonId === "person:nubs",
+                    ),
+                    true,
+                  )
+                })
+
+                const bm25Hits = try store.search({
+                  query: "quantum lattice",
+                  spaces: ["PersonalComms"],
+                  authorPersonId: "person:shaw",
+                })
+                const vectorHits = try store.search({
+                  query: "bread",
+                  spaces: ["PersonalComms"],
+                })
+                try Effect.try(() => {
+                  assert.strictEqual(bm25Hits[0]?.item.itemId, "imsg-1")
+                  assert.strictEqual(vectorHits[0]?.item.itemId, "tg-1")
+                  assert.ok((vectorHits[0]?.vectorScore ?? 0) > 0.8)
+                })
+
+                const decision = try store.pinDecision({
+                  decisionId: "dec-mit-sync",
+                  title: "Use MIT Blind Relays",
+                  body: "All capsule replication uses MIT-licensed blind relays with X25519 + AES-256-GCM.",
+                  authorPersonId: "person:nubs",
+                })
+                const note = try store.writeNote({
+                  noteId: "note-homelab",
+                  title: "Homelab Topology",
+                  body: "Mac Studio primary node synced with Hetzner VPS blind relay.",
+                })
+                const mirrorEntries = try store.syncMarkdownMirror()
+
+                const memoryMd = try Effect.try(() => readUtf8File(joinPath(dataDir, "mirror", "MEMORY.md")))
+                const shawMd = try Effect.try(() => readUtf8File(joinPath(dataDir, "mirror", "people", "shaw.md")))
+                const decMd = try Effect.try(() => readUtf8File(joinPath(dataDir, "mirror", decision.mirrorPath)))
+                const noteMd = try Effect.try(() => readUtf8File(joinPath(dataDir, "mirror", note.mirrorPath)))
+                const retiredFileExists = fileExists(joinPath(dataDir, "mirror", "people", "shaw-alt.md"))
+
+                try Effect.try(() => {
+                  assert.ok(mirrorEntries.length >= 4)
+                  assert.strictEqual(memoryMd.includes("Use MIT Blind Relays"), true)
+                  assert.strictEqual(memoryMd.includes("Shaw"), true)
+                  assert.strictEqual(shawMd.includes("shaw@eliza.ai"), true)
+                  assert.strictEqual(shawMd.includes("+15550199"), true)
+                  assert.strictEqual(shawMd.includes("shawmakesmagic"), true)
+                  assert.strictEqual(fileExists(joinPath(dataDir, "mirror", "people", "shaw.md")), true)
+                  assert.strictEqual(decMd.includes("MIT-licensed blind relays"), true)
+                  assert.strictEqual(noteMd.includes("Mac Studio"), true)
+                  assert.strictEqual(retiredFileExists, false)
+                })
+              },
+              store.close(),
+            )
+          },
+          effect {
+            try promise(() => embedServer.close())
+            removeDirRecursive(dataDir)
+          },
+        )
+      },
+  )
+
+  it.live(
+    'isolates encrypted secrets from logs/state and persists Policy, Projection, and Dispatch machines across restarts (spec/policy/index.md, "Story: Manage capability grant lifecycle with immediate revocation and expiration"; spec/policy/index.md, "Story: Authorize every vault query and append an audit record"; spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Register runners and caller grants while keeping credentials airgapped"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims")',
+    () =>
+      effect {
+        const dataDir = try Effect.try(() => makeTempVaultDir("nubstack-storage-machines-"))
+        try ensuring(
+          effect {
+            const secretToken = "sk-live-SUPER-SECRET-NEVER-LOG-912837"
+            const store = try openVaultStore({ dataDir, autoMirrorMarkdown: false })
+            let masterKeyHex = ""
+            try ensuring(
+              effect {
+                const mk = try store.configureMasterKey("mk-airgap")
+                masterKeyHex = mk.masterKeyHex
+                const meta = try store.storeSecret({
+                  credId: "cred:discord-readonly",
+                  label: "Discord Read-Only Token",
+                  secretValue: secretToken,
+                })
+                const readBack = try store.readSecret("cred:discord-readonly")
+                const secretList = try store.listSecrets()
+                try Effect.try(() => {
+                  assert.strictEqual(meta.credId, "cred:discord-readonly")
+                  assert.strictEqual(readBack, secretToken)
+                  assert.strictEqual(secretList.length, 1)
+                  assert.strictEqual(JSON.stringify(secretList).includes(secretToken), false)
+                })
+
+                try store.policyMachine.send({
+                  type: "requestGrant",
+                  grantId: "g-claude-local",
+                  actorId: "claude-code",
+                  trustedAgent: true,
+                  allowedSpaces: ["SpaceDev", "SpaceNotes"],
+                  allowedSources: ["local-files"],
+                  maxSensitivity: "StandardLevel",
+                  restrictedElevated: false,
+                  expiresAt: 1000,
+                })
+                try store.policyMachine.send({ type: "approveGrant", grantId: "g-claude-local" })
+                try store.policyMachine.send({ type: "activateGrant", grantId: "g-claude-local" })
+                const afterQuery = try store.policyMachine.send({
+                  type: "executeQuery",
+                  grantId: "g-claude-local",
+                  queryHash: "q-sha-1",
+                  candidates: [
+                    { itemId: "dev-1", space: "SpaceDev", sourceId: "local-files", sensitivity: "StandardLevel" },
+                    { itemId: "sec-1", space: "SpaceRestricted", sourceId: "local-files", sensitivity: "RestrictedLevel" },
+                  ],
+                  humanConfirmed: false,
+                })
+                try Effect.try(() => {
+                  assert.deepStrictEqual(afterQuery.lastDeliveredItemIds, ["dev-1"])
+                  assert.strictEqual(afterQuery.auditLog.length, 1)
+                })
+
+                try store.projectionMachine.send({ type: "bufferRawItem", rawItem: "private-dm-from-alice" })
+                try store.projectionMachine.send({
+                  type: "draftCapsule",
+                  capsuleId: "cap-net-1",
+                  targetApp: "the-network",
+                  kind: "MatchProfile",
+                  contentHash: "hash-v1",
+                  scrub: { containsRawMessages: false, containsThirdPartyHandles: false, containsSecrets: false },
+                })
+                try store.projectionMachine.send({
+                  type: "editDraft",
+                  capsuleId: "cap-net-1",
+                  newContentHash: "hash-v2",
+                  scrub: { containsRawMessages: false, containsThirdPartyHandles: false, containsSecrets: false },
+                })
+                try store.projectionMachine.send({
+                  type: "approveCapsule",
+                  capsuleId: "cap-net-1",
+                  previewedHash: "hash-v2",
+                })
+                const afterDispatchCap = try store.projectionMachine.send({
+                  type: "dispatchCapsule",
+                  capsuleId: "cap-net-1",
+                })
+                try Effect.try(() => assert.strictEqual(afterDispatchCap.dispatchedReceipts.length, 1))
+
+                try store.dispatchMachine.send({
+                  type: "registerRunner",
+                  runnerId: "claude-mac",
+                  deviceDid: "did:key:z6MkMacStudio",
+                  kind: "RunnerClaudeCode",
+                  allowedWorkspaces: ["/repos/nubstack"],
+                })
+                try store.dispatchMachine.send({
+                  type: "registerDispatchGrant",
+                  grantId: "dgrant-phone",
+                  trusted: true,
+                  dispatchEnabled: true,
+                  allowedRunners: ["claude-mac"],
+                })
+                try store.dispatchMachine.send({
+                  type: "enqueueTask",
+                  taskId: "task-1",
+                  callerGrantId: "dgrant-phone",
+                  targetRunnerId: "claude-mac",
+                  workspace: "/repos/nubstack",
+                  idempotencyKey: "idem-1",
+                })
+                try store.dispatchMachine.send({ type: "claimTask", taskId: "task-1", runnerId: "claude-mac" })
+                try store.dispatchMachine.send({
+                  type: "startTask",
+                  taskId: "task-1",
+                  runnerId: "claude-mac",
+                  generation: 1,
+                })
+                const afterComplete = try store.dispatchMachine.send({
+                  type: "completeTask",
+                  taskId: "task-1",
+                  runnerId: "claude-mac",
+                  generation: 1,
+                })
+                try Effect.try(() => {
+                  assert.strictEqual(afterComplete.tasks[0]?.status, "Completed")
+                  assert.strictEqual(afterComplete.auditLog.length, 4)
+                })
+              },
+              store.close(),
+            )
+
+            const rawDbDump = try Effect.try(() => dumpSqliteRawText(joinPath(dataDir, "nubstack.db")))
+            try Effect.try(() => {
+              assert.strictEqual(rawDbDump.includes(secretToken), false)
+              assert.strictEqual(rawDbDump.includes(masterKeyHex), false)
+            })
+
+            provide VaultStoreLayer({ dataDir, masterKeyHex, autoMirrorMarkdown: false }) {
+              const reopened = try VaultStore
+              const pol = try reopened.policyMachine.get()
+              const proj = try reopened.projectionMachine.get()
+              const disp = try reopened.dispatchMachine.get()
+              const audits = try reopened.listAuditLog()
+              const secretAgain = try reopened.readSecret("cred:discord-readonly")
+              const zeroCostEmbed = try reopened.embeddingProvider.embed(["ignored when unconfigured"])
+              try Effect.try(() => {
+                assert.strictEqual(reopened.embeddingProvider.configured, false)
+                assert.deepStrictEqual(zeroCostEmbed, [])
+                assert.strictEqual(pol.auditLog.length, 1)
+                assert.strictEqual(proj.dispatchedReceipts.length, 1)
+                assert.strictEqual(disp.tasks[0]?.status, "Completed")
+                assert.ok(audits.length >= 2)
+                assert.strictEqual(secretAgain, secretToken)
+              })
+            }
+          },
+          sync(() => removeDirRecursive(dataDir)),
+        )
+      },
+  )
+})

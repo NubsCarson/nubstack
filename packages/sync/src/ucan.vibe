@@ -1,0 +1,232 @@
+// spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware"
+import { type CryptoError, UcanError } from "./errors.vibe"
+import {
+  type DeviceKeypair,
+  fromBase64UrlNode,
+  randomBytesNode,
+  sha256HexNode,
+  signDidBytes,
+  toBase64UrlNode,
+  utf8BytesNode,
+  verifyDidSignature,
+} from "./identity.vibe"
+
+export interface UcanCapability {
+  readonly with: string
+  readonly can: string
+}
+
+export interface UcanPayload {
+  readonly v: "0.10.0"
+  readonly iss: string
+  readonly aud: string
+  readonly exp: number
+  readonly nbf?: number
+  readonly nnc: string
+  readonly att: readonly UcanCapability[]
+  readonly prf: readonly string[]
+}
+
+export interface IssueUcanInput {
+  readonly audienceDid: string
+  readonly capabilities: readonly UcanCapability[]
+  readonly expiresAtSec: number
+  readonly notBeforeSec?: number
+  readonly proofs?: readonly string[]
+  readonly nonce?: string
+}
+
+export interface VerifyUcanOptions {
+  readonly nowSec: number
+  readonly expectedAudienceDid?: string
+  readonly requiredCapability?: UcanCapability
+  readonly revokedNonces?: readonly string[]
+  readonly revokedDids?: readonly string[]
+}
+
+function resourceCovers(parentWith: string, childWith: string): boolean {
+  if (parentWith === "*" || parentWith === childWith) return true
+  if (parentWith.endsWith("/*")) {
+    const prefix = parentWith.slice(0, -1)
+    return childWith.startsWith(prefix)
+  }
+  return false
+}
+
+function actionCovers(parentCan: string, childCan: string): boolean {
+  if (parentCan === "*" || parentCan === childCan) return true
+  if (parentCan.endsWith("/*")) {
+    const prefix = parentCan.slice(0, -1)
+    return childCan.startsWith(prefix)
+  }
+  return false
+}
+
+export function capabilityAttenuatedBy(
+  parentCaps: readonly UcanCapability[],
+  requested: UcanCapability,
+): boolean {
+  return parentCaps.some(
+    (parent) => resourceCovers(parent.with, requested.with) && actionCovers(parent.can, requested.can),
+  )
+}
+
+function parseUcanPayloadRaw(parsed: unknown): UcanPayload | undefined {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined
+  const obj = parsed as Record<string, unknown>
+  if (obj["v"] !== "0.10.0") return undefined
+  const iss = typeof obj["iss"] === "string" ? obj["iss"] : undefined
+  const aud = typeof obj["aud"] === "string" ? obj["aud"] : undefined
+  const exp = typeof obj["exp"] === "number" && Number.isFinite(obj["exp"]) ? obj["exp"] : undefined
+  const nbf = obj["nbf"] === undefined ? undefined : typeof obj["nbf"] === "number" ? obj["nbf"] : NaN
+  const nnc = typeof obj["nnc"] === "string" ? obj["nnc"] : undefined
+  const rawAtt = obj["att"]
+  const rawPrf = obj["prf"]
+  if (
+    iss === undefined ||
+    aud === undefined ||
+    exp === undefined ||
+    (nbf !== undefined && !Number.isFinite(nbf)) ||
+    nnc === undefined ||
+    !Array.isArray(rawAtt) ||
+    !Array.isArray(rawPrf)
+  ) {
+    return undefined
+  }
+  const att: UcanCapability[] = []
+  for (const item of rawAtt) {
+    if (typeof item !== "object" || item === null) return undefined
+    const c = item as Record<string, unknown>
+    if (typeof c["with"] !== "string" || typeof c["can"] !== "string") return undefined
+    att.push({ with: c["with"], can: c["can"] })
+  }
+  const prf: string[] = []
+  for (const p of rawPrf) {
+    if (typeof p !== "string") return undefined
+    prf.push(p)
+  }
+  return {
+    v: "0.10.0",
+    iss,
+    aud,
+    exp,
+    ...(nbf !== undefined ? { nbf } : {}),
+    nnc,
+    att,
+    prf,
+  }
+}
+
+export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): string!CryptoError {
+  const headerB64 = toBase64UrlNode(JSON.stringify({ alg: "EdDSA", typ: "JWT", ucv: "0.10.0" }))
+  const nonce = input.nonce ?? sha256HexNode(randomBytesNode(16)).slice(0, 24)
+  const payload: UcanPayload = {
+    v: "0.10.0",
+    iss: issuer.did,
+    aud: input.audienceDid,
+    exp: input.expiresAtSec,
+    ...(input.notBeforeSec !== undefined ? { nbf: input.notBeforeSec } : {}),
+    nnc: nonce,
+    att: input.capabilities,
+    prf: input.proofs ?? [],
+  }
+  const payloadB64 = toBase64UrlNode(JSON.stringify(payload))
+  const signingInput = `${headerB64}.${payloadB64}`
+  const sig = try signDidBytes(issuer, utf8BytesNode(signingInput))
+  return `${signingInput}.${sig}`
+}
+
+effect function verifyUcanDepth(
+  token: string,
+  options: VerifyUcanOptions,
+  depth: number,
+): UcanPayload!UcanError {
+  if (depth > 8) {
+    throw new UcanError({ reason: "proof_depth", detail: "UCAN delegation chain exceeded max depth" })
+  }
+  const parts = token.split(".")
+  if (parts.length !== 3) {
+    throw new UcanError({ reason: "malformed", detail: "UCAN token must have 3 dot-separated segments" })
+  }
+  const headerB64 = parts[0] ?? ""
+  const payloadB64 = parts[1] ?? ""
+  const sigB64 = parts[2] ?? ""
+  const decodedPayloadStr = try Effect.try({
+    try: () => fromBase64UrlNode(payloadB64),
+    catch: () => new UcanError({ reason: "malformed", detail: "Invalid base64url payload" }),
+  })
+  const parsedUnknown = try Effect.try({
+    try: () => JSON.parse(decodedPayloadStr) as unknown,
+    catch: () => new UcanError({ reason: "malformed", detail: "Invalid JSON payload" }),
+  })
+  const payload = parseUcanPayloadRaw(parsedUnknown)
+  if (payload === undefined) {
+    throw new UcanError({ reason: "malformed", detail: "UCAN payload failed schema validation" })
+  }
+  if ((options.revokedNonces ?? []).includes(payload.nnc)) {
+    throw new UcanError({ reason: "revoked", detail: `UCAN nonce ${payload.nnc} is revoked` })
+  }
+  if ((options.revokedDids ?? []).includes(payload.iss)) {
+    throw new UcanError({ reason: "revoked_issuer", detail: `Issuer DID ${payload.iss} is revoked` })
+  }
+  if (payload.exp <= options.nowSec) {
+    throw new UcanError({ reason: "expired", detail: `UCAN expired at ${payload.exp}` })
+  }
+  if (payload.nbf !== undefined && payload.nbf > options.nowSec) {
+    throw new UcanError({ reason: "not_yet_valid", detail: `UCAN not valid before ${payload.nbf}` })
+  }
+  if (options.expectedAudienceDid !== undefined && payload.aud !== options.expectedAudienceDid) {
+    throw new UcanError({
+      reason: "audience_mismatch",
+      detail: `Expected audience ${options.expectedAudienceDid}, got ${payload.aud}`,
+    })
+  }
+  const signingInput = utf8BytesNode(`${headerB64}.${payloadB64}`)
+  const validSig = verifyDidSignature(payload.iss, signingInput, sigB64) catch effect (err) => {
+    throw new UcanError({ reason: "invalid_signature", detail: err.detail })
+  }
+  if (!validSig) {
+    throw new UcanError({ reason: "invalid_signature", detail: "Ed25519 signature verification failed" })
+  }
+  if (payload.prf.length > 0) {
+    const parentCaps: UcanCapability[] = []
+    for (const parentToken of payload.prf) {
+      const parent = try verifyUcanDepth(
+        parentToken,
+        {
+          nowSec: options.nowSec,
+          expectedAudienceDid: payload.iss,
+          revokedNonces: options.revokedNonces,
+          revokedDids: options.revokedDids,
+        },
+        depth + 1,
+      )
+      if (payload.exp > parent.exp) {
+        throw new UcanError({
+          reason: "attenuation_violation",
+          detail: "Delegated UCAN expiration exceeds parent UCAN expiration",
+        })
+      }
+      parentCaps.push(...parent.att)
+    }
+    for (const cap of payload.att) {
+      if (!capabilityAttenuatedBy(parentCaps, cap)) {
+        throw new UcanError({
+          reason: "attenuation_violation",
+          detail: `Delegated capability ${cap.with}:${cap.can} not granted by parent proofs`,
+        })
+      }
+    }
+  }
+  if (options.requiredCapability !== undefined && !capabilityAttenuatedBy(payload.att, options.requiredCapability)) {
+    throw new UcanError({
+      reason: "insufficient_capability",
+      detail: `Missing capability ${options.requiredCapability.with}:${options.requiredCapability.can}`,
+    })
+  }
+  return payload
+}
+
+export effect function verifyUcan(token: string, options: VerifyUcanOptions): UcanPayload!UcanError {
+  return try verifyUcanDepth(token, options, 0)
+}

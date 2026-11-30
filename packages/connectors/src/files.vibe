@@ -1,0 +1,375 @@
+// spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
+import {
+  DEFAULT_SELF_DISPLAY_NAME,
+  DEFAULT_SELF_PERSON_ID,
+  createConnectorManifest,
+  emptySkippedBatch,
+  encodeBlobBase64,
+  scrubSecrets,
+  sha256Hex,
+  type ConnectorError,
+  type ConnectorItemKind,
+  type ConnectorManifest,
+  type ConnectorVaultSpace,
+  type IngestContext,
+  type NormalizedBlob,
+  type NormalizedIngestBatch,
+  type NormalizedItem,
+  type NormalizedPerson,
+  type ReadOnlyConnector,
+} from "./registry.vibe"
+
+module node {
+  import * as fs from "node:fs"
+  import * as path from "node:path"
+
+  export interface WalkedFile {
+    readonly absolutePath: string
+    readonly logicalPath: string
+    readonly fileName: string
+    readonly extension: string
+    readonly byteSize: number
+    readonly mtimeUs: number
+    readonly mtimeMs: number
+    readonly bytes: Uint8Array
+  }
+
+  /** @throws {never} */
+  export function walkConfiguredRoots(
+    roots: readonly string[],
+    ignoreDirs: readonly string[],
+    maxFileBytes: number,
+    includeHidden: boolean,
+  ): {
+    readonly existingRoots: number
+    readonly files: readonly WalkedFile[]
+  } {
+    const ignoreSet = new Set(ignoreDirs)
+    const files: WalkedFile[] = []
+    let existingRoots = 0
+    const useRootPrefix = roots.length > 1
+
+    const visit = (rootDir: string, rootPrefix: string, currentDir: string): void => {
+      let entries: fs.Dirent[]
+      try {
+        entries = fs.readdirSync(currentDir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      entries.sort((a, b) => a.name.localeCompare(b.name))
+      for (const entry of entries) {
+        if (!includeHidden && entry.name.startsWith(".")) continue
+        const fullPath = path.join(currentDir, entry.name)
+        if (entry.isDirectory()) {
+          if (ignoreSet.has(entry.name)) continue
+          visit(rootDir, rootPrefix, fullPath)
+          continue
+        }
+        if (!entry.isFile()) continue
+        let stat: fs.BigIntStats
+        try {
+          stat = fs.statSync(fullPath, { bigint: true })
+        } catch {
+          continue
+        }
+        const byteSize = Number(stat.size)
+        if (!Number.isSafeInteger(byteSize) || byteSize < 0 || byteSize > maxFileBytes) continue
+        let rawBytes: Buffer
+        try {
+          rawBytes = fs.readFileSync(fullPath)
+        } catch {
+          continue
+        }
+        const relPosix = path.relative(rootDir, fullPath).split(path.sep).join("/")
+        const logicalPath = rootPrefix.length > 0 ? `${rootPrefix}/${relPosix}` : relPosix
+        const mtimeUs = Math.max(1, Number(stat.mtimeNs / 1000n))
+        const mtimeMs = Math.max(1, Number(stat.mtimeNs / 1000000n))
+        files.push({
+          absolutePath: fullPath,
+          logicalPath,
+          fileName: entry.name,
+          extension: path.extname(entry.name).toLowerCase(),
+          byteSize: rawBytes.byteLength,
+          mtimeUs,
+          mtimeMs,
+          bytes: new Uint8Array(rawBytes),
+        })
+      }
+    }
+
+    for (const root of roots) {
+      const resolved = path.resolve(root)
+      if (!fs.existsSync(resolved)) continue
+      let stat: fs.Stats
+      try {
+        stat = fs.statSync(resolved)
+      } catch {
+        continue
+      }
+      if (!stat.isDirectory()) continue
+      existingRoots += 1
+      const prefix = useRootPrefix ? path.basename(resolved) : ""
+      visit(resolved, prefix, resolved)
+    }
+
+    files.sort((a, b) => (a.mtimeUs !== b.mtimeUs ? a.mtimeUs - b.mtimeUs : a.logicalPath.localeCompare(b.logicalPath)))
+    return { existingRoots, files }
+  }
+
+  /** @throws {never} */
+  export function decodeUtf8Bytes(bytes: Uint8Array): string {
+    return Buffer.from(bytes).toString("utf8")
+  }
+}
+
+import { walkConfiguredRoots, decodeUtf8Bytes } from node
+
+export interface FilesConnectorConfig {
+  readonly roots: readonly string[]
+  readonly sourceId?: string
+  readonly space?: ConnectorVaultSpace
+  readonly ignoreDirs?: readonly string[]
+  readonly maxFileBytes?: number
+  readonly includeHidden?: boolean
+  readonly knownDigests?: Record<string, string>
+}
+
+const DEFAULT_IGNORE_DIRS: readonly string[] = [
+  ".git",
+  "node_modules",
+  "dist",
+  ".vibe",
+  ".turbo",
+  ".cache",
+  ".next",
+  "__pycache__",
+  ".spec-cache",
+]
+
+const DEFAULT_MAX_FILE_BYTES = 25 * 1024 * 1024
+
+const MIME_BY_EXTENSION: Readonly<Record<string, string>> = {
+  ".md": "text/markdown",
+  ".mdx": "text/markdown",
+  ".markdown": "text/markdown",
+  ".txt": "text/plain",
+  ".org": "text/plain",
+  ".ts": "text/typescript",
+  ".tsx": "text/typescript",
+  ".vibe": "text/typescript",
+  ".js": "text/javascript",
+  ".mjs": "text/javascript",
+  ".cjs": "text/javascript",
+  ".jsx": "text/javascript",
+  ".json": "application/json",
+  ".jsonl": "application/x-ndjson",
+  ".yaml": "text/yaml",
+  ".yml": "text/yaml",
+  ".toml": "application/toml",
+  ".py": "text/x-python",
+  ".rs": "text/x-rust",
+  ".go": "text/x-go",
+  ".sh": "text/x-shellscript",
+  ".sql": "application/sql",
+  ".css": "text/css",
+  ".html": "text/html",
+  ".xml": "application/xml",
+  ".csv": "text/csv",
+  ".qnt": "text/plain",
+  ".dfy": "text/plain",
+  ".pdf": "application/pdf",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".gif": "image/gif",
+  ".webp": "image/webp",
+  ".svg": "image/svg+xml",
+}
+
+const NOTE_EXTENSIONS = new Set([".md", ".mdx", ".markdown", ".org"])
+
+const CODE_EXTENSIONS = new Set([
+  ".ts",
+  ".tsx",
+  ".vibe",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".jsx",
+  ".json",
+  ".yaml",
+  ".yml",
+  ".toml",
+  ".py",
+  ".rs",
+  ".go",
+  ".sh",
+  ".sql",
+  ".css",
+  ".html",
+  ".qnt",
+  ".dfy",
+])
+
+function detectMimeKind(extension: string): string {
+  return MIME_BY_EXTENSION[extension] ?? "application/octet-stream"
+}
+
+function isTextMime(mimeKind: string): boolean {
+  return (
+    mimeKind.startsWith("text/") ||
+    mimeKind === "application/json" ||
+    mimeKind === "application/x-ndjson" ||
+    mimeKind === "application/toml" ||
+    mimeKind === "application/sql" ||
+    mimeKind === "application/xml" ||
+    mimeKind === "image/svg+xml"
+  )
+}
+
+function classifyFileSpace(extension: string, overrideSpace?: ConnectorVaultSpace): ConnectorVaultSpace {
+  if (overrideSpace) return overrideSpace
+  if (NOTE_EXTENSIONS.has(extension)) return "Notes"
+  if (CODE_EXTENSIONS.has(extension)) return "Dev"
+  return "Files"
+}
+
+function classifyFileKind(extension: string): ConnectorItemKind {
+  if (NOTE_EXTENSIONS.has(extension)) return "NoteItem"
+  return "FileItem"
+}
+
+export const filesConnectorManifest: ConnectorManifest = createConnectorManifest({
+  id: "local-files",
+  name: "Local Files, Notes & Repos",
+  kind: "files",
+  platforms: ["all"],
+  defaultSpace: "Files",
+  defaultItemKind: "FileItem",
+  knowledge: {
+    format: "okf/1",
+    summary:
+      "Read-only recursive scanner for local Nextcloud-style folders, Markdown notes, source code repos, PDFs, and images with SHA-256 blob deduplication.",
+    dataSources: ["Configured local directories (Markdown, text, source code, PDFs, images)"],
+    emittedSpaces: ["Files", "Notes", "Dev"],
+    emittedKinds: ["FileItem", "NoteItem"],
+    identityNamespaces: ["local"],
+    cursorSemantics:
+      "Monotonic microsecond modification timestamp (mtimeUs) plus optional SHA-256 digest cache for incremental zero-duplicate sync.",
+    safetyGuarantees: [
+      "Strictly read-only filesystem traversal; never modifies, deletes, or uploads user files.",
+      "Skips missing roots gracefully across Mac, Linux, Windows, Pi, and VPS.",
+      "Scrubs secrets and private keys from text bodies before emitting items.",
+      "Deduplicates identical content by SHA-256 digest.",
+    ],
+    agentGuidance:
+      "Use for searching personal files, Obsidian/Markdown notes, and local code repositories while preserving Nextcloud-style relative logical paths.",
+  },
+})
+
+export effect function ingestLocalFiles(
+  config: FilesConnectorConfig,
+  context?: IngestContext,
+): NormalizedIngestBatch!ConnectorError {
+  const sourceId = config.sourceId ?? filesConnectorManifest.id
+  const previousCursor = context?.cursor ?? 0
+  const shouldScrub = context?.scrubSecrets ?? true
+  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
+  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const ignoreDirs = config.ignoreDirs ?? DEFAULT_IGNORE_DIRS
+  const maxFileBytes = config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
+  const includeHidden = config.includeHidden ?? false
+
+  const walked = walkConfiguredRoots(config.roots, ignoreDirs, maxFileBytes, includeHidden)
+  if (walked.existingRoots === 0) {
+    return emptySkippedBatch(
+      filesConnectorManifest.id,
+      filesConnectorManifest.kind,
+      sourceId,
+      previousCursor,
+      "no configured local file roots exist",
+    )
+  }
+
+  const blobByHash = new Map<string, NormalizedBlob>()
+  const items: NormalizedItem[] = []
+  let maxSeq = previousCursor
+
+  for (const file of walked.files) {
+    const sha256 = sha256Hex(file.bytes)
+    const knownDigest = config.knownDigests?.[file.logicalPath]
+    const digestChanged = knownDigest !== undefined && knownDigest !== sha256
+    if (file.mtimeUs <= previousCursor && !digestChanged) continue
+
+    const sourceSeq = file.mtimeUs > maxSeq ? file.mtimeUs : maxSeq + 1
+    maxSeq = sourceSeq
+
+    const mimeKind = detectMimeKind(file.extension)
+    if (!blobByHash.has(sha256)) {
+      blobByHash.set(sha256, {
+        sha256,
+        byteSize: file.byteSize,
+        mimeKind,
+        logicalPath: file.logicalPath,
+        contentBase64: encodeBlobBase64(file.bytes),
+      })
+    }
+
+    const rawBody = isTextMime(mimeKind)
+      ? decodeUtf8Bytes(file.bytes)
+      : `Binary blob ${file.logicalPath} (${mimeKind}, ${String(file.byteSize)} bytes, sha256:${sha256.slice(0, 12)})`
+    const scrubbed = shouldScrub
+      ? scrubSecrets(rawBody)
+      : { text: rawBody, redactedCount: 0, kinds: [] }
+    const slashIndex = file.logicalPath.lastIndexOf("/")
+    const folderPath = slashIndex >= 0 ? file.logicalPath.slice(0, slashIndex) : "."
+    const threadId = `files:${folderPath}`
+    const itemId = `files:${file.logicalPath}:${sha256.slice(0, 16)}`
+
+    items.push({
+      itemId,
+      threadId,
+      space: classifyFileSpace(file.extension, config.space),
+      kind: classifyFileKind(file.extension),
+      sourceId,
+      sourceSeq,
+      blobSha256: sha256,
+      authorPersonId: selfPersonId,
+      title: file.fileName,
+      body: scrubbed.text,
+      logicalPath: file.logicalPath,
+      timestampMs: file.mtimeMs,
+      isFromMe: true,
+      redactionCount: scrubbed.redactedCount,
+      metadata: {
+        mimeKind,
+        byteSize: String(file.byteSize),
+        folder: folderPath,
+      },
+    })
+  }
+
+  const people: readonly NormalizedPerson[] =
+    items.length > 0
+      ? [{ personId: selfPersonId, displayName: selfDisplayName, isSelf: true }]
+      : []
+
+  return {
+    sourceId,
+    connectorId: filesConnectorManifest.id,
+    kind: filesConnectorManifest.kind,
+    previousCursor,
+    nextCursor: maxSeq,
+    skipped: false,
+    skipReason: "",
+    blobs: [...blobByHash.values()],
+    people,
+    identities: [],
+    items,
+  }
+}
+
+export const filesConnector: ReadOnlyConnector<FilesConnectorConfig> = {
+  manifest: filesConnectorManifest,
+  ingest: ingestLocalFiles,
+}

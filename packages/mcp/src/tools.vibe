@@ -1,0 +1,340 @@
+import type { Projection } from "@nubstack/core"
+import type { Tool } from "@modelcontextprotocol/sdk/types.js"
+import { compileStrictSchema, sha256Hex, stringifyJson, type ValidationOutcome } from "./platform.ts"
+
+export schema McpToolName =
+  | "vault_search"
+  | "vault_thread"
+  | "vault_person_timeline"
+  | "vault_recent_sessions"
+  | "vault_sources"
+  | "vault_put_file"
+  | "vault_pin_decision"
+  | "projection_draft"
+  | "projection_status"
+  | "agent_list_runners"
+  | "agent_dispatch"
+  | "agent_task_status"
+  | "agent_cancel_task"
+
+export interface McpToolDefinition {
+  readonly name: McpToolName
+  readonly description: string
+  readonly inputSchema: Record<string, unknown>
+}
+
+const VAULT_SPACE_ENUM = ["PersonalComms", "Dev", "Files", "Notes", "Restricted"] as const
+const WRITE_SPACE_ENUM = ["Dev", "Files", "Notes"] as const
+const ITEM_KIND_ENUM = ["FileItem", "NoteItem", "MessageItem", "EmailItem", "CodingSessionItem"] as const
+const CAPSULE_KIND_ENUM = ["MatchProfile", "Availability", "RedLines"] as const
+const RUNNER_KIND_ENUM = [
+  "RunnerClaudeCode",
+  "RunnerCodex",
+  "RunnerEliza",
+  "RunnerOpenClaw",
+  "RunnerHermes",
+] as const
+
+export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
+  {
+    name: "vault_search",
+    description: "Search unified local memory, files, notes, messages, and coding sessions under active Policy posture and grant scopes.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["query"],
+      properties: {
+        query: { type: "string", minLength: 1, maxLength: 1000 },
+        spaces: { type: "array", items: { type: "string", enum: [...VAULT_SPACE_ENUM] } },
+        sources: { type: "array", items: { type: "string", minLength: 1 } },
+        kinds: { type: "array", items: { type: "string", enum: [...ITEM_KIND_ENUM] } },
+        personId: { type: "string", minLength: 1 },
+        since: { type: "string", minLength: 1 },
+        until: { type: "string", minLength: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+        confirmationToken: { type: "string", minLength: 1 },
+      },
+    },
+  },
+  {
+    name: "vault_thread",
+    description: "Read chronological items in a conversation, email, or coding session thread authorized by the caller grant.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["threadId"],
+      properties: {
+        threadId: { type: "string", minLength: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 200 },
+        confirmationToken: { type: "string", minLength: 1 },
+      },
+    },
+  },
+  {
+    name: "vault_person_timeline",
+    description: "Read unified cross-platform timeline and linked identities for a person in the People Graph.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        personId: { type: "string", minLength: 1 },
+        namespace: { type: "string", minLength: 1 },
+        handle: { type: "string", minLength: 1 },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+        confirmationToken: { type: "string", minLength: 1 },
+      },
+    },
+  },
+  {
+    name: "vault_recent_sessions",
+    description: "List recent AI coding sessions across Antigravity, Codex, and Claude Code.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        sources: { type: "array", items: { type: "string", minLength: 1 } },
+        limit: { type: "integer", minimum: 1, maximum: 100 },
+      },
+    },
+  },
+  {
+    name: "vault_sources",
+    description: "List connected read-only vault sources, monotonic cursors, and indexed counts permitted by the active grant.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {},
+    },
+  },
+  {
+    name: "vault_put_file",
+    description: "Store a content-addressed SHA-256 file or note into the personal NAS vault.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["path", "mimeType"],
+      properties: {
+        path: { type: "string", minLength: 1, maxLength: 512 },
+        contentText: { type: "string" },
+        contentBase64: { type: "string" },
+        mimeType: { type: "string", minLength: 1 },
+        space: { type: "string", enum: [...WRITE_SPACE_ENUM] },
+        title: { type: "string", minLength: 1 },
+        tags: { type: "array", items: { type: "string", minLength: 1 } },
+      },
+    },
+  },
+  {
+    name: "vault_pin_decision",
+    description: "Pin a durable decision or memory note to the vault and curated Markdown mirror.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["title", "decision"],
+      properties: {
+        title: { type: "string", minLength: 1, maxLength: 240 },
+        decision: { type: "string", minLength: 1, maxLength: 10000 },
+        rationale: { type: "string", maxLength: 10000 },
+        space: { type: "string", enum: [...WRITE_SPACE_ENUM] },
+        threadId: { type: "string", minLength: 1 },
+        tags: { type: "array", items: { type: "string", minLength: 1 } },
+      },
+    },
+  },
+  {
+    name: "projection_draft",
+    description: "Draft or update a PII-scrubbed external projection capsule (MatchProfile, Availability, or RedLines) for human review before dispatch.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["capsuleId", "targetApp", "kind", "payload"],
+      properties: {
+        capsuleId: { type: "string", minLength: 1, maxLength: 128 },
+        targetApp: { type: "string", minLength: 1, maxLength: 128 },
+        kind: { type: "string", enum: [...CAPSULE_KIND_ENUM] },
+        payload: {
+          type: "object",
+          additionalProperties: false,
+          required: ["summary"],
+          properties: {
+            summary: { type: "string", minLength: 1, maxLength: 2000 },
+            topics: { type: "array", items: { type: "string", minLength: 1, maxLength: 120 } },
+            availabilityWindows: { type: "array", items: { type: "string", minLength: 1, maxLength: 120 } },
+            boundaries: { type: "array", items: { type: "string", minLength: 1, maxLength: 200 } },
+            cityRegion: { type: "string", minLength: 1, maxLength: 120 },
+          },
+        },
+      },
+    },
+  },
+  {
+    name: "projection_status",
+    description: "Inspect status, revision, exact content hash, and approval state of projection capsules without exposing raw vault data.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        capsuleId: { type: "string", minLength: 1 },
+      },
+    },
+  },
+  {
+    name: "agent_list_runners",
+    description: "List registered cross-device agent runners (e.g. Mac Claude Code, Codex, VPS, Eliza) and allowed workspaces.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      properties: {
+        kind: { type: "string", enum: [...RUNNER_KIND_ENUM] },
+        enabledOnly: { type: "boolean" },
+      },
+    },
+  },
+  {
+    name: "agent_dispatch",
+    description: "Enqueue an idempotent cross-device prompt/task to a registered peer runner under Policy and Dispatch posture gating.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["targetRunnerId", "workspace", "prompt", "idempotencyKey"],
+      properties: {
+        taskId: { type: "string", minLength: 1, maxLength: 128 },
+        targetRunnerId: { type: "string", minLength: 1, maxLength: 128 },
+        workspace: { type: "string", minLength: 1, maxLength: 256 },
+        prompt: { type: "string", minLength: 1, maxLength: 20000 },
+        idempotencyKey: { type: "string", minLength: 1, maxLength: 128 },
+      },
+    },
+  },
+  {
+    name: "agent_task_status",
+    description: "Check status, active claimant, claim generation, and completed output for a cross-device dispatch task.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["taskId"],
+      properties: {
+        taskId: { type: "string", minLength: 1 },
+      },
+    },
+  },
+  {
+    name: "agent_cancel_task",
+    description: "Cancel a pending, queued, or claimed cross-device dispatch task.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["taskId"],
+      properties: {
+        taskId: { type: "string", minLength: 1 },
+      },
+    },
+  },
+]
+
+export function toSdkTools(): readonly Tool[] {
+  return MCP_TOOL_DEFINITIONS.map((tool) => ({
+    name: tool.name,
+    description: tool.description,
+    inputSchema: tool.inputSchema as Tool["inputSchema"],
+  }))
+}
+
+export function isMcpToolName(name: string): name is McpToolName {
+  return MCP_TOOL_DEFINITIONS.some((t) => t.name === name)
+}
+
+export effect function validateToolArguments(
+  name: McpToolName,
+  args: unknown,
+): ValidationOutcome!! {
+  const def = MCP_TOOL_DEFINITIONS.find((t) => t.name === name)
+  if (!def) {
+    return { ok: false, errors: [`Unknown tool: ${name}`] }
+  }
+  const compiled = Effect.try(() => compileStrictSchema(def.inputSchema)) catch () => undefined
+  if (!compiled) {
+    return { ok: false, errors: [`Failed to compile schema for ${name}`] }
+  }
+  return Effect.try(() => compiled(args)) catch () => ({ ok: false, errors: ["Validation runtime error"] })
+}
+
+const SECRET_PATTERNS: readonly RegExp[] = [
+  /\bsk-[A-Za-z0-9_-]{12,}\b/,
+  /\bgh[pousr]_[A-Za-z0-9]{16,}\b/,
+  /\bAKIA[0-9A-Z]{16}\b/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}/i,
+  /\b(?:password|passwd|api_key|apikey|secret_token|access_token)\s*[:=]\s*\S+/i,
+]
+
+const THIRD_PARTY_HANDLE_PATTERNS: readonly RegExp[] = [
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/,
+  /(?:^|[\s(])@[A-Za-z0-9_]{2,32}\b/,
+  /\+\d{1,3}[\s.-]?\(?\d{2,4}\)?[\s.-]?\d{3,4}[\s.-]?\d{3,4}/,
+  /\b(?:imessage|discord|telegram|whatsapp):[^\s]+/i,
+]
+
+const RAW_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /^\s*>\s+.+/m,
+  /\b(?:From|To|Subject):\s+.+/i,
+  /\[(?:20\d\d-\d\d-\d\d|\d{1,2}:\d\d)\]\s+[A-Za-z0-9_-]+:/,
+  /\bRAW_MESSAGE\b/,
+]
+
+export function containsSecretText(text: string): boolean {
+  return SECRET_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+export function scrubSecretsFromText(text: string): string {
+  let out = text
+  for (const pattern of SECRET_PATTERNS) {
+    out = out.replace(new RegExp(pattern.source, pattern.flags.includes("g") ? pattern.flags : `${pattern.flags}g`), "[REDACTED_SECRET]")
+  }
+  return out
+}
+
+export interface ProjectionPayload {
+  readonly summary: string
+  readonly topics?: readonly string[]
+  readonly availabilityWindows?: readonly string[]
+  readonly boundaries?: readonly string[]
+  readonly cityRegion?: string
+}
+
+export function attestProjectionPayload(payload: ProjectionPayload): Projection.ScrubAttestation {
+  const fields: string[] = [payload.summary]
+  if (payload.cityRegion) {
+    fields.push(payload.cityRegion)
+  }
+  for (const list of [payload.topics, payload.availabilityWindows, payload.boundaries]) {
+    if (list) {
+      for (const entry of list) {
+        fields.push(entry)
+      }
+    }
+  }
+  const combined = fields.join("\n")
+  return {
+    containsRawMessages: RAW_MESSAGE_PATTERNS.some((pattern) => pattern.test(combined)),
+    containsThirdPartyHandles: THIRD_PARTY_HANDLE_PATTERNS.some((pattern) => pattern.test(combined)),
+    containsSecrets: containsSecretText(combined),
+  }
+}
+
+export effect function hashProjectionPayload(
+  targetApp: string,
+  kind: Projection.CapsuleKind,
+  payload: ProjectionPayload,
+): string!! {
+  const canonical = {
+    targetApp,
+    kind,
+    summary: payload.summary,
+    topics: payload.topics ? [...payload.topics] : [],
+    availabilityWindows: payload.availabilityWindows ? [...payload.availabilityWindows] : [],
+    boundaries: payload.boundaries ? [...payload.boundaries] : [],
+    cityRegion: payload.cityRegion ?? "",
+  }
+  return Effect.try(() => sha256Hex(stringifyJson(canonical))) catch () => ""
+}

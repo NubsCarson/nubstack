@@ -1,0 +1,760 @@
+// spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
+import { assert, describe, it } from "@effect/vitest"
+import { Vault } from "@nubstack/core"
+import {
+  ALL_CONNECTOR_MANIFESTS,
+  COCOA_EPOCH_MS,
+  CursorRegressionError,
+  OutboundCapabilityForbidden,
+  assertReadOnlyCapabilities,
+  cocoaDateToUnixMs,
+  createDefaultConnectorRegistry,
+  describeAllConnectors,
+  ingestAntigravity,
+  ingestBatchIntoVaultMachine,
+  ingestClaudeCode,
+  ingestCodex,
+  ingestDiscord,
+  ingestEmail,
+  ingestImessage,
+  ingestLocalFiles,
+  ingestTelegram,
+  normalizeHandle,
+  scrubSecrets,
+  validateAndApplyBatch,
+} from "../src/index.vibe"
+
+module node {
+  import * as fs from "node:fs"
+  import * as os from "node:os"
+  import * as path from "node:path"
+  import { DatabaseSync } from "node:sqlite"
+
+  /** @throws {never} */
+  export function makeTempRoot(): string {
+    return fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-connectors-"))
+  }
+
+  /** @throws {never} */
+  export function removeTempRoot(dir: string): void {
+    try {
+      fs.rmSync(dir, { recursive: true, force: true })
+    } catch {
+      void 0
+    }
+  }
+
+  /** @throws {never} */
+  export function writeFixtureFile(root: string, relPath: string, content: string | Uint8Array): string {
+    const full = path.join(root, relPath)
+    fs.mkdirSync(path.dirname(full), { recursive: true })
+    fs.writeFileSync(full, content)
+    return full
+  }
+
+  /** @throws {never} */
+  export function appendFixtureFile(filePath: string, content: string): void {
+    fs.appendFileSync(filePath, content, "utf8")
+  }
+
+  /** @throws {never} */
+  export function setFileTimestamp(filePath: string, isoTime: string): void {
+    const dt = new Date(isoTime)
+    fs.utimesSync(filePath, dt, dt)
+  }
+
+  /** @throws {never} */
+  export function createImessageFixtureDb(root: string): string {
+    const dbPath = path.join(root, "chat.db")
+    const db = new DatabaseSync(dbPath)
+    try {
+      db.exec(`
+        CREATE TABLE handle (
+          ROWID INTEGER PRIMARY KEY,
+          id TEXT NOT NULL,
+          service TEXT DEFAULT 'iMessage'
+        );
+        CREATE TABLE chat (
+          ROWID INTEGER PRIMARY KEY,
+          guid TEXT NOT NULL,
+          chat_identifier TEXT NOT NULL,
+          display_name TEXT DEFAULT ''
+        );
+        CREATE TABLE message (
+          ROWID INTEGER PRIMARY KEY,
+          guid TEXT NOT NULL,
+          text TEXT,
+          attributedBody BLOB,
+          handle_id INTEGER DEFAULT 0,
+          is_from_me INTEGER DEFAULT 0,
+          date INTEGER DEFAULT 0,
+          service TEXT DEFAULT 'iMessage'
+        );
+        CREATE TABLE chat_message_join (
+          chat_id INTEGER NOT NULL,
+          message_id INTEGER NOT NULL
+        );
+      `)
+      db.prepare("INSERT INTO handle (ROWID, id, service) VALUES (?, ?, ?)").run(
+        1,
+        "+1 (555) 010-9900",
+        "iMessage",
+      )
+      db.prepare("INSERT INTO chat (ROWID, guid, chat_identifier, display_name) VALUES (?, ?, ?, ?)").run(
+        1,
+        "iMessage;-;+15550109900",
+        "+1 (555) 010-9900",
+        "Shaw",
+      )
+      const cocoaNs1 = BigInt(1764500000000 - 978307200000) * 1000000n
+      const cocoaNs2 = BigInt(1764500060000 - 978307200000) * 1000000n
+      const cocoaNs3 = BigInt(1764500120000 - 978307200000) * 1000000n
+      db.prepare(
+        "INSERT INTO message (ROWID, guid, text, attributedBody, handle_id, is_from_me, date, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        1,
+        "msg-shaw-1",
+        "Hey! Testing Nub Stack sync, do not leak sk-ant-supersecretkey1234567890 please.",
+        null,
+        1,
+        0,
+        cocoaNs1,
+        "iMessage",
+      )
+      db.prepare(
+        "INSERT INTO message (ROWID, guid, text, attributedBody, handle_id, is_from_me, date, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(
+        2,
+        "msg-self-2",
+        "Got it Shaw, indexing both incoming and self-authored iMessages cleanly!",
+        null,
+        0,
+        1,
+        cocoaNs2,
+        "iMessage",
+      )
+      const attributed = Buffer.from("\x04\x0bstreamtypedNSString\x01\x94\x84\x01+Fallback attributedBody message from Shaw", "utf8")
+      db.prepare(
+        "INSERT INTO message (ROWID, guid, text, attributedBody, handle_id, is_from_me, date, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(3, "msg-shaw-3", null, attributed, 1, 0, cocoaNs3, "iMessage")
+      const join = db.prepare("INSERT INTO chat_message_join (chat_id, message_id) VALUES (?, ?)")
+      join.run(1, 1)
+      join.run(1, 2)
+      join.run(1, 3)
+    } finally {
+      db.close()
+    }
+    return dbPath
+  }
+
+  /** @throws {never} */
+  export function appendImessageSelfRow(dbPath: string): void {
+    const db = new DatabaseSync(dbPath)
+    try {
+      const cocoaNs4 = BigInt(1764500180000 - 978307200000) * 1000000n
+      db.prepare(
+        "INSERT INTO message (ROWID, guid, text, attributedBody, handle_id, is_from_me, date, service) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      ).run(4, "msg-self-4", "Follow-up self message after cursor resume.", null, 1, 1, cocoaNs4, "iMessage")
+      db.prepare("INSERT INTO chat_message_join (chat_id, message_id) VALUES (?, ?)").run(1, 4)
+    } finally {
+      db.close()
+    }
+  }
+}
+
+import {
+  makeTempRoot,
+  removeTempRoot,
+  writeFixtureFile,
+  appendFixtureFile,
+  setFileTimestamp,
+  createImessageFixtureDb,
+  appendImessageSelfRow,
+} from node
+
+describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', () => {
+  it.effect(
+    'enforces strict read-only invariant, OKF knowledge manifests, secret scrubbing, and missing-path skipping (spec/vault/index.md, "Connector ingestion is strictly read-only, monotonic, and idempotent")',
+    () =>
+      effect {
+        const registry = try createDefaultConnectorRegistry()
+        const manifests = registry.list()
+        const docs = describeAllConnectors()
+        const blocked = try exit(
+          assertReadOnlyCapabilities("bad-connector", ["ReadLocalCursor", "SendOutboundMessage"]),
+        )
+        const scrubbed = scrubSecrets(
+          "token=ghp_1234567890abcdefghij1234567890 api_key=supersecret99999 https://nubs:mysecretpass@nas.local/dav",
+        )
+        const missingRoot = "/nonexistent/nubstack/path/that/cannot/exist"
+        const skippedBatches = [
+          try ingestLocalFiles({ roots: [missingRoot] }, { cursor: 7 }),
+          try ingestAntigravity({ brainDir: missingRoot }, { cursor: 7 }),
+          try ingestCodex({ sessionsDir: missingRoot }, { cursor: 7 }),
+          try ingestClaudeCode({ projectsDir: missingRoot }, { cursor: 7 }),
+          try ingestImessage({ dbPath: `${missingRoot}/chat.db` }, { cursor: 7 }),
+          try ingestDiscord({ exportPaths: [missingRoot] }, { cursor: 7 }),
+          try ingestTelegram({ exportPaths: [missingRoot] }, { cursor: 7 }),
+          try ingestEmail({ paths: [missingRoot] }, { cursor: 7 }),
+        ]
+
+        try Effect.try(() => {
+          assert.strictEqual(manifests.length, 8)
+          assert.strictEqual(ALL_CONNECTOR_MANIFESTS.length, 8)
+          assert.strictEqual(docs.length, 8)
+          for (const manifest of manifests) {
+            assert.strictEqual(manifest.readOnly, true)
+            assert.strictEqual(manifest.knowledge.format, "okf/1")
+            assert.ok(manifest.knowledge.summary.length > 10)
+            assert.ok(manifest.knowledge.safetyGuarantees.length > 0)
+            for (const cap of manifest.capabilities) {
+              assert.strictEqual(Vault.connectorCapabilityAllowed(cap), true)
+            }
+          }
+          for (const entry of docs) {
+            assert.ok(entry.knowledgeMarkdown.includes("## Safety Guarantees"))
+          }
+          assert.strictEqual(Exit.isFailure(blocked), true)
+          if (Exit.isFailure(blocked)) {
+            const failure = Cause.findErrorOption(blocked.cause)
+            assert.strictEqual(Option.isSome(failure), true)
+            if (Option.isSome(failure)) {
+              assert.ok(failure.value instanceof OutboundCapabilityForbidden)
+            }
+          }
+          assert.strictEqual(scrubbed.redactedCount, 3)
+          assert.strictEqual(scrubbed.text.includes("ghp_1234567890"), false)
+          assert.strictEqual(scrubbed.text.includes("supersecret99999"), false)
+          assert.strictEqual(scrubbed.text.includes("mysecretpass"), false)
+          for (const batch of skippedBatches) {
+            assert.strictEqual(batch.skipped, true)
+            assert.strictEqual(batch.items.length, 0)
+            assert.strictEqual(batch.nextCursor, 7)
+          }
+          assert.strictEqual(cocoaDateToUnixMs(0), 0)
+          assert.strictEqual(cocoaDateToUnixMs(10), COCOA_EPOCH_MS + 10000)
+          assert.strictEqual(cocoaDateToUnixMs(1000000000000000), COCOA_EPOCH_MS + 1000000000)
+          assert.strictEqual(normalizeHandle("imessage", "iMessage;-;+1 (555) 010-9900"), "+15550109900")
+          assert.strictEqual(normalizeHandle("email", 'Shaw <SHAW@Eliza.AI>'), "shaw@eliza.ai")
+          assert.strictEqual(normalizeHandle("discord", "@Shaw_Dev"), "shaw_dev")
+          assert.strictEqual(normalizeHandle("telegram", "@ShawReal"), "shawreal")
+        })
+      },
+  )
+
+  it.effect(
+    'ingests local files with SHA-256 blob dedup, secret scrubbing, and monotonic zero-duplicate resume (spec/vault/index.md, "Story: Store content-addressed blobs without duplication")',
+    () =>
+      effect {
+        const tmp = makeTempRoot()
+        try ensuring(
+          effect {
+            const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 1, 2, 3, 4])
+            const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 55, 10])
+            writeFixtureFile(tmp, "notes/vault-design.md", "# Nub Stack\nLocal sovereign vault notes.")
+            writeFixtureFile(
+              tmp,
+              "repos/nubstack/config.ts",
+              'export const key = "sk-proj-secret1234567890abcdefghij"\n',
+            )
+            writeFixtureFile(tmp, "assets/logo-original.png", pngBytes)
+            writeFixtureFile(tmp, "assets/logo-copy.png", pngBytes)
+            writeFixtureFile(tmp, "docs/whitepaper.pdf", pdfBytes)
+
+            const batch1 = try ingestLocalFiles({ roots: [tmp] }, { cursor: 0 })
+            const batch2 = try ingestLocalFiles({ roots: [tmp] }, { cursor: batch1.nextCursor })
+
+            const vault1 = try validateAndApplyBatch(Vault.initial, batch1)
+            const vault2 = try validateAndApplyBatch(vault1, batch2)
+            const vaultReplay = try validateAndApplyBatch(vault1, batch1)
+
+            try Effect.try(() => {
+              assert.strictEqual(batch1.skipped, false)
+              assert.strictEqual(batch1.items.length, 5)
+              assert.strictEqual(batch1.blobs.length, 4)
+              const logoA = batch1.items.find((i) => i.logicalPath === "assets/logo-original.png")
+              const logoB = batch1.items.find((i) => i.logicalPath === "assets/logo-copy.png")
+              const note = batch1.items.find((i) => i.logicalPath === "notes/vault-design.md")
+              const code = batch1.items.find((i) => i.logicalPath === "repos/nubstack/config.ts")
+              const pdf = batch1.items.find((i) => i.logicalPath === "docs/whitepaper.pdf")
+              assert.ok(logoA && logoB && note && code && pdf)
+              assert.strictEqual(logoA.blobSha256, logoB.blobSha256)
+              assert.strictEqual(note.space, "Notes")
+              assert.strictEqual(note.kind, "NoteItem")
+              assert.strictEqual(code.space, "Dev")
+              assert.strictEqual(code.body.includes("sk-proj-secret"), false)
+              assert.strictEqual(code.redactionCount, 1)
+              assert.strictEqual(pdf.space, "Files")
+              assert.strictEqual(pdf.metadata["mimeKind"], "application/pdf")
+
+              assert.strictEqual(batch2.items.length, 0)
+              assert.strictEqual(batch2.blobs.length, 0)
+              assert.strictEqual(batch2.nextCursor, batch1.nextCursor)
+
+              assert.strictEqual(vault1.blobs.length, 4)
+              assert.strictEqual(vault1.items.length, 5)
+              assert.strictEqual(vault2.items.length, 5)
+              assert.strictEqual(vaultReplay.items.length, 5)
+              assert.strictEqual(vaultReplay.blobs.length, 4)
+              assert.strictEqual(Vault.inv(vault2), true)
+              assert.strictEqual(Vault.alwaysIngestionIsReadOnly(vault2), true)
+            })
+          },
+          sync(() => removeTempRoot(tmp)),
+        )
+      },
+  )
+
+  it.effect(
+    'ingests Antigravity, Codex, and Claude Code JSONL sessions with incremental cursor resume (spec/vault/index.md, "Connector ingestion is strictly read-only, monotonic, and idempotent")',
+    () =>
+      effect {
+        const tmp = makeTempRoot()
+        try ensuring(
+          effect {
+            const agTranscript = writeFixtureFile(
+              tmp,
+              "brain/conv-alpha/.system_generated/logs/transcript.jsonl",
+              [
+                JSON.stringify({
+                  step_index: 1,
+                  source: "user",
+                  type: "user_message",
+                  created_at: "2026-11-29T18:00:00.000Z",
+                  content: "Build read-only connectors without leaking AKIAIOSFODNN7EXAMPLE.",
+                }),
+                JSON.stringify({
+                  step_index: 2,
+                  source: "assistant",
+                  type: "response",
+                  created_at: "2026-11-29T18:00:05.000Z",
+                  content: { text: "Drafted VibeLang connector registry and vault guards." },
+                }),
+              ].join("\n") + "\n",
+            )
+            const planFile = writeFixtureFile(
+              tmp,
+              "brain/conv-alpha/plan.md",
+              "# Connector Plan\nStrict read-only VibeLang ingestion.",
+            )
+            setFileTimestamp(planFile, "2026-11-29T18:00:10.000Z")
+            writeFixtureFile(
+              tmp,
+              "codex/2026/11/rollout-01.jsonl",
+              [
+                JSON.stringify({
+                  type: "session_meta",
+                  payload: { id: "codex-sess-01", cwd: "/workspace/nubstack" },
+                }),
+                JSON.stringify({
+                  type: "response_item",
+                  timestamp: "2026-11-29T18:10:00.000Z",
+                  payload: {
+                    type: "message",
+                    role: "user",
+                    content: [{ type: "input_text", text: "Verify monotonic cursors in vault." }],
+                  },
+                }),
+                JSON.stringify({
+                  type: "event_msg",
+                  timestamp: "2026-11-29T18:10:04.000Z",
+                  payload: {
+                    type: "agent_message",
+                    message: "All 55 vault Dafny obligations are proved.",
+                  },
+                }),
+              ].join("\n") + "\n",
+            )
+            writeFixtureFile(
+              tmp,
+              "claude/projects/nubstack-vps/sess-42.jsonl",
+              [
+                JSON.stringify({
+                  type: "user",
+                  uuid: "u-1",
+                  sessionId: "claude-vps-42",
+                  cwd: "/srv/nubstack",
+                  gitBranch: "main",
+                  timestamp: "2026-11-29T18:20:00.000Z",
+                  message: { role: "user", content: "Run read-only sync check on Linux VPS." },
+                }),
+                JSON.stringify({
+                  type: "assistant",
+                  uuid: "a-1",
+                  sessionId: "claude-vps-42",
+                  cwd: "/srv/nubstack",
+                  gitBranch: "main",
+                  timestamp: "2026-11-29T18:20:03.000Z",
+                  message: {
+                    role: "assistant",
+                    content: [{ type: "text", text: "Sync capsules verified cleanly on VPS." }],
+                  },
+                }),
+              ].join("\n") + "\n",
+            )
+
+            const ag1 = try ingestAntigravity({ brainDir: `${tmp}/brain` }, { cursor: 0 })
+            const ag2 = try ingestAntigravity({ brainDir: `${tmp}/brain` }, { cursor: ag1.nextCursor })
+            appendFixtureFile(
+              agTranscript,
+              JSON.stringify({
+                step_index: 3,
+                source: "assistant",
+                type: "response",
+                created_at: "2026-11-29T19:30:00.000Z",
+                content: "Incremental turn appended after cursor resume.",
+              }) + "\n",
+            )
+            const ag3 = try ingestAntigravity({ brainDir: `${tmp}/brain` }, { cursor: ag2.nextCursor })
+
+            const codex1 = try ingestCodex({ sessionsDir: `${tmp}/codex` }, { cursor: 0 })
+            const codex2 = try ingestCodex({ sessionsDir: `${tmp}/codex` }, { cursor: codex1.nextCursor })
+
+            const claude1 = try ingestClaudeCode({ projectsDir: `${tmp}/claude/projects` }, { cursor: 0 })
+            const claude2 = try ingestClaudeCode(
+              { projectsDir: `${tmp}/claude/projects` },
+              { cursor: claude1.nextCursor },
+            )
+
+            let vaultState = Vault.initial
+            vaultState = try validateAndApplyBatch(vaultState, ag1)
+            vaultState = try validateAndApplyBatch(vaultState, ag2)
+            vaultState = try validateAndApplyBatch(vaultState, ag3)
+            vaultState = try validateAndApplyBatch(vaultState, codex1)
+            vaultState = try validateAndApplyBatch(vaultState, codex2)
+            vaultState = try validateAndApplyBatch(vaultState, claude1)
+            vaultState = try validateAndApplyBatch(vaultState, claude2)
+
+            try Effect.try(() => {
+              assert.strictEqual(ag1.items.length, 3)
+              assert.strictEqual(ag1.blobs.length, 1)
+              assert.strictEqual(
+                ag1.items.some((i) => i.body.includes("AKIAIOSFODNN7EXAMPLE")),
+                false,
+              )
+              assert.strictEqual(ag2.items.length, 0)
+              assert.strictEqual(ag3.items.length, 1)
+              assert.strictEqual(ag3.items[0]?.threadId, "antigravity:conv-alpha")
+
+              assert.strictEqual(codex1.items.length, 2)
+              assert.strictEqual(codex1.items[0]?.isFromMe, true)
+              assert.strictEqual(codex1.items[1]?.isFromMe, false)
+              assert.strictEqual(codex2.items.length, 0)
+
+              assert.strictEqual(claude1.items.length, 2)
+              assert.strictEqual(claude1.items[0]?.metadata["gitBranch"], "main")
+              assert.strictEqual(claude2.items.length, 0)
+
+              assert.strictEqual(vaultState.items.length, 8)
+              assert.strictEqual(Vault.inv(vaultState), true)
+              assert.strictEqual(Vault.alwaysIngestionIsReadOnly(vaultState), true)
+            })
+          },
+          sync(() => removeTempRoot(tmp)),
+        )
+      },
+  )
+
+  it.effect(
+    'indexes iMessage incoming and is_from_me=1 rows plus Discord, Telegram, and Email into a unified People Graph for Shaw (spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans")',
+    () =>
+      effect {
+        const tmp = makeTempRoot()
+        try ensuring(
+          effect {
+            const dbPath = createImessageFixtureDb(tmp)
+            const discordPath = writeFixtureFile(
+              tmp,
+              "comms/discord-general.json",
+              JSON.stringify({
+                guild: { id: "g-1", name: "Eliza Builders" },
+                channel: { id: "ch-1", name: "architecture" },
+                messages: [
+                  {
+                    id: "1444000000000000101",
+                    timestamp: "2026-11-29T18:30:00.000Z",
+                    content: "Let us unify Shaw identities across iMessage, Discord, Telegram, and Email.",
+                    author: { id: "u-shaw", username: "Shaw_Dev", displayName: "Shaw" },
+                  },
+                  {
+                    id: "1444000000000000202",
+                    timestamp: "2026-11-29T18:31:00.000Z",
+                    content: "Self reply in Discord confirming read-only ingestion.",
+                    author: { id: "u-me", username: "nubs", displayName: "Nubs" },
+                  },
+                ],
+              }),
+            )
+            const telegramPath = writeFixtureFile(
+              tmp,
+              "comms/telegram-export.json",
+              JSON.stringify({
+                name: "Shaw Direct",
+                type: "personal_chat",
+                id: 9001,
+                messages: [
+                  {
+                    id: 11,
+                    date_unixtime: "1764441100",
+                    from: "Shaw",
+                    from_username: "@ShawReal",
+                    text: ["Check out ", { type: "link", text: "https://ntwrk.party" }, " for projections."],
+                  },
+                ],
+              }),
+            )
+            const mboxPath = writeFixtureFile(
+              tmp,
+              "comms/archive.mbox",
+              [
+                "From shaw@eliza.ai Sun Nov 29 18:40:00 2026",
+                'From: "Shaw" <Shaw@Eliza.ai>',
+                "To: nubs@example.com",
+                "Subject: Nub Stack Release Plan",
+                "Message-ID: <msg-shaw-email-1@eliza.ai>",
+                "Date: Sun, 29 Nov 2026 18:40:00 +0000",
+                "Content-Transfer-Encoding: quoted-printable",
+                "",
+                "Hello=20Nubs, ready to test the read-only Email connector.",
+                "",
+                "From nubs@example.com Sun Nov 29 18:45:00 2026",
+                "From: Nubs <nubs@example.com>",
+                "To: shaw@eliza.ai",
+                "Subject: Re: Nub Stack Release Plan",
+                "Message-ID: <msg-nubs-email-2@example.com>",
+                "In-Reply-To: <msg-shaw-email-1@eliza.ai>",
+                "Date: Sun, 29 Nov 2026 18:45:00 +0000",
+                "",
+                "Confirmed, read-only ingestion is green.",
+                "",
+              ].join("\n"),
+            )
+            const emlPath = writeFixtureFile(
+              tmp,
+              "comms/followup.eml",
+              [
+                "From: Shaw <shaw@eliza.ai>",
+                "To: nubs@example.com",
+                "Subject: Re: Nub Stack Release Plan",
+                "Message-ID: <msg-shaw-email-3@eliza.ai>",
+                "In-Reply-To: <msg-shaw-email-1@eliza.ai>",
+                "Date: Sun, 29 Nov 2026 18:50:00 +0000",
+                "Content-Transfer-Encoding: base64",
+                "",
+                "QmFzZTY0IGVtYWlsIGJvZHkgZnJvbSBTaGF3Lg==",
+              ].join("\n"),
+            )
+
+            const imsg1 = try ingestImessage({ dbPath }, { cursor: 0 })
+            const imsg2 = try ingestImessage({ dbPath }, { cursor: imsg1.nextCursor })
+            appendImessageSelfRow(dbPath)
+            const imsg3 = try ingestImessage({ dbPath }, { cursor: imsg2.nextCursor })
+
+            const disc1 = try ingestDiscord(
+              { exportPaths: [discordPath], selfHandles: ["nubs"] },
+              { cursor: 0 },
+            )
+            const disc2 = try ingestDiscord(
+              { exportPaths: [discordPath], selfHandles: ["nubs"] },
+              { cursor: disc1.nextCursor },
+            )
+
+            const tg1 = try ingestTelegram({ exportPaths: [telegramPath] }, { cursor: 0 })
+            const tg2 = try ingestTelegram({ exportPaths: [telegramPath] }, { cursor: tg1.nextCursor })
+
+            const email1 = try ingestEmail(
+              { paths: [mboxPath, emlPath], selfAddresses: ["nubs@example.com"] },
+              { cursor: 0 },
+            )
+            const email2 = try ingestEmail(
+              { paths: [mboxPath, emlPath], selfAddresses: ["nubs@example.com"] },
+              { cursor: email1.nextCursor },
+            )
+
+            provide Vault.machine() {
+              try ingestBatchIntoVaultMachine(imsg1)
+              try ingestBatchIntoVaultMachine(imsg2)
+              try ingestBatchIntoVaultMachine(imsg3)
+              try ingestBatchIntoVaultMachine(disc1)
+              try ingestBatchIntoVaultMachine(disc2)
+              try ingestBatchIntoVaultMachine(tg1)
+              try ingestBatchIntoVaultMachine(tg2)
+              try ingestBatchIntoVaultMachine(email1)
+              const finalState = try ingestBatchIntoVaultMachine(email2)
+
+              const regressed = try exit(
+                validateAndApplyBatch(finalState, {
+                  ...imsg1,
+                  nextCursor: 1,
+                }),
+              )
+
+              try Effect.try(() => {
+                assert.strictEqual(imsg1.items.length, 3)
+                assert.strictEqual(imsg1.items[0]?.isFromMe, false)
+                assert.strictEqual(imsg1.items[0]?.authorPersonId, "person:shaw")
+                assert.strictEqual(imsg1.items[0]?.timestampMs, 1764500000000)
+                assert.strictEqual(imsg1.items[0]?.body.includes("sk-ant-supersecretkey"), false)
+                assert.strictEqual(imsg1.items[0]?.redactionCount, 1)
+                assert.strictEqual(imsg1.items[1]?.isFromMe, true)
+                assert.strictEqual(imsg1.items[1]?.authorPersonId, "person:self")
+                assert.strictEqual(imsg1.items[1]?.metadata["peerHandle"], "+15550109900")
+                assert.strictEqual(imsg1.items[2]?.isFromMe, false)
+                assert.ok(imsg1.items[2]?.body.includes("Fallback attributedBody"))
+                assert.strictEqual(imsg2.items.length, 0)
+                assert.strictEqual(imsg2.nextCursor, 3)
+                assert.strictEqual(imsg3.items.length, 1)
+                assert.strictEqual(imsg3.items[0]?.isFromMe, true)
+                assert.strictEqual(imsg3.nextCursor, 4)
+
+                assert.strictEqual(disc1.items.length, 2)
+                assert.strictEqual(disc1.items[0]?.authorPersonId, "person:shaw")
+                assert.strictEqual(disc1.items[1]?.isFromMe, true)
+                assert.strictEqual(disc2.items.length, 0)
+
+                assert.strictEqual(tg1.items.length, 1)
+                assert.ok(tg1.items[0]?.body.includes("https://ntwrk.party"))
+                assert.strictEqual(tg2.items.length, 0)
+
+                assert.strictEqual(email1.items.length, 3)
+                assert.strictEqual(
+                  email1.items[0]?.body,
+                  "Hello Nubs, ready to test the read-only Email connector.",
+                )
+                assert.strictEqual(email1.items[1]?.threadId, "email:msg-shaw-email-1@eliza.ai")
+                assert.strictEqual(email1.items[1]?.isFromMe, true)
+                assert.strictEqual(email1.items[2]?.threadId, "email:msg-shaw-email-1@eliza.ai")
+                assert.strictEqual(email1.items[2]?.body, "Base64 email body from Shaw.")
+                assert.strictEqual(email2.items.length, 0)
+
+                assert.deepStrictEqual(
+                  Vault.resolveIdentity(finalState.identities, "imessage", "+15550109900"),
+                  ["person:shaw"],
+                )
+                assert.deepStrictEqual(
+                  Vault.resolveIdentity(finalState.identities, "discord", "shaw_dev"),
+                  ["person:shaw"],
+                )
+                assert.deepStrictEqual(
+                  Vault.resolveIdentity(finalState.identities, "telegram", "shawreal"),
+                  ["person:shaw"],
+                )
+                assert.deepStrictEqual(
+                  Vault.resolveIdentity(finalState.identities, "email", "shaw@eliza.ai"),
+                  ["person:shaw"],
+                )
+                assert.strictEqual(Vault.inv(finalState), true)
+                assert.strictEqual(Vault.alwaysIngestionIsReadOnly(finalState), true)
+                assert.strictEqual(finalState.outboundDispatched, 0)
+
+                assert.strictEqual(Exit.isFailure(regressed), true)
+                if (Exit.isFailure(regressed)) {
+                  const err = Cause.findErrorOption(regressed.cause)
+                  assert.strictEqual(Option.isSome(err), true)
+                  if (Option.isSome(err)) {
+                    assert.ok(err.value instanceof CursorRegressionError)
+                  }
+                }
+              })
+            }
+          },
+          sync(() => removeTempRoot(tmp)),
+        )
+      },
+  )
+
+  it.effect(
+    'supports Telegram Bot API update_id polling, IMAP/Gmail JSON UID snapshots, PEM/Bearer redaction, and safe Vault person merging (spec/vault/index.md, "Merging a duplicate person redirects all references and retires the merged ID permanently")',
+    () =>
+      effect {
+        const tmp = makeTempRoot()
+        try ensuring(
+          effect {
+            const tgBotPath = writeFixtureFile(
+              tmp,
+              "tg-updates.json",
+              JSON.stringify({
+                ok: true,
+                result: [
+                  {
+                    update_id: 501,
+                    message: {
+                      message_id: 88,
+                      date: 1764442000,
+                      chat: { id: 777, title: "Ops Feed" },
+                      from: { id: 42, first_name: "Shaw", username: "ShawBot" },
+                      text: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig status green",
+                    },
+                  },
+                ],
+              }),
+            )
+            const imapJsonPath = writeFixtureFile(
+              tmp,
+              "gmail-snapshot.json",
+              JSON.stringify({
+                messages: [
+                  {
+                    uid: 901,
+                    messageId: "gmail-901@eliza.ai",
+                    threadId: "thr-901",
+                    from: "alt-shaw@eliza.ai",
+                    to: "nubs@example.com",
+                    subject: "SSH Key Rotation",
+                    date: "2026-11-29T19:00:00.000Z",
+                    body: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc123\n-----END OPENSSH PRIVATE KEY-----\nRotated safely.",
+                  },
+                ],
+              }),
+            )
+
+            const tg1 = try ingestTelegram({ exportPaths: [tgBotPath], sourceId: "telegram-bot" }, { cursor: 0 })
+            const tg2 = try ingestTelegram(
+              { exportPaths: [tgBotPath], sourceId: "telegram-bot" },
+              { cursor: tg1.nextCursor },
+            )
+            const gmail1 = try ingestEmail({ paths: [imapJsonPath], sourceId: "gmail-imap" }, { cursor: 0 })
+            const gmail2 = try ingestEmail(
+              { paths: [imapJsonPath], sourceId: "gmail-imap" },
+              { cursor: gmail1.nextCursor },
+            )
+
+            let state = Vault.initial
+            state = try validateAndApplyBatch(state, tg1)
+            state = try validateAndApplyBatch(state, tg2)
+            state = try validateAndApplyBatch(state, gmail1)
+            state = try validateAndApplyBatch(state, gmail2)
+            const altPersonId = "person:email:alt-shaw@eliza.ai"
+            const merged = Vault.mergePerson(state, altPersonId, "person:shaw")
+
+            try Effect.try(() => {
+              assert.strictEqual(tg1.items.length, 1)
+              assert.strictEqual(tg1.nextCursor, 501)
+              assert.strictEqual(tg1.items[0]?.body.includes("eyJhbGciOiJIUzI1NiIs"), false)
+              assert.strictEqual(tg2.items.length, 0)
+
+              assert.strictEqual(gmail1.items.length, 1)
+              assert.strictEqual(gmail1.nextCursor, 901)
+              assert.strictEqual(gmail1.items[0]?.body.includes("BEGIN OPENSSH PRIVATE KEY"), false)
+              assert.strictEqual(gmail1.items[0]?.redactionCount, 1)
+              assert.strictEqual(gmail2.items.length, 0)
+
+              assert.strictEqual(Vault.canMergePerson(state, altPersonId, "person:shaw"), true)
+              assert.strictEqual(merged.retiredPeople.includes(altPersonId), true)
+              assert.deepStrictEqual(
+                Vault.resolveIdentity(merged.identities, "email", "alt-shaw@eliza.ai"),
+                ["person:shaw"],
+              )
+              assert.deepStrictEqual(
+                Vault.resolveIdentity(merged.identities, "telegram", "shawbot"),
+                ["person:shaw"],
+              )
+              assert.strictEqual(Vault.inv(merged), true)
+              assert.strictEqual(Vault.alwaysIngestionIsReadOnly(merged), true)
+            })
+          },
+          sync(() => removeTempRoot(tmp)),
+        )
+      },
+  )
+})

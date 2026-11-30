@@ -1,0 +1,1240 @@
+import { Dispatch, Policy, Projection, Vault } from "@nubstack/core"
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import {
+  byteLengthUtf8,
+  decodeBase64ToBytes,
+  decodeBase64ToUtf8,
+  encodeUtf8ToBase64,
+  nowIsoString,
+  randomUuid,
+  sha256BytesHex,
+  sha256Hex,
+  stringifyJson,
+} from "./platform.ts"
+import {
+  attestProjectionPayload,
+  containsSecretText,
+  hashProjectionPayload,
+  isMcpToolName,
+  scrubSecretsFromText,
+  validateToolArguments,
+  type McpToolName,
+  type ProjectionPayload,
+} from "./tools.vibe"
+
+export schema McpErrorCode =
+  | "INVALID_INPUT"
+  | "UNAUTHORIZED"
+  | "FORBIDDEN"
+  | "NOT_FOUND"
+  | "POLICY_REJECTED"
+  | "PROJECTION_REJECTED"
+  | "DISPATCH_REJECTED"
+  | "SECRET_BLOCKED"
+  | "INTERNAL_ERROR"
+
+export error McpToolError {
+  code: McpErrorCode
+  message: string
+  details?: unknown
+}
+
+export interface StoredVaultItem {
+  readonly itemId: string
+  readonly threadId: string
+  readonly space: Vault.VaultSpace
+  readonly kind: Vault.ItemKind
+  readonly sourceId: string
+  readonly sourceSeq: number
+  readonly sensitivity: Policy.Sensitivity
+  readonly blobSha256: string
+  readonly authorPersonId: string
+  readonly title: string
+  readonly body: string
+  readonly path?: string
+  readonly mimeType: string
+  readonly tags: readonly string[]
+  readonly createdAt: string
+}
+
+export interface StoredBlob {
+  readonly sha256: string
+  readonly byteSize: number
+  readonly mimeKind: string
+  readonly contentBase64: string
+  readonly logicalPath?: string
+}
+
+export interface StoredPersonProfile {
+  readonly personId: string
+  readonly displayName: string
+  readonly notes?: string
+}
+
+export interface StoredProjectionDraft {
+  readonly capsuleId: string
+  readonly targetApp: string
+  readonly kind: Projection.CapsuleKind
+  readonly payload: ProjectionPayload
+  readonly contentHash: string
+  readonly updatedAt: string
+}
+
+export interface StoredDispatchPayload {
+  readonly taskId: string
+  readonly prompt: string
+  readonly workspace: string
+  readonly targetRunnerId: string
+  readonly output?: string
+  readonly error?: string
+  readonly createdAt: string
+  readonly completedAt?: string
+}
+
+export interface VaultSearchFilter {
+  readonly query: string
+  readonly spaces?: readonly Vault.VaultSpace[]
+  readonly sources?: readonly string[]
+  readonly kinds?: readonly Vault.ItemKind[]
+  readonly personId?: string
+  readonly since?: string
+  readonly until?: string
+  readonly limit: number
+}
+
+export interface McpVaultBackendShape {
+  searchItems(filter: VaultSearchFilter): readonly StoredVaultItem[]!!
+  getThreadItems(threadId: string, limit: number): readonly StoredVaultItem[]!!
+  getPersonItems(personId: string, limit: number): readonly StoredVaultItem[]!!
+  getRecentSessions(sources: readonly string[] | undefined, limit: number): readonly StoredVaultItem[]!!
+  listAllItems(): readonly StoredVaultItem[]!!
+  putBlobData(blob: StoredBlob): StoredBlob!!
+  getBlobData(sha256: string): (StoredBlob | undefined)!!
+  putItemRecord(item: StoredVaultItem): StoredVaultItem!!
+  upsertPersonProfile(profile: StoredPersonProfile): StoredPersonProfile!!
+  getPersonProfile(personId: string): (StoredPersonProfile | undefined)!!
+  listPersonProfiles(): readonly StoredPersonProfile[]!!
+  saveProjectionDraft(draft: StoredProjectionDraft): StoredProjectionDraft!!
+  getProjectionDraft(capsuleId: string): (StoredProjectionDraft | undefined)!!
+  listProjectionDrafts(): readonly StoredProjectionDraft[]!!
+  saveDispatchPayload(payload: StoredDispatchPayload): StoredDispatchPayload!!
+  getDispatchPayload(taskId: string): (StoredDispatchPayload | undefined)!!
+  updateDispatchResult(taskId: string, output: string | undefined, error: string | undefined): (StoredDispatchPayload | undefined)!!
+}
+
+export service McpVaultBackend {
+  static readonly key = "@nubstack/mcp/McpVaultBackend"
+  searchItems(filter: VaultSearchFilter): readonly StoredVaultItem[]!!
+  getThreadItems(threadId: string, limit: number): readonly StoredVaultItem[]!!
+  getPersonItems(personId: string, limit: number): readonly StoredVaultItem[]!!
+  getRecentSessions(sources: readonly string[] | undefined, limit: number): readonly StoredVaultItem[]!!
+  listAllItems(): readonly StoredVaultItem[]!!
+  putBlobData(blob: StoredBlob): StoredBlob!!
+  getBlobData(sha256: string): (StoredBlob | undefined)!!
+  putItemRecord(item: StoredVaultItem): StoredVaultItem!!
+  upsertPersonProfile(profile: StoredPersonProfile): StoredPersonProfile!!
+  getPersonProfile(personId: string): (StoredPersonProfile | undefined)!!
+  listPersonProfiles(): readonly StoredPersonProfile[]!!
+  saveProjectionDraft(draft: StoredProjectionDraft): StoredProjectionDraft!!
+  getProjectionDraft(capsuleId: string): (StoredProjectionDraft | undefined)!!
+  listProjectionDrafts(): readonly StoredProjectionDraft[]!!
+  saveDispatchPayload(payload: StoredDispatchPayload): StoredDispatchPayload!!
+  getDispatchPayload(taskId: string): (StoredDispatchPayload | undefined)!!
+  updateDispatchResult(taskId: string, output: string | undefined, error: string | undefined): (StoredDispatchPayload | undefined)!!
+}
+
+interface InMemoryStoreState {
+  readonly items: Map<string, StoredVaultItem>
+  readonly blobs: Map<string, StoredBlob>
+  readonly people: Map<string, StoredPersonProfile>
+  readonly projections: Map<string, StoredProjectionDraft>
+  readonly dispatchPayloads: Map<string, StoredDispatchPayload>
+}
+
+function matchesQueryTokens(item: StoredVaultItem, query: string): boolean {
+  const haystack = `${item.title} ${item.body} ${item.path ?? ""} ${item.sourceId} ${item.tags.join(" ")}`.toLowerCase()
+  const tokens = query
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((token) => token.length > 0)
+  return tokens.every((token) => haystack.includes(token))
+}
+
+function scoreMatch(item: StoredVaultItem, query: string): number {
+  const lower = query.toLowerCase()
+  let score = 0
+  if (item.title.toLowerCase().includes(lower)) {
+    score += 4
+  }
+  if (item.body.toLowerCase().includes(lower)) {
+    score += 2
+  }
+  if ((item.path ?? "").toLowerCase().includes(lower)) {
+    score += 3
+  }
+  for (const tag of item.tags) {
+    if (tag.toLowerCase().includes(lower)) {
+      score += 2
+    }
+  }
+  return score
+}
+
+export effect function makeInMemoryVaultBackend(): McpVaultBackend.Shape!! {
+  const ref = try Ref.make<InMemoryStoreState>({
+    items: new Map(),
+    blobs: new Map(),
+    people: new Map(),
+    projections: new Map(),
+    dispatchPayloads: new Map(),
+  })
+
+  return {
+    effect searchItems(filter) {
+      const store = try Ref.get(ref)
+      const matched: StoredVaultItem[] = []
+      for (const item of store.items.values()) {
+        if (filter.spaces && filter.spaces.length > 0 && !filter.spaces.includes(item.space)) {
+          continue
+        }
+        if (filter.sources && filter.sources.length > 0 && !filter.sources.includes(item.sourceId)) {
+          continue
+        }
+        if (filter.kinds && filter.kinds.length > 0 && !filter.kinds.includes(item.kind)) {
+          continue
+        }
+        if (filter.personId && item.authorPersonId !== filter.personId) {
+          continue
+        }
+        if (filter.since && item.createdAt < filter.since) {
+          continue
+        }
+        if (filter.until && item.createdAt > filter.until) {
+          continue
+        }
+        if (!matchesQueryTokens(item, filter.query)) {
+          continue
+        }
+        matched.push(item)
+      }
+      matched.sort((a, b) => {
+        const diff = scoreMatch(b, filter.query) - scoreMatch(a, filter.query)
+        if (diff !== 0) {
+          return diff
+        }
+        return b.createdAt.localeCompare(a.createdAt)
+      })
+      return matched.slice(0, filter.limit)
+    },
+    effect getThreadItems(threadId, limit) {
+      const store = try Ref.get(ref)
+      const list = Array.from(store.items.values())
+        .filter((item) => item.threadId === threadId)
+        .sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.sourceSeq - b.sourceSeq)
+      return list.slice(0, limit)
+    },
+    effect getPersonItems(personId, limit) {
+      const store = try Ref.get(ref)
+      const list = Array.from(store.items.values())
+        .filter((item) => item.authorPersonId === personId)
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      return list.slice(0, limit)
+    },
+    effect getRecentSessions(sources, limit) {
+      const store = try Ref.get(ref)
+      const list = Array.from(store.items.values())
+        .filter((item) => {
+          if (item.kind !== "CodingSessionItem") {
+            return false
+          }
+          if (sources && sources.length > 0 && !sources.includes(item.sourceId)) {
+            return false
+          }
+          return true
+        })
+        .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+      return list.slice(0, limit)
+    },
+    effect listAllItems() {
+      const store = try Ref.get(ref)
+      return Array.from(store.items.values())
+    },
+    effect putBlobData(blob) {
+      const store = try Ref.get(ref)
+      if (!store.blobs.has(blob.sha256)) {
+        store.blobs.set(blob.sha256, blob)
+      }
+      return store.blobs.get(blob.sha256) ?? blob
+    },
+    effect getBlobData(sha256) {
+      const store = try Ref.get(ref)
+      return store.blobs.get(sha256)
+    },
+    effect putItemRecord(item) {
+      const store = try Ref.get(ref)
+      store.items.set(item.itemId, item)
+      return item
+    },
+    effect upsertPersonProfile(profile) {
+      const store = try Ref.get(ref)
+      store.people.set(profile.personId, profile)
+      return profile
+    },
+    effect getPersonProfile(personId) {
+      const store = try Ref.get(ref)
+      return store.people.get(personId)
+    },
+    effect listPersonProfiles() {
+      const store = try Ref.get(ref)
+      return Array.from(store.people.values())
+    },
+    effect saveProjectionDraft(draft) {
+      const store = try Ref.get(ref)
+      store.projections.set(draft.capsuleId, draft)
+      return draft
+    },
+    effect getProjectionDraft(capsuleId) {
+      const store = try Ref.get(ref)
+      return store.projections.get(capsuleId)
+    },
+    effect listProjectionDrafts() {
+      const store = try Ref.get(ref)
+      return Array.from(store.projections.values())
+    },
+    effect saveDispatchPayload(payload) {
+      const store = try Ref.get(ref)
+      store.dispatchPayloads.set(payload.taskId, payload)
+      return payload
+    },
+    effect getDispatchPayload(taskId) {
+      const store = try Ref.get(ref)
+      return store.dispatchPayloads.get(taskId)
+    },
+    effect updateDispatchResult(taskId, output, error) {
+      const store = try Ref.get(ref)
+      const existing = store.dispatchPayloads.get(taskId)
+      if (!existing) {
+        return undefined
+      }
+      const updated: StoredDispatchPayload = {
+        ...existing,
+        ...(output !== undefined ? { output } : {}),
+        ...(error !== undefined ? { error } : {}),
+        completedAt: Effect.try(() => nowIsoString()) catch () => existing.createdAt,
+      }
+      store.dispatchPayloads.set(taskId, updated)
+      return updated
+    },
+  }
+}
+
+export function inMemoryVaultBackendLayer() {
+  return Layer.effect(McpVaultBackend, makeInMemoryVaultBackend())
+}
+
+export function vaultSpaceToPolicySpace(space: Vault.VaultSpace): Policy.PolicySpace {
+  return match (space) {
+    when "PersonalComms": "SpacePersonalComms";
+    when "Dev": "SpaceDev";
+    when "Files": "SpaceFiles";
+    when "Notes": "SpaceNotes";
+    when "Restricted": "SpaceRestricted";
+  }
+}
+
+export function policySpaceToVaultSpace(space: Policy.PolicySpace): Vault.VaultSpace {
+  return match (space) {
+    when "SpacePersonalComms": "PersonalComms";
+    when "SpaceDev": "Dev";
+    when "SpaceFiles": "Files";
+    when "SpaceNotes": "Notes";
+    when "SpaceRestricted": "Restricted";
+  }
+}
+
+export function vaultPostureToDispatchPosture(posture: Policy.VaultPosture): Dispatch.DispatchPosture {
+  return match (posture) {
+    when "OpenVault": "DispatchOpenVault";
+    when "Compartments": "DispatchCompartments";
+    when "Paranoid": "DispatchParanoid";
+  }
+}
+
+export interface McpCallContext {
+  readonly grantId: string
+  readonly actorId: string
+  readonly humanConfirmed: boolean
+}
+
+export interface HumanConfirmationEntry {
+  readonly tokenHash: string
+  readonly grantId: string
+  readonly used: boolean
+}
+
+export service HumanConfirmationStore {
+  static readonly key = "@nubstack/mcp/HumanConfirmationStore"
+  issue(grantId: string): string!!
+  consume(grantId: string, rawToken: string): boolean!!
+}
+
+export effect function makeHumanConfirmationStore(): HumanConfirmationStore.Shape!! {
+  const ref = try Ref.make<Map<string, HumanConfirmationEntry>>(new Map())
+  return {
+    effect issue(grantId) {
+      const raw = Effect.try(() => randomUuid()) catch () => `confirm-${grantId}`
+      const hash = Effect.try(() => sha256Hex(raw)) catch () => raw
+      const store = try Ref.get(ref)
+      store.set(hash, { tokenHash: hash, grantId, used: false })
+      return raw
+    },
+    effect consume(grantId, rawToken) {
+      const hash = Effect.try(() => sha256Hex(rawToken)) catch () => ""
+      if (hash === "") {
+        return false
+      }
+      const store = try Ref.get(ref)
+      const entry = store.get(hash)
+      if (!entry || entry.used || entry.grantId !== grantId) {
+        return false
+      }
+      store.set(hash, { ...entry, used: true })
+      return true
+    },
+  }
+}
+
+export function humanConfirmationLayer() {
+  return Layer.effect(HumanConfirmationStore, makeHumanConfirmationStore())
+}
+
+export interface SeedItemInput {
+  readonly itemId: string
+  readonly threadId: string
+  readonly space: Vault.VaultSpace
+  readonly kind: Vault.ItemKind
+  readonly sourceId: string
+  readonly sourceSeq: number
+  readonly sensitivity: Policy.Sensitivity
+  readonly authorPersonId: string
+  readonly authorDisplayName?: string
+  readonly title: string
+  readonly body: string
+  readonly path?: string
+  readonly mimeType?: string
+  readonly tags?: readonly string[]
+  readonly createdAt?: string
+}
+
+export effect function seedVaultItem(input: SeedItemInput) {
+  const vault = try Vault.Machine
+  const backend = try McpVaultBackend
+  const contentText = input.body
+  const contentBase64 = Effect.try(() => encodeUtf8ToBase64(contentText)) catch () => ""
+  const sha256 = Effect.try(() => sha256Hex(contentText)) catch () => input.itemId
+  const byteSize = Effect.try(() => byteLengthUtf8(contentText)) catch () => contentText.length
+  const mimeType = input.mimeType ?? "text/plain"
+  const createdAt = input.createdAt ?? (Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z")
+
+  try backend.putBlobData({
+    sha256,
+    byteSize,
+    mimeKind: mimeType,
+    contentBase64,
+    ...(input.path !== undefined ? { logicalPath: input.path } : {}),
+  })
+
+  const afterBlobWrite = try vault.get()
+  if (!afterBlobWrite.blobHashes.includes(sha256)) {
+    vault.send({ type: "putBlob", sha256, byteSize, mimeKind: mimeType }) catch () => afterBlobWrite
+  }
+
+  const beforePerson = try vault.get()
+  const activeAuthor = beforePerson.retiredPeople.includes(input.authorPersonId)
+    ? (beforePerson.people[0] ?? input.authorPersonId)
+    : input.authorPersonId
+
+  if (activeAuthor !== "") {
+    try backend.upsertPersonProfile({
+      personId: activeAuthor,
+      displayName: input.authorDisplayName ?? activeAuthor,
+    })
+  }
+
+  const afterPersonWrite = try vault.get()
+  if (activeAuthor !== "" && !afterPersonWrite.people.includes(activeAuthor) && !afterPersonWrite.retiredPeople.includes(activeAuthor)) {
+    vault.send({ type: "addPerson", personId: activeAuthor }) catch () => afterPersonWrite
+  }
+
+  const stored: StoredVaultItem = {
+    itemId: input.itemId,
+    threadId: input.threadId,
+    space: input.space,
+    kind: input.kind,
+    sourceId: input.sourceId,
+    sourceSeq: input.sourceSeq,
+    sensitivity: input.sensitivity,
+    blobSha256: sha256,
+    authorPersonId: activeAuthor,
+    title: input.title,
+    body: input.body,
+    ...(input.path !== undefined ? { path: input.path } : {}),
+    mimeType,
+    tags: input.tags ?? [],
+    createdAt,
+  }
+  const saved = try backend.putItemRecord(stored)
+
+  const afterItemWrite = try vault.get()
+  if (!afterItemWrite.items.some((existing) => existing.itemId === input.itemId)) {
+    vault.send({
+      type: "ingestItem",
+      itemId: input.itemId,
+      threadId: input.threadId,
+      space: input.space,
+      kind: input.kind,
+      sourceId: input.sourceId,
+      sourceSeq: input.sourceSeq,
+      blobSha256: sha256,
+      authorPersonId: activeAuthor,
+    }) catch () => afterItemWrite
+  }
+
+  return saved
+}
+
+effect function authorizeAndAuditCandidates(
+  ctx: McpCallContext,
+  queryLabel: string,
+  candidates: readonly Policy.QueryCandidate[],
+  confirmationToken?: string,
+) {
+  const policy = try Policy.Machine
+  const confirmations = try HumanConfirmationStore
+  let confirmed = ctx.humanConfirmed
+  if (!confirmed && confirmationToken !== undefined) {
+    confirmed = try confirmations.consume(ctx.grantId, confirmationToken)
+  }
+  const queryHash = Effect.try(() => sha256Hex(`${ctx.grantId}:${queryLabel}`)) catch () => queryLabel
+  const nextState = (policy.send({
+    type: "executeQuery",
+    grantId: ctx.grantId,
+    queryHash,
+    candidates: [...candidates],
+    humanConfirmed: confirmed,
+  }) catch effect (err) => {
+    throw new McpToolError({
+      code: "POLICY_REJECTED",
+      message: `Policy denied query for grant ${ctx.grantId} under posture ${err.state.posture}`,
+      details: { posture: err.state.posture, grantId: ctx.grantId },
+    })
+  })
+  return {
+    posture: nextState.posture,
+    deliveredIds: new Set(nextState.lastDeliveredItemIds),
+    auditSeq: nextState.auditLog.length,
+    humanConfirmed: confirmed,
+  }
+}
+
+function toQueryCandidate(item: StoredVaultItem): Policy.QueryCandidate {
+  return {
+    itemId: item.itemId,
+    space: vaultSpaceToPolicySpace(item.space),
+    sourceId: item.sourceId,
+    sensitivity: item.sensitivity,
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {}
+}
+
+function asStringArray(value: unknown): readonly string[] | undefined {
+  if (!Array.isArray(value)) {
+    return undefined
+  }
+  return value.filter((entry): entry is string => typeof entry === "string")
+}
+
+effect function handleVaultReadTools(
+  ctx: McpCallContext,
+  toolName: "vault_search" | "vault_thread" | "vault_person_timeline" | "vault_recent_sessions" | "vault_sources",
+  args: Record<string, unknown>,
+) {
+  const backend = try McpVaultBackend
+  const vault = try Vault.Machine
+
+  return match (toolName) {
+    when "vault_search": try effect {
+      const query = String(args.query)
+      const spaces = asStringArray(args.spaces) as readonly Vault.VaultSpace[] | undefined
+      const sources = asStringArray(args.sources)
+      const kinds = asStringArray(args.kinds) as readonly Vault.ItemKind[] | undefined
+      const personId = typeof args.personId === "string" ? args.personId : undefined
+      const since = typeof args.since === "string" ? args.since : undefined
+      const until = typeof args.until === "string" ? args.until : undefined
+      const limit = typeof args.limit === "number" ? args.limit : 20
+      const confirmationToken = typeof args.confirmationToken === "string" ? args.confirmationToken : undefined
+
+      const rawMatches = try backend.searchItems({
+        query,
+        ...(spaces !== undefined ? { spaces } : {}),
+        ...(sources !== undefined ? { sources } : {}),
+        ...(kinds !== undefined ? { kinds } : {}),
+        ...(personId !== undefined ? { personId } : {}),
+        ...(since !== undefined ? { since } : {}),
+        ...(until !== undefined ? { until } : {}),
+        limit: Math.max(limit * 3, 50),
+      })
+      const auth = try authorizeAndAuditCandidates(
+        ctx,
+        `vault_search:${query}`,
+        rawMatches.map(toQueryCandidate),
+        confirmationToken,
+      )
+      const permitted = rawMatches
+        .filter((item) => auth.deliveredIds.has(item.itemId))
+        .slice(0, limit)
+        .map((item) => ({
+          itemId: item.itemId,
+          threadId: item.threadId,
+          space: item.space,
+          kind: item.kind,
+          sourceId: item.sourceId,
+          sensitivity: item.sensitivity,
+          authorPersonId: item.authorPersonId,
+          title: item.title,
+          snippet: item.body.slice(0, 400),
+          path: item.path,
+          tags: item.tags,
+          createdAt: item.createdAt,
+        }))
+      const filteredOutCount = rawMatches.length - permitted.length
+      return {
+        posture: auth.posture,
+        auditSeq: auth.auditSeq,
+        totalReturned: permitted.length,
+        filteredOutCount,
+        requiresHumanConfirmation: auth.posture === "Paranoid" && !auth.humanConfirmed && rawMatches.some((i) => i.space === "PersonalComms"),
+        items: permitted,
+      }
+    };
+
+    when "vault_thread": try effect {
+      const threadId = String(args.threadId)
+      const limit = typeof args.limit === "number" ? args.limit : 50
+      const confirmationToken = typeof args.confirmationToken === "string" ? args.confirmationToken : undefined
+      const rawItems = try backend.getThreadItems(threadId, Math.max(limit * 2, 100))
+      const auth = try authorizeAndAuditCandidates(
+        ctx,
+        `vault_thread:${threadId}`,
+        rawItems.map(toQueryCandidate),
+        confirmationToken,
+      )
+      const permitted = rawItems
+        .filter((item) => auth.deliveredIds.has(item.itemId))
+        .slice(0, limit)
+      return {
+        threadId,
+        posture: auth.posture,
+        auditSeq: auth.auditSeq,
+        items: permitted,
+      }
+    };
+
+    when "vault_person_timeline": try effect {
+      const vaultState = try vault.get()
+      let targetPersonId = typeof args.personId === "string" ? args.personId : ""
+      const namespace = typeof args.namespace === "string" ? args.namespace : ""
+      const handle = typeof args.handle === "string" ? args.handle : ""
+      if (targetPersonId === "" && namespace !== "" && handle !== "") {
+        const resolved = Vault.resolveIdentity(vaultState.identities, namespace, handle)
+        targetPersonId = resolved[0] ?? ""
+      }
+      if (targetPersonId === "") {
+        throw new McpToolError({
+          code: "INVALID_INPUT",
+          message: "Provide personId or a linked namespace + handle",
+        })
+      }
+      const limit = typeof args.limit === "number" ? args.limit : 50
+      const confirmationToken = typeof args.confirmationToken === "string" ? args.confirmationToken : undefined
+      const rawItems = try backend.getPersonItems(targetPersonId, Math.max(limit * 2, 100))
+      const auth = try authorizeAndAuditCandidates(
+        ctx,
+        `vault_person_timeline:${targetPersonId}`,
+        rawItems.map(toQueryCandidate),
+        confirmationToken,
+      )
+      const permitted = rawItems
+        .filter((item) => auth.deliveredIds.has(item.itemId))
+        .slice(0, limit)
+      const profile = try backend.getPersonProfile(targetPersonId)
+      const identities = vaultState.identities.filter((claim) => claim.personId === targetPersonId)
+      const edges = vaultState.edges.filter(
+        (edge) => edge.fromPersonId === targetPersonId || edge.toPersonId === targetPersonId,
+      )
+      return {
+        personId: targetPersonId,
+        displayName: profile?.displayName ?? targetPersonId,
+        identities,
+        edges,
+        posture: auth.posture,
+        auditSeq: auth.auditSeq,
+        items: permitted,
+      }
+    };
+
+    when "vault_recent_sessions": try effect {
+      const sources = asStringArray(args.sources)
+      const limit = typeof args.limit === "number" ? args.limit : 20
+      const rawSessions = try backend.getRecentSessions(sources, Math.max(limit * 2, 50))
+      const auth = try authorizeAndAuditCandidates(
+        ctx,
+        `vault_recent_sessions:${(sources ?? ["all"]).join(",")}`,
+        rawSessions.map(toQueryCandidate),
+      )
+      const permitted = rawSessions
+        .filter((item) => auth.deliveredIds.has(item.itemId))
+        .slice(0, limit)
+      return {
+        posture: auth.posture,
+        auditSeq: auth.auditSeq,
+        sessions: permitted,
+      }
+    };
+
+    when "vault_sources": try effect {
+      const vaultState = try vault.get()
+      const allItems = try backend.listAllItems()
+      const auth = try authorizeAndAuditCandidates(
+        ctx,
+        "vault_sources",
+        allItems.map(toQueryCandidate),
+      )
+      const counts = new Map<string, number>()
+      for (const item of allItems) {
+        if (auth.deliveredIds.has(item.itemId)) {
+          counts.set(item.sourceId, (counts.get(item.sourceId) ?? 0) + 1)
+        }
+      }
+      const sources = vaultState.connectorSources.map((sourceId) => ({
+        sourceId,
+        cursor: vaultState.cursors[`$${sourceId}`] ?? vaultState.cursors[sourceId] ?? 0,
+        permittedItemCount: counts.get(sourceId) ?? 0,
+        readOnly: true,
+      }))
+      return {
+        posture: auth.posture,
+        auditSeq: auth.auditSeq,
+        outboundDispatched: vaultState.outboundDispatched,
+        sources,
+      }
+    };
+  }
+}
+
+effect function handleVaultWriteTools(
+  ctx: McpCallContext,
+  toolName: "vault_put_file" | "vault_pin_decision",
+  args: Record<string, unknown>,
+) {
+  const backend = try McpVaultBackend
+  const vault = try Vault.Machine
+
+  return match (toolName) {
+    when "vault_put_file": try effect {
+      const filePath = String(args.path)
+      const mimeType = String(args.mimeType)
+      const space = (typeof args.space === "string" ? args.space : "Files") as Vault.VaultSpace
+      const title = typeof args.title === "string" ? args.title : filePath
+      const tags = asStringArray(args.tags) ?? []
+      const hasText = typeof args.contentText === "string"
+      const hasB64 = typeof args.contentBase64 === "string"
+      if (!hasText && !hasB64) {
+        throw new McpToolError({
+          code: "INVALID_INPUT",
+          message: "vault_put_file requires either contentText or contentBase64",
+        })
+      }
+      const writeCandidate: Policy.QueryCandidate = {
+        itemId: `write:${filePath}`,
+        space: vaultSpaceToPolicySpace(space),
+        sourceId: "mcp-upload",
+        sensitivity: "StandardLevel",
+      }
+      const auth = try authorizeAndAuditCandidates(ctx, `vault_put_file:${filePath}`, [writeCandidate])
+      if (!auth.deliveredIds.has(writeCandidate.itemId)) {
+        throw new McpToolError({
+          code: "FORBIDDEN",
+          message: `Grant ${ctx.grantId} is not permitted to write to space ${space} (source mcp-upload)`,
+        })
+      }
+
+      const contentBase64 = hasB64
+        ? String(args.contentBase64)
+        : (Effect.try(() => encodeUtf8ToBase64(String(args.contentText))) catch () => "")
+      const bytes = Effect.try(() => decodeBase64ToBytes(contentBase64)) catch () => new Uint8Array(0)
+      const sha256 = Effect.try(() => sha256BytesHex(bytes)) catch () => ""
+      const textPreview = hasText
+        ? String(args.contentText)
+        : (mimeType.startsWith("text/") || mimeType === "application/json"
+          ? (Effect.try(() => decodeBase64ToUtf8(contentBase64)) catch () => "")
+          : `[binary ${mimeType} ${String(bytes.length)} bytes]`)
+      if (containsSecretText(textPreview)) {
+        throw new McpToolError({
+          code: "SECRET_BLOCKED",
+          message: "Blocked secret material from entering vault file content via MCP",
+        })
+      }
+
+      const itemId = `file-${sha256.slice(0, 16)}`
+      const threadId = `files:${filePath}`
+      const vaultState = try vault.get()
+      const currentSeq = (vaultState.cursors["$mcp-upload"] ?? vaultState.cursors["mcp-upload"] ?? 0) + 1
+
+      try backend.putBlobData({
+        sha256,
+        byteSize: bytes.length,
+        mimeKind: mimeType,
+        contentBase64,
+        logicalPath: filePath,
+      })
+
+      const afterBlobWrite = try vault.get()
+      if (!afterBlobWrite.blobHashes.includes(sha256)) {
+        vault.send({ type: "putBlob", sha256, byteSize: bytes.length, mimeKind: mimeType }) catch effect () => {
+          throw new McpToolError({ code: "INTERNAL_ERROR", message: "Vault rejected blob metadata" })
+        }
+      }
+
+      const beforeActor = try vault.get()
+      const authorPersonId = beforeActor.retiredPeople.includes(ctx.actorId)
+        ? (beforeActor.people[0] ?? ctx.actorId)
+        : ctx.actorId
+      if (authorPersonId !== "") {
+        try backend.upsertPersonProfile({
+          personId: authorPersonId,
+          displayName: authorPersonId,
+        })
+      }
+      const afterActorWrite = try vault.get()
+      if (authorPersonId !== "" && !afterActorWrite.people.includes(authorPersonId) && !afterActorWrite.retiredPeople.includes(authorPersonId)) {
+        vault.send({ type: "addPerson", personId: authorPersonId }) catch () => afterActorWrite
+      }
+
+      const createdAt = Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z"
+      try backend.putItemRecord({
+        itemId,
+        threadId,
+        space,
+        kind: space === "Notes" ? "NoteItem" : "FileItem",
+        sourceId: "mcp-upload",
+        sourceSeq: currentSeq,
+        sensitivity: "StandardLevel",
+        blobSha256: sha256,
+        authorPersonId,
+        title,
+        body: textPreview,
+        path: filePath,
+        mimeType,
+        tags,
+        createdAt,
+      })
+
+      const afterItemWrite = try vault.get()
+      if (!afterItemWrite.items.some((existing) => existing.itemId === itemId)) {
+        vault.send({
+          type: "ingestItem",
+          itemId,
+          threadId,
+          space,
+          kind: space === "Notes" ? "NoteItem" : "FileItem",
+          sourceId: "mcp-upload",
+          sourceSeq: currentSeq,
+          blobSha256: sha256,
+          authorPersonId,
+        }) catch () => afterItemWrite
+      }
+      return {
+        stored: true,
+        itemId,
+        sha256,
+        byteSize: bytes.length,
+        path: filePath,
+        space,
+        auditSeq: auth.auditSeq,
+      }
+    };
+
+    when "vault_pin_decision": try effect {
+      const title = String(args.title)
+      const decision = String(args.decision)
+      const rationale = typeof args.rationale === "string" ? args.rationale : ""
+      const space = (typeof args.space === "string" ? args.space : "Notes") as Vault.VaultSpace
+      const threadId = typeof args.threadId === "string" ? args.threadId : "decisions"
+      const tags = [...(asStringArray(args.tags) ?? []), "decision"]
+
+      const writeCandidate: Policy.QueryCandidate = {
+        itemId: `decision:${title}`,
+        space: vaultSpaceToPolicySpace(space),
+        sourceId: "decisions",
+        sensitivity: "StandardLevel",
+      }
+      const auth = try authorizeAndAuditCandidates(ctx, `vault_pin_decision:${title}`, [writeCandidate])
+      if (!auth.deliveredIds.has(writeCandidate.itemId)) {
+        throw new McpToolError({
+          code: "FORBIDDEN",
+          message: `Grant ${ctx.grantId} is not permitted to pin decisions in ${space}`,
+        })
+      }
+
+      const markdown = rationale !== ""
+        ? `# ${title}\n\n## Decision\n\n${decision}\n\n## Rationale\n\n${rationale}\n`
+        : `# ${title}\n\n## Decision\n\n${decision}\n`
+      if (containsSecretText(markdown)) {
+        throw new McpToolError({
+          code: "SECRET_BLOCKED",
+          message: "Blocked secret material from being pinned as a decision",
+        })
+      }
+      const sha256 = Effect.try(() => sha256Hex(markdown)) catch () => ""
+      const itemId = `decision-${sha256.slice(0, 16)}`
+      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || itemId
+      const mirrorPath = `decisions/${slug}.md`
+      const vaultState = try vault.get()
+      const nextSeq = (vaultState.cursors["$decisions"] ?? vaultState.cursors["decisions"] ?? 0) + 1
+      const stored = try seedVaultItem({
+        itemId,
+        threadId,
+        space,
+        kind: "NoteItem",
+        sourceId: "decisions",
+        sourceSeq: nextSeq,
+        sensitivity: "StandardLevel",
+        authorPersonId: ctx.actorId,
+        title,
+        body: markdown,
+        path: mirrorPath,
+        mimeType: "text/markdown",
+        tags,
+      })
+      return {
+        pinned: true,
+        itemId: stored.itemId,
+        sha256: stored.blobSha256,
+        mirrorPath,
+        auditSeq: auth.auditSeq,
+      }
+    };
+  }
+}
+
+effect function handleProjectionTools(
+  ctx: McpCallContext,
+  toolName: "projection_draft" | "projection_status",
+  args: Record<string, unknown>,
+) {
+  const backend = try McpVaultBackend
+  const projection = try Projection.Machine
+
+  return match (toolName) {
+    when "projection_draft": try effect {
+      const auth = try authorizeAndAuditCandidates(ctx, `projection_draft:${String(args.capsuleId)}`, [])
+      const capsuleId = String(args.capsuleId)
+      const targetApp = String(args.targetApp)
+      const kind = args.kind as Projection.CapsuleKind
+      const rawPayload = asRecord(args.payload)
+      const payload: ProjectionPayload = {
+        summary: String(rawPayload.summary),
+        ...(asStringArray(rawPayload.topics) !== undefined ? { topics: asStringArray(rawPayload.topics) } : {}),
+        ...(asStringArray(rawPayload.availabilityWindows) !== undefined ? { availabilityWindows: asStringArray(rawPayload.availabilityWindows) } : {}),
+        ...(asStringArray(rawPayload.boundaries) !== undefined ? { boundaries: asStringArray(rawPayload.boundaries) } : {}),
+        ...(typeof rawPayload.cityRegion === "string" ? { cityRegion: rawPayload.cityRegion } : {}),
+      }
+      const scrub = attestProjectionPayload(payload)
+      const contentHash = try hashProjectionPayload(targetApp, kind, payload)
+      const currentProj = try projection.get()
+      const exists = currentProj.capsuleIds.includes(capsuleId)
+      const nextProj = exists
+        ? (projection.send({
+            type: "editDraft",
+            capsuleId,
+            newContentHash: contentHash,
+            scrub,
+          }) catch effect () => {
+            throw new McpToolError({
+              code: "PROJECTION_REJECTED",
+              message: "Projection capsule edit rejected (must be scrubbed of raw messages, third-party handles, and secrets, and not dispatched/revoked)",
+              details: { capsuleId, scrub },
+            })
+          })
+        : (projection.send({
+            type: "draftCapsule",
+            capsuleId,
+            targetApp,
+            kind,
+            contentHash,
+            scrub,
+          }) catch effect () => {
+            throw new McpToolError({
+              code: "PROJECTION_REJECTED",
+              message: "Projection capsule draft rejected (must be scrubbed of raw messages, third-party handles, and secrets)",
+              details: { capsuleId, scrub },
+            })
+          })
+      const capsule = Projection.findCapsule(nextProj.capsules, capsuleId)
+      const updatedAt = Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z"
+      try backend.saveProjectionDraft({
+        capsuleId,
+        targetApp,
+        kind,
+        payload,
+        contentHash,
+        updatedAt,
+      })
+      return {
+        capsule,
+        payload,
+        humanApprovalRequired: true,
+        auditSeq: auth.auditSeq,
+      }
+    };
+
+    when "projection_status": try effect {
+      const auth = try authorizeAndAuditCandidates(ctx, "projection_status", [])
+      const projState = try projection.get()
+      const capsuleId = typeof args.capsuleId === "string" ? args.capsuleId : undefined
+      if (capsuleId !== undefined) {
+        if (!projState.capsuleIds.includes(capsuleId)) {
+          throw new McpToolError({ code: "NOT_FOUND", message: `Projection capsule "${capsuleId}" not found` })
+        }
+        const capsule = Projection.findCapsule(projState.capsules, capsuleId)
+        const draft = try backend.getProjectionDraft(capsuleId)
+        return {
+          capsule,
+          payload: draft?.payload,
+          receipts: projState.dispatchedReceipts.filter((r) => r.capsuleId === capsuleId),
+          auditSeq: auth.auditSeq,
+        }
+      }
+      return {
+        capsules: projState.capsules,
+        dispatchedReceipts: projState.dispatchedReceipts,
+        auditSeq: auth.auditSeq,
+      }
+    };
+  }
+}
+
+effect function handleDispatchTools(
+  ctx: McpCallContext,
+  toolName: "agent_list_runners" | "agent_dispatch" | "agent_task_status" | "agent_cancel_task",
+  args: Record<string, unknown>,
+) {
+  const backend = try McpVaultBackend
+  const dispatch = try Dispatch.Machine
+
+  return match (toolName) {
+    when "agent_list_runners": try effect {
+      const auth = try authorizeAndAuditCandidates(ctx, "agent_list_runners", [])
+      const dispatchState = try dispatch.get()
+      const kind = typeof args.kind === "string" ? args.kind : undefined
+      const enabledOnly = args.enabledOnly === true
+      const runners = dispatchState.runners.filter((r) => {
+        if (kind !== undefined && r.kind !== kind) {
+          return false
+        }
+        if (enabledOnly && !r.enabled) {
+          return false
+        }
+        return true
+      })
+      return {
+        posture: dispatchState.posture,
+        runners,
+        auditSeq: auth.auditSeq,
+      }
+    };
+
+    when "agent_dispatch": try effect {
+      const auth = try authorizeAndAuditCandidates(ctx, `agent_dispatch:${String(args.targetRunnerId)}`, [])
+      const targetRunnerId = String(args.targetRunnerId)
+      const workspace = String(args.workspace)
+      const prompt = String(args.prompt)
+      const idempotencyKey = String(args.idempotencyKey)
+      if (containsSecretText(prompt)) {
+        throw new McpToolError({
+          code: "SECRET_BLOCKED",
+          message: "Secret credentials cannot enter cross-device dispatch prompts",
+        })
+      }
+      const currentDispatch = try dispatch.get()
+      const existingByKey = currentDispatch.tasks.find((t) => t.idempotencyKey === idempotencyKey)
+      if (existingByKey) {
+        const storedPayload = try backend.getDispatchPayload(existingByKey.taskId)
+        return {
+          idempotentReplay: true,
+          task: existingByKey,
+          output: storedPayload?.output,
+          error: storedPayload?.error,
+          auditSeq: auth.auditSeq,
+        }
+      }
+      const taskId = typeof args.taskId === "string"
+        ? args.taskId
+        : `task-${(Effect.try(() => randomUuid()) catch () => idempotencyKey).slice(0, 12)}`
+      const nextDispatch = (dispatch.send({
+        type: "enqueueTask",
+        taskId,
+        callerGrantId: ctx.grantId,
+        targetRunnerId,
+        workspace,
+        idempotencyKey,
+      }) catch effect (err) => {
+        throw new McpToolError({
+          code: "DISPATCH_REJECTED",
+          message: `Dispatch rejected task for runner "${targetRunnerId}" in workspace "${workspace}" under ${err.state.posture}`,
+          details: { posture: err.state.posture, targetRunnerId, workspace },
+        })
+      })
+      const createdAt = Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z"
+      try backend.saveDispatchPayload({
+        taskId,
+        prompt: scrubSecretsFromText(prompt),
+        workspace,
+        targetRunnerId,
+        createdAt,
+      })
+      const task = Dispatch.findTask(nextDispatch.tasks, taskId)
+      return {
+        idempotentReplay: false,
+        task,
+        requiresHumanApproval: task.status === "PendingApproval",
+        auditSeq: auth.auditSeq,
+      }
+    };
+
+    when "agent_task_status": try effect {
+      const auth = try authorizeAndAuditCandidates(ctx, `agent_task_status:${String(args.taskId)}`, [])
+      const taskId = String(args.taskId)
+      const dispatchState = try dispatch.get()
+      if (!dispatchState.taskIds.includes(taskId)) {
+        throw new McpToolError({ code: "NOT_FOUND", message: `Dispatch task "${taskId}" not found` })
+      }
+      const task = Dispatch.findTask(dispatchState.tasks, taskId)
+      const payload = try backend.getDispatchPayload(taskId)
+      return {
+        task,
+        workspace: task.workspace,
+        output: payload?.output,
+        error: payload?.error,
+        createdAt: payload?.createdAt,
+        completedAt: payload?.completedAt,
+        auditSeq: auth.auditSeq,
+      }
+    };
+
+    when "agent_cancel_task": try effect {
+      const auth = try authorizeAndAuditCandidates(ctx, `agent_cancel_task:${String(args.taskId)}`, [])
+      const taskId = String(args.taskId)
+      const nextDispatch = (dispatch.send({ type: "cancelTask", taskId }) catch effect () => {
+        throw new McpToolError({
+          code: "DISPATCH_REJECTED",
+          message: `Task "${taskId}" cannot be cancelled (not found or already terminal/running)`,
+        })
+      })
+      return {
+        cancelled: true,
+        task: Dispatch.findTask(nextDispatch.tasks, taskId),
+        auditSeq: auth.auditSeq,
+      }
+    };
+  }
+}
+
+export effect function executeMcpTool(
+  ctx: McpCallContext,
+  rawName: string,
+  rawArgs: unknown,
+): unknown!McpToolError!(
+  Vault.Machine | Policy.Machine | Projection.Machine | Dispatch.Machine | McpVaultBackend | HumanConfirmationStore
+) {
+  if (!isMcpToolName(rawName)) {
+    throw new McpToolError({ code: "NOT_FOUND", message: `Unknown MCP tool "${rawName}"` })
+  }
+  const toolName: McpToolName = rawName
+  const validation = try validateToolArguments(toolName, rawArgs)
+  if (!validation.ok) {
+    throw new McpToolError({
+      code: "INVALID_INPUT",
+      message: `Strict schema validation failed for ${toolName}`,
+      details: { errors: validation.errors },
+    })
+  }
+  const args = asRecord(rawArgs)
+
+  return match (toolName) {
+    when "vault_search": try handleVaultReadTools(ctx, toolName, args);
+    when "vault_thread": try handleVaultReadTools(ctx, toolName, args);
+    when "vault_person_timeline": try handleVaultReadTools(ctx, toolName, args);
+    when "vault_recent_sessions": try handleVaultReadTools(ctx, toolName, args);
+    when "vault_sources": try handleVaultReadTools(ctx, toolName, args);
+    when "vault_put_file": try handleVaultWriteTools(ctx, toolName, args);
+    when "vault_pin_decision": try handleVaultWriteTools(ctx, toolName, args);
+    when "projection_draft": try handleProjectionTools(ctx, toolName, args);
+    when "projection_status": try handleProjectionTools(ctx, toolName, args);
+    when "agent_list_runners": try handleDispatchTools(ctx, toolName, args);
+    when "agent_dispatch": try handleDispatchTools(ctx, toolName, args);
+    when "agent_task_status": try handleDispatchTools(ctx, toolName, args);
+    when "agent_cancel_task": try handleDispatchTools(ctx, toolName, args);
+  }
+}
+
+export effect function executeMcpToolAsCallResult(
+  ctx: McpCallContext,
+  rawName: string,
+  rawArgs: unknown,
+): CallToolResult!!(
+  Vault.Machine | Policy.Machine | Projection.Machine | Dispatch.Machine | McpVaultBackend | HumanConfirmationStore
+) {
+  return effect {
+    const result = try executeMcpTool(ctx, rawName, rawArgs)
+    const text = Effect.try(() => stringifyJson(result, true)) catch () => "{}"
+    return {
+      content: [{ type: "text" as const, text }],
+      isError: false,
+    }
+  } catch (err) => ({
+    content: [
+      {
+        type: "text" as const,
+        text: JSON.stringify(
+          {
+            error: err.code,
+            message: err.message,
+            ...(err.details !== undefined ? { details: err.details } : {}),
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+    isError: true,
+  })
+}
+
+export effect function syncPolicyAndDispatchPosture(nextPosture: Policy.VaultPosture) {
+  const policy = try Policy.Machine
+  const dispatch = try Dispatch.Machine
+  const policyState = try policy.send({ type: "setPosture", nextPosture })
+  const targetDispatchPosture = vaultPostureToDispatchPosture(nextPosture)
+  const currentDispatch = try dispatch.get()
+  const dispatchState = currentDispatch.posture === targetDispatchPosture
+    ? currentDispatch
+    : try dispatch.send({ type: "setDispatchPosture", nextPosture: targetDispatchPosture })
+  return { policyState, dispatchState }
+}

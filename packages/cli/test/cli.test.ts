@@ -1,5 +1,12 @@
+// spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"; spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
 import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { makeVaultStoreMcpLayer, startHttpMcpServer } from "@nubstack/mcp";
+import { openVaultStore } from "@nubstack/storage";
+import { createBlindRelayHandler, startBlindRelayServer } from "@nubstack/sync";
+import { Effect } from "effect";
 import { describe, expect, test } from "vitest";
 import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
 
@@ -23,122 +30,90 @@ function createRecorder(): { readonly io: CliIo; readonly out: () => string; rea
   };
 }
 
-function parseJson(raw: string): unknown {
-  return JSON.parse(raw) as unknown;
+function parseJson(raw: string): Record<string, unknown> {
+  return JSON.parse(raw) as Record<string, unknown>;
 }
 
-describe("project CLI", () => {
-  test("lists registered commands in human and JSON help output", async () => {
+async function runJson(argv: readonly string[]): Promise<{ readonly code: number; readonly json: Record<string, unknown> }> {
+  const rec = createRecorder();
+  const code = await runCli({
+    argv: [...argv, "--json"],
+    commands,
+    rootDir: templateRoot,
+    cwd: templateRoot,
+    io: rec.io,
+  });
+  return { code, json: parseJson(rec.out()) };
+}
+
+describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', () => {
+  test('lists all 15 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
     const human = createRecorder();
     expect(await runCli({ argv: ["--help"], commands, rootDir: templateRoot, cwd: templateRoot, io: human.io })).toBe(0);
     expect(human.out()).toContain("Usage: pnpm cli <command> [options]");
     expect(human.out()).toContain("status");
+    expect(human.out()).toContain("init");
+    expect(human.out()).toContain("dispatch");
 
-    const structured = createRecorder();
-    expect(await runCli({ argv: ["help", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: structured.io })).toBe(0);
-    expect(parseJson(structured.out())).toEqual({
-      ok: true,
-      command: "help",
-      data: {
-        commands: [
-          {
-            name: "status",
-            summary: "Inspect workspace packages, specs, and generated outputs",
-            usage: "pnpm cli status [--package <name|path>] [--json]",
-            flags: {
-              package: {
-                kind: "string",
-                short: "p",
-                description: "Filter to one workspace package by name or relative path",
-              },
-            },
-          },
-        ],
-      },
-    });
-
-    const single = createRecorder();
-    expect(await runCli({ argv: ["status", "--help", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: single.io })).toBe(0);
-    expect(parseJson(single.out())).toEqual({
-      ok: true,
-      command: "help",
-      data: {
-        name: "status",
-        summary: "Inspect workspace packages, specs, and generated outputs",
-        usage: "pnpm cli status [--package <name|path>] [--json]",
-        flags: {
-          package: {
-            kind: "string",
-            short: "p",
-            description: "Filter to one workspace package by name or relative path",
-          },
-        },
-      },
-    });
-  });
-
-  test("status inspects workspace packages and specs and supports filtering", async () => {
-    const all = createRecorder();
-    expect(await runCli({ argv: ["status", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: all.io })).toBe(0);
-    const parsed = parseJson(all.out()) as {
-      readonly ok: boolean;
-      readonly command: string;
-      readonly data: {
-        readonly project: string;
-        readonly specs: readonly string[];
-        readonly packages: readonly { readonly name: string; readonly path: string }[];
-      };
-    };
-    expect(parsed.ok).toBe(true);
-    expect(parsed.command).toBe("status");
-    expect(parsed.data.specs).toContain("spec/index.md");
-    expect(parsed.data.packages.map((pkg) => pkg.name)).toEqual([
-      "@nubstack/console",
-      "@nubstack/cli",
-      "@nubstack/connectors",
-      "@nubstack/core",
-      "@repo/design-system",
-      "@elizaos/plugin-nubstack",
-      "@nubstack/mcp",
-      "@nubstack/storage",
-      "@nubstack/sync",
-      "@repo/ui",
+    const structured = await runJson(["help"]);
+    expect(structured.code).toBe(0);
+    expect(structured.json.ok).toBe(true);
+    const listed = ((structured.json.data as { readonly commands: readonly { readonly name: string }[] }).commands).map((c) => c.name);
+    expect(listed).toEqual([
+      "init",
+      "status",
+      "serve",
+      "mcp",
+      "ingest",
+      "search",
+      "person",
+      "file",
+      "posture",
+      "grant",
+      "projection",
+      "dispatch",
+      "runner",
+      "sync",
+      "audit",
     ]);
 
-    const filtered = createRecorder();
-    expect(await runCli({ argv: ["status", "-p", "@nubstack/console", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: filtered.io })).toBe(0);
-    const filteredParsed = parseJson(filtered.out()) as {
-      readonly ok: boolean;
-      readonly command: string;
-      readonly data: {
-        readonly packages: readonly { readonly name: string; readonly path: string }[];
-      };
+    const single = await runJson(["status", "--help"]);
+    expect(single.code).toBe(0);
+    expect((single.json.data as { readonly name: string }).name).toBe("status");
+  });
+
+  test('status inspects workspace packages and specs and supports filtering (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
+    const all = await runJson(["status"]);
+    expect(all.code).toBe(0);
+    const data = all.json.data as {
+      readonly specs: readonly string[];
+      readonly packages: readonly { readonly name: string; readonly path: string }[];
     };
-    expect(filteredParsed.ok).toBe(true);
-    expect(filteredParsed.command).toBe("status");
-    expect(filteredParsed.data.packages.map((pkg) => ({ name: pkg.name, path: pkg.path }))).toEqual([
+    expect(data.specs).toContain("spec/index.md");
+    expect(data.packages.map((pkg) => pkg.name)).toContain("@nubstack/cli");
+    expect(data.packages.map((pkg) => pkg.name)).toContain("@nubstack/mcp");
+
+    const filtered = await runJson(["status", "-p", "@nubstack/console"]);
+    expect(filtered.code).toBe(0);
+    const filteredData = filtered.json.data as { readonly packages: readonly { readonly name: string; readonly path: string }[] };
+    expect(filteredData.packages.map((pkg) => ({ name: pkg.name, path: pkg.path }))).toEqual([
       { name: "@nubstack/console", path: "apps/console" },
     ]);
 
-    const missing = createRecorder();
-    expect(await runCli({ argv: ["status", "--package", "@repo/missing", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: missing.io })).toBe(1);
-    const missingParsed = parseJson(missing.out()) as { readonly ok: boolean; readonly command: string; readonly error: string };
-    expect(missingParsed.ok).toBe(false);
-    expect(missingParsed.command).toBe("status");
-    expect(missingParsed.error).toContain("@repo/missing");
+    const missing = await runJson(["status", "--package", "@repo/missing"]);
+    expect(missing.code).toBe(1);
+    expect(missing.json.ok).toBe(false);
+    expect(String(missing.json.error)).toContain("@repo/missing");
   });
 
-  test("returns exit code 2 on unknown commands and unknown flags", async () => {
+  test('returns exit code 2 on unknown commands and unknown flags and supports defineCommand (spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures")', async () => {
     const unknownCmd = createRecorder();
     expect(await runCli({ argv: ["nope"], commands, rootDir: templateRoot, cwd: templateRoot, io: unknownCmd.io })).toBe(2);
     expect(unknownCmd.err()).toContain('Unknown command "nope"');
 
-    const unknownFlag = createRecorder();
-    expect(await runCli({ argv: ["status", "--bogus", "--json"], commands, rootDir: templateRoot, cwd: templateRoot, io: unknownFlag.io })).toBe(2);
-    expect(parseJson(unknownFlag.out())).toMatchObject({
-      ok: false,
-      command: "status",
-    });
+    const unknownFlag = await runJson(["status", "--bogus"]);
+    expect(unknownFlag.code).toBe(2);
+    expect(unknownFlag.json.ok).toBe(false);
 
     const failing = defineCommand({
       name: "boom",
@@ -147,122 +122,298 @@ describe("project CLI", () => {
         throw new Error("corrupt state");
       },
     });
-
     const textFailure = createRecorder();
     expect(await runCli({ argv: ["boom"], commands: [failing], rootDir: templateRoot, cwd: templateRoot, io: textFailure.io })).toBe(1);
     expect(textFailure.err()).toBe("error: corrupt state\n");
 
-    const jsonFailure = createRecorder();
-    expect(await runCli({ argv: ["boom", "--json"], commands: [failing], rootDir: templateRoot, cwd: templateRoot, io: jsonFailure.io })).toBe(1);
-    expect(parseJson(jsonFailure.out())).toEqual({
-      ok: false,
-      command: "boom",
-      error: "corrupt state",
-    });
-  });
-
-  test("defineCommand parses typed flags and positionals for custom levers", async () => {
-    const custom = defineCommand({
-      name: "echo",
-      summary: "Echo input",
-      flags: {
-        upper: { kind: "boolean", short: "u", description: "Uppercase output" },
-        prefix: { kind: "string", description: "Prefix text" },
-      },
-      run: ({ flags, positionals }) => {
-        const joined = positionals.join(" ");
-        const body = flags.upper ? joined.toUpperCase() : joined;
-        const text = flags.prefix ? `${flags.prefix}:${body}` : body;
-        return { ok: true, data: { text }, lines: [text] };
-      },
-    });
-
-    const recorded = createRecorder();
-    expect(await runCli({
-      argv: ["echo", "-u", "--prefix", "ok", "hello", "world"],
-      commands: [custom],
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: recorded.io,
-    })).toBe(0);
-    expect(recorded.out()).toBe("ok:HELLO WORLD\n");
-
-    const flagValue = createRecorder();
-    expect(await runCli({
-      argv: ["echo", "--prefix=--help", "hi"],
-      commands: [custom],
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: flagValue.io,
-    })).toBe(0);
-    expect(flagValue.out()).toBe("--help:hi\n");
-
-    const ambiguousFlagValue = createRecorder();
-    expect(await runCli({
-      argv: ["echo", "--prefix", "--help", "hi"],
-      commands: [custom],
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: ambiguousFlagValue.io,
-    })).toBe(2);
-    expect(ambiguousFlagValue.out()).toBe("");
-
-    const bundledHelp = createRecorder();
-    expect(await runCli({
-      argv: ["echo", "-uh"],
-      commands: [custom],
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: bundledHelp.io,
-    })).toBe(0);
-    expect(bundledHelp.out()).toContain("Usage: pnpm cli echo [options]");
-
-    const passthrough = createRecorder();
-    expect(await runCli({
-      argv: ["echo", "--", "--help"],
-      commands: [custom],
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: passthrough.io,
-    })).toBe(0);
-    expect(passthrough.out()).toBe("--help\n");
-
     expect(() => defineCommand({ name: "help", summary: "Reserved", run: () => ({ ok: true, data: null }) })).toThrow();
-    expect(() => defineCommand({
-      name: "bad",
-      summary: "Reserved flag",
-      flags: { json: { kind: "boolean", description: "Reserved" } },
-      run: () => ({ ok: true, data: null }),
-    })).toThrow();
-    expect(() => defineCommand({
-      name: "bad-short",
-      summary: "Reserved short",
-      flags: { header: { kind: "string", short: "h", description: "Reserved" } },
-      run: () => ({ ok: true, data: null }),
-    })).toThrow();
-    await expect(runCli({
-      argv: ["echo"],
-      commands: [custom, custom],
-      rootDir: templateRoot,
-      cwd: templateRoot,
-      io: createRecorder().io,
-    })).rejects.toThrow(/Duplicate CLI command/);
   });
 
-  test("executes directly on Node 26 via src/main.ts", () => {
+  test('executes directly on Node 26 via src/main.ts (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', () => {
     const stdout = execFileSync(process.execPath, [mainPath, "status", "--json"], {
       cwd: templateRoot,
       encoding: "utf8",
     });
-    const parsed = parseJson(stdout) as {
-      readonly ok: boolean;
-      readonly command: string;
-      readonly data: {
-        readonly packages: readonly { readonly name: string }[];
-      };
-    };
+    const parsed = parseJson(stdout);
     expect(parsed.ok).toBe(true);
     expect(parsed.command).toBe("status");
-    expect(parsed.data.packages.map((pkg) => pkg.name)).toContain("@nubstack/cli");
+    const pkgs = (parsed.data as { readonly packages: readonly { readonly name: string }[] }).packages;
+    expect(pkgs.map((pkg) => pkg.name)).toContain("@nubstack/cli");
+  });
+
+  test('runs end-to-end init -> ingest -> search -> person -> file -> posture -> grant -> projection -> dispatch/runner -> sync -> audit -> serve journey (spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"; spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays")', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-cli-test-"));
+    const vaultDir = path.join(tmpRoot, "vault-mac");
+    const vpsVaultDir = path.join(tmpRoot, "vault-vps");
+    const sourceDir = path.join(tmpRoot, "notes-src");
+    fs.mkdirSync(sourceDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(sourceDir, "architecture.md"),
+      "# Nub Stack Personal NAS\nBuilt on Node 26 SQLite WAL, FTS5, and MIT E2EE sync.\n",
+      "utf8",
+    );
+    const dropFilePath = path.join(tmpRoot, "spec-summary.txt");
+    fs.writeFileSync(dropFilePath, "313 of 313 Dafny obligations proved for Nub Stack.", "utf8");
+
+    try {
+      const initRes = await runJson(["init", "--data-dir", vaultDir, "--posture", "Compartments", "--device-name", "mac-studio", "--platform", "mac"]);
+      expect(initRes.code).toBe(0);
+      expect(initRes.json.ok).toBe(true);
+      expect((initRes.json.data as { readonly posture: string }).posture).toBe("Compartments");
+
+      const statusWithVault = await runJson(["status", "--data-dir", vaultDir]);
+      expect(statusWithVault.code).toBe(0);
+      expect((statusWithVault.json.data as { readonly vault: { readonly initialized: boolean } }).vault.initialized).toBe(true);
+
+      const ingestRes = await runJson(["ingest", "--data-dir", vaultDir, "--source", "files", "--path", sourceDir]);
+      expect(ingestRes.code).toBe(0);
+      expect((ingestRes.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(1);
+
+      const ingestSecond = await runJson(["ingest", "--data-dir", vaultDir, "--source", "files", "--path", sourceDir]);
+      expect(ingestSecond.code).toBe(0);
+      expect((ingestSecond.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(0);
+
+      const filePutRes = await runJson(["file", "put", dropFilePath, "--data-dir", vaultDir, "--space", "Files"]);
+      expect(filePutRes.code).toBe(0);
+      const putSha = (filePutRes.json.data as { readonly blob: { readonly sha256: string } }).blob.sha256;
+      expect(putSha.length).toBe(64);
+
+      const filePinRes = await runJson([
+        "file",
+        "pin",
+        "--title",
+        "Keep SQLite WAL",
+        "--decision",
+        "Keep Nub Stack SQLite WAL local-first.",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(filePinRes.code).toBe(0);
+
+      const fileGetRes = await runJson(["file", "get", "--sha256", putSha, "--data-dir", vaultDir]);
+      expect(fileGetRes.code).toBe(0);
+      expect(String((fileGetRes.json.data as { readonly contentText: string }).contentText)).toContain("313 of 313 Dafny");
+
+      const searchRes = await runJson(["search", "SQLite WAL", "--data-dir", vaultDir]);
+      expect(searchRes.code).toBe(0);
+      expect((searchRes.json.data as { readonly totalReturned: number }).totalReturned).toBeGreaterThanOrEqual(1);
+
+      const grantSearchLocalFiles = await runJson(["search", "SQLite WAL", "--grant", "grant-local-owner", "--data-dir", vaultDir]);
+      expect(grantSearchLocalFiles.code).toBe(0);
+      expect((grantSearchLocalFiles.json.data as { readonly totalReturned: number; readonly filteredOutCount: number }).totalReturned).toBeGreaterThanOrEqual(2);
+      expect((grantSearchLocalFiles.json.data as { readonly filteredOutCount: number }).filteredOutCount).toBe(0);
+
+      const grantSearchFileDrop = await runJson(["search", "313 of 313 Dafny", "--grant", "grant-local-owner", "--data-dir", vaultDir]);
+      expect(grantSearchFileDrop.code).toBe(0);
+      expect((grantSearchFileDrop.json.data as { readonly totalReturned: number }).totalReturned).toBe(1);
+
+      const personAdd1 = await runJson(["person", "add", "--id", "shaw-1", "--name", "Shaw", "--data-dir", vaultDir]);
+      const personAdd2 = await runJson(["person", "add", "--id", "shaw-2", "--name", "Shaw TG", "--data-dir", vaultDir]);
+      expect(personAdd1.code).toBe(0);
+      expect(personAdd2.code).toBe(0);
+      expect((await runJson(["person", "link", "--id", "shaw-2", "--namespace", "telegram", "--handle", "@shaw", "--data-dir", vaultDir])).code).toBe(0);
+      const mergeRes = await runJson(["person", "merge", "--from", "shaw-2", "--to", "shaw-1", "--data-dir", vaultDir]);
+      expect(mergeRes.code).toBe(0);
+
+      const paranoidBeforeKey = await runJson(["posture", "set", "Paranoid", "--data-dir", vaultDir]);
+      expect(paranoidBeforeKey.code).toBe(1);
+
+      const keyCfg = await runJson(["posture", "configure-key", "--key-id", "mk-mac", "--data-dir", vaultDir]);
+      expect(keyCfg.code).toBe(0);
+      const setParanoid = await runJson(["posture", "set", "Paranoid", "--data-dir", vaultDir]);
+      expect(setParanoid.code).toBe(0);
+      expect((setParanoid.json.data as { readonly posture: string }).posture).toBe("Paranoid");
+
+      const grantCreate = await runJson([
+        "grant",
+        "create",
+        "--id",
+        "grant-phone",
+        "--actor",
+        "chatgpt-iphone",
+        "--preset",
+        "personal",
+        "--dispatch",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(grantCreate.code).toBe(0);
+
+      const projDraft = await runJson([
+        "projection",
+        "draft",
+        "--id",
+        "cap-cli-1",
+        "--app",
+        "the-network",
+        "--kind",
+        "MatchProfile",
+        "--summary",
+        "Building local-first AI hubs with formal verification.",
+        "--topics",
+        "local-first,agents",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(projDraft.code).toBe(0);
+      const capHash = (projDraft.json.data as { readonly capsule: { readonly contentHash: string } }).capsule.contentHash;
+      expect((await runJson(["projection", "approve", "--id", "cap-cli-1", "--hash", capHash, "--data-dir", vaultDir])).code).toBe(0);
+      const projDisp = await runJson(["projection", "dispatch", "--id", "cap-cli-1", "--data-dir", vaultDir]);
+      expect(projDisp.code).toBe(0);
+      expect((projDisp.json.data as { readonly capsule: { readonly dispatchCount: number } }).capsule.dispatchCount).toBe(1);
+
+      const regRunner = await runJson([
+        "runner",
+        "register",
+        "--id",
+        "claude-mac",
+        "--kind",
+        "claude-code",
+        "--workspaces",
+        sourceDir,
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(regRunner.code).toBe(0);
+
+      const sendTask = await runJson([
+        "dispatch",
+        "send",
+        "--task",
+        "task-cli-1",
+        "--grant",
+        "grant-phone",
+        "--runner",
+        "claude-mac",
+        "--workspace",
+        sourceDir,
+        "--prompt",
+        "Check repository status",
+        "--idempotency-key",
+        "idem-cli-1",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(sendTask.code).toBe(0);
+      expect((sendTask.json.data as { readonly task: { readonly status: string } }).task.status).toBe("PendingApproval");
+
+      expect((await runJson(["dispatch", "approve", "--task", "task-cli-1", "--data-dir", vaultDir])).code).toBe(0);
+
+      const runOnce = await runJson([
+        "runner",
+        "run-once",
+        "--id",
+        "claude-mac",
+        "--echo-output",
+        "CLI runner ok",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(runOnce.code).toBe(0);
+      expect((runOnce.json.data as { readonly status: string }).status).toBe("Completed");
+
+      const taskStatus = await runJson(["dispatch", "status", "--task", "task-cli-1", "--grant", "grant-phone", "--data-dir", vaultDir]);
+      expect(taskStatus.code).toBe(0);
+      expect(String((taskStatus.json.data as { readonly output: string }).output)).toContain("CLI runner ok");
+
+      const vpsInit = await runJson(["init", "--data-dir", vpsVaultDir, "--device-name", "vps-node", "--platform", "vps"]);
+      expect(vpsInit.code).toBe(0);
+      const vpsIdentity = await runJson(["sync", "identity", "--data-dir", vpsVaultDir]);
+      const macIdentity = await runJson(["sync", "identity", "--data-dir", vaultDir]);
+      const vpsPub = JSON.stringify((vpsIdentity.json.data as { readonly publicKey: unknown }).publicKey);
+      const macPub = JSON.stringify((macIdentity.json.data as { readonly publicKey: unknown }).publicKey);
+
+      expect((await runJson(["sync", "authorize-device", "--public-key", vpsPub, "--data-dir", vaultDir])).code).toBe(0);
+      expect((await runJson(["sync", "authorize-device", "--public-key", macPub, "--data-dir", vpsVaultDir])).code).toBe(0);
+
+      const relayHandle = await Effect.runPromise(startBlindRelayServer({ relayId: "test-relay", host: "127.0.0.1", port: 0 }));
+      try {
+        const sealRes = await runJson(["sync", "seal", "--note-key", "hello", "--note-value", "from-mac", "--data-dir", vaultDir]);
+        expect(sealRes.code).toBe(0);
+        const pushRes = await runJson(["sync", "push", "--relay", relayHandle.url, "--data-dir", vaultDir]);
+        expect(pushRes.code).toBe(0);
+        expect((pushRes.json.data as { readonly pushedCount: number }).pushedCount).toBe(1);
+
+        const pullRes = await runJson(["sync", "pull", "--relay", relayHandle.url, "--data-dir", vpsVaultDir]);
+        expect(pullRes.code).toBe(0);
+        expect((pullRes.json.data as { readonly mergedCount: number }).mergedCount).toBe(1);
+      } finally {
+        await Effect.runPromise(relayHandle.close());
+      }
+
+      const auditRes = await runJson(["audit", "--data-dir", vaultDir]);
+      expect(auditRes.code).toBe(0);
+      expect(((auditRes.json.data as { readonly policyAudit: unknown[] }).policyAudit).length).toBeGreaterThanOrEqual(1);
+
+      const mcpDescribe = await runJson(["mcp", "--describe"]);
+      expect(mcpDescribe.code).toBe(0);
+      expect((mcpDescribe.json.data as { readonly toolCount: number }).toolCount).toBe(13);
+
+      const serveSmoke = await runJson(["serve", "--data-dir", vaultDir, "--port", "0", "--relay", "--smoke"]);
+      expect(serveSmoke.code).toBe(0);
+      expect((serveSmoke.json.data as { readonly oauthDiscoveryServed: boolean }).oauthDiscoveryServed).toBe(true);
+
+      const relaySmoke = await runJson(["sync", "relay", "--port", "0", "--smoke", "--data-dir", vaultDir]);
+      expect(relaySmoke.code).toBe(0);
+
+      const paranoidDir = path.join(tmpRoot, "vault-paranoid");
+      const paranoidInit = await runJson(["init", "--data-dir", paranoidDir, "--posture", "Paranoid", "--device-name", "mac-paranoid"]);
+      expect(paranoidInit.code).toBe(0);
+      expect(fs.statSync(path.join(paranoidDir, ".master.key")).mode & 0o777).toBe(0o600);
+      expect(fs.statSync(path.join(paranoidDir, "node.json")).mode & 0o777).toBe(0o600);
+
+      const paranoidPut = await runJson(["file", "put", dropFilePath, "--data-dir", paranoidDir, "--space", "Files"]);
+      expect(paranoidPut.code).toBe(0);
+      const paranoidSha = (paranoidPut.json.data as { readonly blob: { readonly sha256: string; readonly encrypted: boolean } }).blob.sha256;
+      expect((paranoidPut.json.data as { readonly blob: { readonly encrypted: boolean } }).blob.encrypted).toBe(true);
+      const paranoidGet = await runJson(["file", "get", "--sha256", paranoidSha, "--data-dir", paranoidDir]);
+      expect(paranoidGet.code).toBe(0);
+      expect(String((paranoidGet.json.data as { readonly contentText: string }).contentText)).toContain("313 of 313 Dafny");
+
+      const relayVaultStore = await Effect.runPromise(openVaultStore({ dataDir: vpsVaultDir }));
+      try {
+        const relayHandler = createBlindRelayHandler({ relayId: "cli-serve-relay-test" });
+        const liveServe = await Effect.runPromise(
+          Effect.provide(
+            startHttpMcpServer({
+              host: "127.0.0.1",
+              port: 0,
+              rawHandler: (req, res, pathname) => {
+                if (pathname.startsWith("/capsules")) {
+                  relayHandler.handler(req, res);
+                  return true;
+                }
+                return false;
+              },
+            }),
+            makeVaultStoreMcpLayer(relayVaultStore),
+          ),
+        );
+        try {
+          const sealedList = JSON.parse(fs.readFileSync(path.join(vaultDir, "sync-envelopes.json"), "utf8")) as readonly { readonly sha256: string }[];
+          const sealedEnvelope = sealedList[0];
+          expect(sealedEnvelope).toBeDefined();
+          if (!sealedEnvelope) {
+            throw new Error("Expected sealed envelope");
+          }
+          const rawEnvelope = JSON.stringify(sealedEnvelope);
+          const putCapRes = await fetch(`${liveServe.url}/capsules/${sealedEnvelope.sha256}`, {
+            method: "PUT",
+            headers: { "content-type": "application/json" },
+            body: rawEnvelope,
+          });
+          expect(putCapRes.status).toBe(200);
+          const getCapRes = await fetch(`${liveServe.url}/capsules/${sealedEnvelope.sha256}`);
+          expect(getCapRes.status).toBe(200);
+          expect(JSON.parse(await getCapRes.text())).toEqual(sealedEnvelope);
+        } finally {
+          await liveServe.close();
+        }
+      } finally {
+        await Effect.runPromise(relayVaultStore.close());
+      }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
   });
 });

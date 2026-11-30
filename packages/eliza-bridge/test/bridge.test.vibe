@@ -1,0 +1,175 @@
+// spec/policy/index.md, "Story: Authorize every vault query and append an audit record"; spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"
+import { assert, describe, it } from "@effect/vitest"
+import { Dispatch, Policy, Projection, Vault } from "@nubstack/core"
+import {
+  OAuthServerStore,
+  humanConfirmationLayer,
+  inMemoryVaultBackendLayer,
+  oauthServerStoreLayer,
+  pollAndExecuteOnce,
+  registerLocalRunner,
+  seedVaultItem,
+  startHttpMcpServer,
+} from "@nubstack/mcp"
+import {
+  createLocalBridgeInvoker,
+  createNubStackElizaPlugin,
+  createRemoteBridgeInvoker,
+} from "../src/index.vibe"
+
+function makeBridgeLayers() {
+  return Layer.mergeAll(
+    Vault.machine(),
+    Policy.machine(),
+    Projection.machine(),
+    Dispatch.machine(),
+    inMemoryVaultBackendLayer(),
+    humanConfirmationLayer(),
+    oauthServerStoreLayer(),
+  )
+}
+
+describe('ElizaOS v4 Nub Stack Bridge (spec/policy/index.md, "Story: Authorize every vault query and append an audit record")', () => {
+  it.effect('mounts Memory/File providers and executes SEARCH_NUBSTACK, PIN_TO_NUBSTACK, DISPATCH_TO_PEER, and DRAFT_NETWORK_CAPSULE locally and over remote OAuth HTTP (spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims")', effect () => {
+    provide makeBridgeLayers() {
+      const policy = try Policy.Machine
+      const dispatch = try Dispatch.Machine
+      const oauthStore = try OAuthServerStore
+
+      try seedVaultItem({
+        itemId: "eliza-seed-1",
+        threadId: "thread-alpha",
+        space: "Dev",
+        kind: "CodingSessionItem",
+        sourceId: "antigravity",
+        sourceSeq: 1,
+        sensitivity: "StandardLevel",
+        authorPersonId: "nubs",
+        authorDisplayName: "Nubs",
+        title: "Alpha Phone Eliza Architecture",
+        body: "Alpha Phone Eliza mounts Nub Stack via @elizaos/plugin-nubstack for personal memory.",
+      })
+
+      try policy.send({
+        type: "requestGrant",
+        grantId: "grant-eliza-phone",
+        actorId: "eliza-alpha-phone",
+        trustedAgent: true,
+        allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes"],
+        allowedSources: ["antigravity", "mcp-upload", "decisions", "dispatch-runner"],
+        maxSensitivity: "StandardLevel",
+        restrictedElevated: false,
+        expiresAt: 10000,
+      })
+      try policy.send({ type: "approveGrant", grantId: "grant-eliza-phone" })
+      try policy.send({ type: "activateGrant", grantId: "grant-eliza-phone" })
+
+      try registerLocalRunner({
+        runnerId: "claude-mac",
+        deviceDid: "did:key:z6MkMacBookPro",
+        kind: "claude-code",
+        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+      })
+      try dispatch.send({
+        type: "registerDispatchGrant",
+        grantId: "grant-eliza-phone",
+        trusted: true,
+        dispatchEnabled: true,
+        allowedRunners: ["claude-mac"],
+      })
+
+      const localInvoker = try createLocalBridgeInvoker({
+        grantId: "grant-eliza-phone",
+        actorId: "eliza-alpha-phone",
+        humanConfirmed: false,
+      })
+      const plugin = createNubStackElizaPlugin({
+        invoker: localInvoker,
+        defaultRunnerId: "claude-mac",
+        defaultWorkspace: "/Users/nubs/repos/nubstack",
+        defaultTargetApp: "the-network",
+      })
+      const fakeRuntime = { agentId: "eliza-alpha-phone" }
+
+      const memProvider = plugin.providers.find((p) => p.name === "NUBSTACK_MEMORY")
+      const filesProvider = plugin.providers.find((p) => p.name === "NUBSTACK_FILES")
+      try Effect.try(() => assert.ok(memProvider !== undefined && filesProvider !== undefined))
+
+      const memCtx = try tryPromise(() => memProvider!.get(fakeRuntime, { content: { text: "Alpha Phone" } }))
+      try Effect.try(() => assert.ok(memCtx.text.includes("Alpha Phone Eliza Architecture")))
+
+      const filesCtx = try tryPromise(() => filesProvider!.get(fakeRuntime, { content: { text: "" } }))
+      try Effect.try(() => assert.ok(filesCtx.text.includes("antigravity")))
+
+      const searchAction = plugin.actions.find((a) => a.name === "SEARCH_NUBSTACK")!
+      const pinAction = plugin.actions.find((a) => a.name === "PIN_TO_NUBSTACK")!
+      const dispatchAction = plugin.actions.find((a) => a.name === "DISPATCH_TO_PEER")!
+      const draftAction = plugin.actions.find((a) => a.name === "DRAFT_NETWORK_CAPSULE")!
+
+      const searchRes = try tryPromise(() => searchAction.handler(fakeRuntime, { content: { text: "Alpha Phone" } }))
+      try Effect.try(() => assert.strictEqual(searchRes.success, true))
+
+      const pinRes = try tryPromise(() => pinAction.handler(fakeRuntime, {
+        content: {
+          text: "Keep Eliza decoupled from Nub Stack core",
+          data: {
+            title: "Decoupled Eliza Bridge",
+            rationale: "Zero runtime dependency on @elizaos/core.",
+          },
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(pinRes.success, true))
+
+      const dispatchRes = try tryPromise(() => dispatchAction.handler(fakeRuntime, {
+        content: {
+          text: "Run unit tests on Mac",
+          data: { taskId: "eliza-task-1", idempotencyKey: "eliza-idem-1" },
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(dispatchRes.success, true))
+
+      const tick = try pollAndExecuteOnce(
+        {
+          runnerId: "claude-mac",
+          deviceDid: "did:key:z6MkMacBookPro",
+          kind: "claude-code",
+          allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+        },
+        effect () => ({ ok: true, output: "Mac build green" }),
+      )
+      try Effect.try(() => assert.strictEqual(tick.status, "Completed"))
+
+      const dirtyCapsule = try tryPromise(() => draftAction.handler(fakeRuntime, {
+        content: {
+          text: "Reach me at nubs@example.com or @nubs",
+          data: { capsuleId: "eliza-cap-dirty" },
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(dirtyCapsule.success, false))
+
+      const cleanCapsule = try tryPromise(() => draftAction.handler(fakeRuntime, {
+        content: {
+          text: "Interested in local-first AI agents and decentralized hardware.",
+          data: {
+            capsuleId: "eliza-cap-1",
+            kind: "MatchProfile",
+            topics: ["local-first", "agents"],
+          },
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(cleanCapsule.success, true))
+
+      const httpServer = try startHttpMcpServer({ host: "127.0.0.1", port: 0 })
+      const issued = try oauthStore.issueLocalBearerToken("grant-eliza-phone", "eliza-alpha-phone", "vault:read vault:dev")
+      const remotePlugin = createNubStackElizaPlugin({
+        invoker: createRemoteBridgeInvoker(`${httpServer.url}/mcp`, issued.accessToken),
+      })
+      const remoteSearch = remotePlugin.actions.find((a) => a.name === "SEARCH_NUBSTACK")!
+      const remoteRes = try tryPromise(() => remoteSearch.handler(fakeRuntime, { content: { text: "Decoupled Eliza Bridge" } }))
+      try Effect.try(() => assert.strictEqual(remoteRes.success, true))
+      try Effect.try(() => assert.ok(remoteRes.text.includes("Decoupled Eliza Bridge")))
+
+      try tryPromise(() => httpServer.close())
+    }
+  })
+})

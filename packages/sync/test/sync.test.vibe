@@ -1,0 +1,514 @@
+// spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware"; spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"; spec/sync/index.md, "Story: Merge out-of-order and duplicated peer capsules deterministically"
+import { assert, describe, it } from "@effect/vitest"
+import {
+  BlossomTransport,
+  HttpBlindRelayTransport,
+  S3BlindTransport,
+  SyncSpec,
+  TinyCloudSyncAdapter,
+  createSyncNode,
+  decodeDidKeyEd25519,
+  generateDeviceIdentity,
+  issueUcan,
+  openDeltaCapsule,
+  sealDeltaCapsule,
+  signDidBytes,
+  startBlindRelayServer,
+  toPublicDeviceKey,
+  verifyDidSignature,
+  verifyUcan,
+} from "../src/index.vibe"
+
+module node {
+  import * as http from "node:http"
+  import { type AddressInfo } from "node:net"
+
+  /** @throws {never} */
+  export function utf8(text: string): Uint8Array {
+    return new Uint8Array(Buffer.from(text, "utf8"))
+  }
+
+  /** @throws {Error} */
+  export function startMockS3AndBlossomServer(): Promise<{
+    readonly url: string
+    readonly s3AuthHeaders: string[]
+    readonly close: () => Promise<void>
+  }> {
+    const s3Objects = new Map<string, string>()
+    const blossomBlobs = new Map<string, string>()
+    const s3AuthHeaders: string[] = []
+
+    return new Promise((resolve, reject) => {
+      const server = http.createServer((req, res) => {
+        const method = (req.method ?? "GET").toUpperCase()
+        const parsed = new URL(req.url ?? "/", "http://127.0.0.1")
+        const pathname = parsed.pathname
+        const chunks: Buffer[] = []
+        req.on("data", (c: Buffer) => chunks.push(c))
+        req.on("end", () => {
+          const body = Buffer.concat(chunks).toString("utf8")
+
+          if (pathname.startsWith("/s3-bucket")) {
+            const auth = String(req.headers["authorization"] ?? "")
+            s3AuthHeaders.push(auth)
+            if (!auth.startsWith("AWS4-HMAC-SHA256 ")) {
+              res.statusCode = 403
+              res.end("Missing SigV4")
+              return
+            }
+            if (method === "GET" && parsed.searchParams.get("list-type") === "2") {
+              const prefix = parsed.searchParams.get("prefix") ?? ""
+              const keys = [...s3Objects.keys()]
+                .filter((k) => k.startsWith(prefix))
+                .map((k) => `<Contents><Key>${k}</Key></Contents>`)
+                .join("")
+              res.statusCode = 200
+              res.setHeader("content-type", "application/xml")
+              res.end(`<ListBucketResult>${keys}</ListBucketResult>`)
+              return
+            }
+            const key = pathname.slice("/s3-bucket/".length)
+            if (method === "PUT") {
+              s3Objects.set(key, body)
+              res.statusCode = 200
+              res.end()
+              return
+            }
+            if (method === "HEAD") {
+              res.statusCode = s3Objects.has(key) ? 200 : 404
+              res.end()
+              return
+            }
+            if (method === "GET") {
+              const found = s3Objects.get(key)
+              res.statusCode = found === undefined ? 404 : 200
+              res.end(found ?? "")
+              return
+            }
+          }
+
+          if (pathname.startsWith("/blossom")) {
+            const sub = pathname.slice("/blossom".length)
+            if (method === "PUT" && sub === "/upload") {
+              const sha = String(req.headers["x-sha-256"] ?? "")
+              blossomBlobs.set(sha, body)
+              res.statusCode = 200
+              res.setHeader("content-type", "application/json")
+              res.end(JSON.stringify({ sha256: sha, size: body.length, type: "application/json" }))
+              return
+            }
+            if (method === "GET" && sub.startsWith("/list/")) {
+              const descriptors = [...blossomBlobs.entries()].map(([sha256, raw]) => ({
+                sha256,
+                size: raw.length,
+                type: "application/json",
+                uploaded: Math.floor(Date.now() / 1000),
+              }))
+              res.statusCode = 200
+              res.setHeader("content-type", "application/json")
+              res.end(JSON.stringify(descriptors))
+              return
+            }
+            const sha = sub.replace(/^\//, "")
+            if (method === "HEAD") {
+              res.statusCode = blossomBlobs.has(sha) ? 200 : 404
+              res.end()
+              return
+            }
+            if (method === "GET") {
+              const found = blossomBlobs.get(sha)
+              res.statusCode = found === undefined ? 404 : 200
+              res.end(found ?? "")
+              return
+            }
+          }
+
+          res.statusCode = 404
+          res.end()
+        })
+      })
+      server.on("error", reject)
+      server.listen(0, "127.0.0.1", () => {
+        const addr = server.address() as AddressInfo
+        resolve({
+          url: `http://127.0.0.1:${addr.port}`,
+          s3AuthHeaders,
+          close: () => new Promise<void>((done) => server.close(() => done())),
+        })
+      })
+    })
+  }
+}
+
+import { startMockS3AndBlossomServer, utf8 } from node
+
+effect function makeMemorySyncMachine(): SyncSpec.Machine.Shape!! {
+  provide SyncSpec.machine() {
+    return try SyncSpec.Machine
+  }
+}
+
+describe("@nubstack/sync whole-journey suite", () => {
+  it.live(
+    'generates did:key Ed25519 identities and verifies attenuated, expiring, revocable UCANs offline (spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware")',
+    () =>
+      effect {
+        const mac = try generateDeviceIdentity("MacDevice")
+        const vps = try generateDeviceIdentity("VpsDevice")
+        const phone = try generateDeviceIdentity("PhoneDevice")
+
+        const rawPub = try decodeDidKeyEd25519(mac.did)
+        const payload = utf8("nubstack-did-proof-challenge")
+        const sig = try signDidBytes(mac, payload)
+        const verified = try verifyDidSignature(mac.did, payload, sig)
+        const wrongDeviceVerified = try verifyDidSignature(vps.did, payload, sig)
+
+        try Effect.try(() => {
+          assert.strictEqual(mac.did.startsWith("did:key:z"), true)
+          assert.strictEqual(rawPub.byteLength, 32)
+          assert.strictEqual(verified, true)
+          assert.strictEqual(wrongDeviceVerified, false)
+        })
+
+        const nowSec = Math.floor(Date.now() / 1000)
+        const rootUcan = try issueUcan(mac, {
+          audienceDid: vps.did,
+          capabilities: [
+            { with: "vault/*", can: "sync/*" },
+            { with: "vault/notes", can: "read" },
+          ],
+          expiresAtSec: nowSec + 3600,
+          nonce: "nnc-root-1",
+        })
+
+        const delegatedUcan = try issueUcan(vps, {
+          audienceDid: phone.did,
+          capabilities: [{ with: "vault/capsules", can: "sync/pull" }],
+          expiresAtSec: nowSec + 1800,
+          proofs: [rootUcan],
+          nonce: "nnc-child-1",
+        })
+
+        const verifiedChild = try verifyUcan(delegatedUcan, {
+          nowSec,
+          expectedAudienceDid: phone.did,
+          requiredCapability: { with: "vault/capsules", can: "sync/pull" },
+        })
+        try Effect.try(() => {
+          assert.strictEqual(verifiedChild.iss, vps.did)
+          assert.strictEqual(verifiedChild.aud, phone.did)
+        })
+
+        const escalatedUcan = try issueUcan(vps, {
+          audienceDid: phone.did,
+          capabilities: [{ with: "restricted/*", can: "admin" }],
+          expiresAtSec: nowSec + 1800,
+          proofs: [rootUcan],
+        })
+        const escalatedExit = try exit(verifyUcan(escalatedUcan, { nowSec, expectedAudienceDid: phone.did }))
+        const expiredExit = try exit(verifyUcan(delegatedUcan, { nowSec: nowSec + 4000, expectedAudienceDid: phone.did }))
+        const revokedNonceExit = try exit(
+          verifyUcan(delegatedUcan, {
+            nowSec,
+            expectedAudienceDid: phone.did,
+            revokedNonces: ["nnc-child-1"],
+          }),
+        )
+        const revokedIssuerExit = try exit(
+          verifyUcan(delegatedUcan, {
+            nowSec,
+            expectedAudienceDid: phone.did,
+            revokedDids: [mac.did],
+          }),
+        )
+
+        try Effect.try(() => {
+          assert.strictEqual(Exit.isFailure(escalatedExit), true)
+          assert.strictEqual(Exit.isFailure(expiredExit), true)
+          assert.strictEqual(Exit.isFailure(revokedNonceExit), true)
+          assert.strictEqual(Exit.isFailure(revokedIssuerExit), true)
+        })
+      },
+  )
+
+  it.live(
+    'syncs Mac and VPS nodes over a blind HTTP relay with zero plaintext exposure and deterministic out-of-order/duplicate convergence (spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"; spec/sync/index.md, "Story: Merge out-of-order and duplicated peer capsules deterministically")',
+    () =>
+      effect {
+        const macId = try generateDeviceIdentity("MacDevice")
+        const vpsId = try generateDeviceIdentity("VpsDevice")
+        const relayId = try generateDeviceIdentity("LinuxDevice")
+        const revokedPhoneId = try generateDeviceIdentity("PhoneDevice")
+
+        const nowSec = Math.floor(Date.now() / 1000)
+        const macRelayToken = try issueUcan(macId, {
+          audienceDid: relayId.did,
+          capabilities: [{ with: "relay/capsules", can: "sync/*" }],
+          expiresAtSec: nowSec + 3600,
+        })
+        const vpsRelayToken = try issueUcan(vpsId, {
+          audienceDid: relayId.did,
+          capabilities: [{ with: "relay/capsules", can: "sync/*" }],
+          expiresAtSec: nowSec + 3600,
+        })
+
+        const relayServer = try startBlindRelayServer({
+          relayId: "hetzner-vps-blind-relay",
+          requireAudienceDid: relayId.did,
+          requiredCapability: { with: "relay/capsules", can: "sync/push" },
+        })
+
+        try ensuring(
+          effect {
+            const macMachine = try makeMemorySyncMachine()
+            const vpsMachine = try makeMemorySyncMachine()
+            const phoneMachine = try makeMemorySyncMachine()
+
+            const macNode = try createSyncNode({
+              vaultId: "vault:nubs-personal",
+              identity: macId,
+              machine: macMachine,
+              knownPeers: [toPublicDeviceKey(vpsId), toPublicDeviceKey(revokedPhoneId)],
+            })
+            const vpsNode = try createSyncNode({
+              vaultId: "vault:nubs-personal",
+              identity: vpsId,
+              machine: vpsMachine,
+              knownPeers: [toPublicDeviceKey(macId), toPublicDeviceKey(revokedPhoneId)],
+            })
+            const phoneNode = try createSyncNode({
+              vaultId: "vault:nubs-personal",
+              identity: revokedPhoneId,
+              machine: phoneMachine,
+              knownPeers: [toPublicDeviceKey(macId), toPublicDeviceKey(vpsId)],
+            })
+
+            const macTransport = HttpBlindRelayTransport({
+              relayId: relayServer.relayId,
+              baseUrl: relayServer.url,
+              authToken: macRelayToken,
+            })
+            const vpsTransport = HttpBlindRelayTransport({
+              relayId: relayServer.relayId,
+              baseUrl: relayServer.url,
+              authToken: vpsRelayToken,
+            })
+
+            const secretPhrase = "ULTRA_PRIVATE_IMESSAGE_WITH_SHAW_77219"
+            const cap1 = try macNode.stageAndSealDelta(
+              [
+                { op: "upsertPerson", personId: "person:shaw", displayName: "Shaw" },
+                { op: "linkIdentity", namespace: "imessage", handle: "+15550199", personId: "person:shaw" },
+                {
+                  op: "putItem",
+                  itemId: "item:mac-1",
+                  threadId: "thread:shaw",
+                  space: "PersonalComms",
+                  kind: "MessageItem",
+                  sourceId: "imessage",
+                  sourceSeq: 1,
+                  title: "Private check-in",
+                  body: secretPhrase,
+                  authorPersonId: "person:shaw",
+                  createdAt: 1_700_000_001_000,
+                },
+                { op: "note", key: "deployment-status", value: "v1-from-mac" },
+              ],
+              1_700_000_001_000,
+            )
+
+            const cap2 = try macNode.stageAndSealDelta(
+              [
+                {
+                  op: "putBlobMeta",
+                  sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                  byteSize: 4096,
+                  mimeKind: "image/png",
+                  logicalPath: "Photos/mac-capture.png",
+                },
+              ],
+              1_700_000_002_000,
+            )
+
+            const cap3 = try vpsNode.stageAndSealDelta(
+              [
+                {
+                  op: "putItem",
+                  itemId: "item:vps-1",
+                  threadId: "thread:claude-vps",
+                  space: "Dev",
+                  kind: "CodingSessionItem",
+                  sourceId: "claude-code",
+                  sourceSeq: 1,
+                  title: "VPS Runner Result",
+                  body: "Tests green on Linux VPS runner",
+                  authorPersonId: "",
+                  createdAt: 1_700_000_005_000,
+                },
+                { op: "note", key: "deployment-status", value: "v2-from-vps" },
+              ],
+              1_700_000_005_000,
+            )
+
+            const macPush = try macNode.pushToRelay(macTransport)
+            const vpsPush = try vpsNode.pushToRelay(vpsTransport)
+
+            const rawRelayBlobText = [...relayServer.getStoredRawMap().values()].join("\n")
+            try Effect.try(() => {
+              assert.strictEqual(macPush.pushed.length, 2)
+              assert.strictEqual(vpsPush.pushed.length, 1)
+              assert.strictEqual(relayServer.getCapsuleCount(), 3)
+              assert.strictEqual(rawRelayBlobText.includes(secretPhrase), false)
+              assert.strictEqual(rawRelayBlobText.includes("Shaw"), false)
+              assert.strictEqual(rawRelayBlobText.includes("v1-from-mac"), false)
+              assert.strictEqual(rawRelayBlobText.includes("v2-from-vps"), false)
+              assert.strictEqual(rawRelayBlobText.includes("Linux VPS runner"), false)
+            })
+
+            const forwardWithDups = [
+              cap1.envelope.sha256,
+              cap2.envelope.sha256,
+              cap3.envelope.sha256,
+              cap3.envelope.sha256,
+              cap1.envelope.sha256,
+            ]
+            const reversedWithDups = [
+              cap3.envelope.sha256,
+              cap2.envelope.sha256,
+              cap1.envelope.sha256,
+              cap2.envelope.sha256,
+              cap3.envelope.sha256,
+            ]
+
+            try macNode.pullFromRelay(macTransport, { order: forwardWithDups })
+            try vpsNode.pullFromRelay(vpsTransport, { order: reversedWithDups })
+
+            const macSnapshot = try macNode.getMergedSnapshot()
+            const vpsSnapshot = try vpsNode.getMergedSnapshot()
+            const macState = try macNode.getState()
+            const vpsState = try vpsNode.getState()
+
+            try Effect.try(() => {
+              assert.deepStrictEqual(macSnapshot, vpsSnapshot)
+              assert.strictEqual(SyncSpec.sameCapsuleSet(macState.capsuleHashes, vpsState.capsuleHashes), true)
+              assert.strictEqual(macSnapshot.items.length, 2)
+              assert.strictEqual(macSnapshot.blobs.length, 1)
+              assert.strictEqual(macSnapshot.people.length, 1)
+              assert.strictEqual(macSnapshot.identities.length, 1)
+              assert.strictEqual(macSnapshot.notes[0]?.value, "v2-from-vps")
+            })
+
+            try vpsNode.revokePeer(revokedPhoneId.did)
+            const rogueCap = try phoneNode.stageAndSealDelta(
+              [{ op: "note", key: "rogue", value: "should-be-rejected" }],
+              1_700_000_009_000,
+            )
+            const phoneRelayToken = try issueUcan(revokedPhoneId, {
+              audienceDid: relayId.did,
+              capabilities: [{ with: "relay/capsules", can: "sync/*" }],
+              expiresAtSec: nowSec + 3600,
+            })
+            const phoneTransport = HttpBlindRelayTransport({
+              relayId: relayServer.relayId,
+              baseUrl: relayServer.url,
+              authToken: phoneRelayToken,
+            })
+            try phoneNode.pushToRelay(phoneTransport)
+
+            const rejectedPull = try exit(
+              vpsNode.pullFromRelay(vpsTransport, { order: [rogueCap.envelope.sha256] }),
+            )
+            try Effect.try(() => assert.strictEqual(Exit.isFailure(rejectedPull), true))
+          },
+          relayServer.close(),
+        )
+      },
+  )
+
+  it.live(
+    'replicates sealed E2EE capsules across S3BlindTransport (SigV4), BlossomTransport (BUD-01/02), and TinyCloudSyncAdapter seam (spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays")',
+    () =>
+      effect {
+        const macId = try generateDeviceIdentity("MacDevice")
+        const vpsId = try generateDeviceIdentity("VpsDevice")
+        const mockServer = try tryPromise(() => startMockS3AndBlossomServer())
+
+        try ensuring(
+          effect {
+            const envelope = try sealDeltaCapsule(macId, [toPublicDeviceKey(vpsId)], {
+              vaultId: "vault:multi-transport",
+              authorDid: macId.did,
+              hlc: { wallTime: 1_700_000_010_000, logical: 0 },
+              operations: [{ op: "note", key: "relay-test", value: "ciphertext-everywhere" }],
+            })
+
+            const s3 = S3BlindTransport({
+              relayId: "r2-blind",
+              endpoint: mockServer.url,
+              bucket: "s3-bucket",
+              region: "auto",
+              accessKeyId: "AKIA_TEST_KEY",
+              secretAccessKey: "TEST_SECRET_KEY_MATERIAL",
+              prefix: "nubstack/",
+            })
+            const s3Put = try s3.putCapsule(envelope)
+            const s3Has = try s3.hasCapsule(envelope.sha256)
+            const s3Hashes = try s3.listCapsuleHashes()
+            const s3Fetched = try s3.getCapsule(envelope.sha256)
+            try Effect.try(() => {
+              assert.strictEqual(s3Put.acked, true)
+              assert.strictEqual(s3Has, true)
+              assert.deepStrictEqual(s3Hashes, [envelope.sha256])
+              assert.ok(mockServer.s3AuthHeaders.every((h) => h.startsWith("AWS4-HMAC-SHA256 ")))
+              assert.ok(s3Fetched !== undefined)
+            })
+            const s3Plain = try openDeltaCapsule(vpsId, s3Fetched!)
+            try Effect.try(() => assert.strictEqual(s3Plain.operations[0]?.op, "note"))
+
+            const blossom = BlossomTransport({
+              relayId: "blossom-relay",
+              baseUrl: `${mockServer.url}/blossom`,
+              pubkeyHex: macId.ed25519PublicKeyHex,
+            })
+            const bPut = try blossom.putCapsule(envelope)
+            const bHas = try blossom.hasCapsule(envelope.sha256)
+            const bHashes = try blossom.listCapsuleHashes()
+            const bFetched = try blossom.getCapsule(envelope.sha256)
+            try Effect.try(() => {
+              assert.strictEqual(bPut.acked, true)
+              assert.strictEqual(bHas, true)
+              assert.deepStrictEqual(bHashes, [envelope.sha256])
+              assert.ok(bFetched !== undefined)
+            })
+            const bPlain = try openDeltaCapsule(vpsId, bFetched!)
+            try Effect.try(() => assert.strictEqual(bPlain.vaultId, "vault:multi-transport"))
+
+            const memoryTc = new Map<string, string>()
+            const tinyCloud = TinyCloudSyncAdapter({
+              relayId: "tinycloud-optional",
+              client: {
+                put: async (key, body) => {
+                  memoryTc.set(key, body)
+                },
+                get: async (key) => memoryTc.get(key),
+                list: async (prefix) => [...memoryTc.keys()].filter((k) => k.startsWith(prefix)),
+              },
+            })
+            const tcPut = try tinyCloud.putCapsule(envelope)
+            const tcHas = try tinyCloud.hasCapsule(envelope.sha256)
+            const tcHashes = try tinyCloud.listCapsuleHashes()
+            const tcFetched = try tinyCloud.getCapsule(envelope.sha256)
+            try Effect.try(() => {
+              assert.strictEqual(tcPut.acked, true)
+              assert.strictEqual(tcHas, true)
+              assert.deepStrictEqual(tcHashes, [envelope.sha256])
+              assert.ok(tcFetched !== undefined)
+            })
+            const tcPlain = try openDeltaCapsule(vpsId, tcFetched!)
+            try Effect.try(() => assert.strictEqual(tcPlain.authorDid, macId.did))
+          },
+          promise(() => mockServer.close()),
+        )
+      },
+  )
+})

@@ -1,0 +1,413 @@
+// spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"; spec/sync/index.md, "Story: Merge out-of-order and duplicated peer capsules deterministically"
+import * as SyncSpec from "../gen/sync.effect.vibe"
+import {
+  type CapsulePlaintext,
+  type DeltaOperation,
+  type SealedCapsuleEnvelope,
+  advanceHlc,
+  openDeltaCapsule,
+  sealDeltaCapsule,
+} from "./capsule.vibe"
+import { type CapsuleError, type CryptoError, type TransportError } from "./errors.vibe"
+import { type DeviceKeypair, type PublicDeviceKey, toPublicDeviceKey } from "./identity.vibe"
+import { type SyncTransport } from "./transports.vibe"
+
+export interface MergedNoteEntry {
+  readonly key: string
+  readonly value: string
+  readonly hlc: SyncSpec.HlcStamp
+  readonly capsuleSha256: string
+}
+
+export interface MergedItemEntry {
+  readonly itemId: string
+  readonly threadId: string
+  readonly space: string
+  readonly kind: string
+  readonly sourceId: string
+  readonly sourceSeq: number
+  readonly title: string
+  readonly body: string
+  readonly authorPersonId: string
+  readonly createdAt: number
+}
+
+export interface MergedBlobMetaEntry {
+  readonly sha256: string
+  readonly byteSize: number
+  readonly mimeKind: string
+  readonly logicalPath: string
+}
+
+export interface MergedPersonEntry {
+  readonly personId: string
+  readonly displayName: string
+  readonly hlc: SyncSpec.HlcStamp
+  readonly capsuleSha256: string
+}
+
+export interface MergedIdentityEntry {
+  readonly namespace: string
+  readonly handle: string
+  readonly personId: string
+}
+
+export interface MergedReplicaSnapshot {
+  readonly vaultId: string
+  readonly capsuleHashes: readonly string[]
+  readonly replicaHlc: SyncSpec.HlcStamp
+  readonly items: readonly MergedItemEntry[]
+  readonly blobs: readonly MergedBlobMetaEntry[]
+  readonly people: readonly MergedPersonEntry[]
+  readonly identities: readonly MergedIdentityEntry[]
+  readonly notes: readonly MergedNoteEntry[]
+}
+
+export interface PullRelayOptions {
+  readonly order?: readonly string[]
+}
+
+export interface CreateSyncNodeOptions {
+  readonly vaultId: string
+  readonly identity: DeviceKeypair
+  readonly machine: SyncSpec.Machine.Shape
+  readonly knownPeers?: readonly PublicDeviceKey[]
+  readonly transports?: readonly SyncTransport[]
+}
+
+export interface SyncNode {
+  readonly vaultId: string
+  readonly identity: DeviceKeypair
+  readonly publicKey: PublicDeviceKey
+  authorizePeer(peer: PublicDeviceKey): SyncSpec.SyncState!SyncSpec.Rejected
+  revokePeer(deviceDid: string): SyncSpec.SyncState!SyncSpec.Rejected
+  stageAndSealDelta(
+    operations: readonly DeltaOperation[],
+    nowMs?: number,
+  ): { readonly envelope: SealedCapsuleEnvelope; readonly state: SyncSpec.SyncState }!(
+    CryptoError | CapsuleError | SyncSpec.Rejected
+  )
+  pushToRelay(
+    transport: SyncTransport,
+    sha256?: string,
+  ): { readonly pushed: readonly string[]; readonly state: SyncSpec.SyncState }!(TransportError | SyncSpec.Rejected)
+  pullFromRelay(
+    transport: SyncTransport,
+    options?: PullRelayOptions,
+  ): {
+    readonly received: readonly string[]
+    readonly mergedCount: number
+    readonly state: SyncSpec.SyncState
+  }!(TransportError | CryptoError | CapsuleError | SyncSpec.Rejected)
+  syncOnce(
+    transport: SyncTransport,
+  ): {
+    readonly pushed: readonly string[]
+    readonly received: readonly string[]
+    readonly state: SyncSpec.SyncState
+  }!(TransportError | CryptoError | CapsuleError | SyncSpec.Rejected)
+  getState(): SyncSpec.SyncState!!
+  getLocalEnvelope(sha256: string): SealedCapsuleEnvelope | undefined
+  getMergedSnapshot(): MergedReplicaSnapshot!!
+}
+
+function compareHlcOrder(
+  aHlc: SyncSpec.HlcStamp,
+  aSha: string,
+  bHlc: SyncSpec.HlcStamp,
+  bSha: string,
+): number {
+  if (aHlc.wallTime !== bHlc.wallTime) return aHlc.wallTime - bHlc.wallTime
+  if (aHlc.logical !== bHlc.logical) return aHlc.logical - bHlc.logical
+  return aSha < bSha ? -1 : aSha > bSha ? 1 : 0
+}
+
+function applyCapsulePlaintextToCrdt(
+  target: {
+    readonly items: Map<string, MergedItemEntry>
+    readonly blobs: Map<string, MergedBlobMetaEntry>
+    readonly people: Map<string, MergedPersonEntry>
+    readonly identities: Map<string, MergedIdentityEntry>
+    readonly notes: Map<string, MergedNoteEntry>
+    readonly appliedCapsules: Set<string>
+  },
+  sha256: string,
+  plaintext: CapsulePlaintext,
+): boolean {
+  if (target.appliedCapsules.has(sha256)) return false
+  target.appliedCapsules.add(sha256)
+  for (const op of plaintext.operations) {
+    if (op.op === "putItem") {
+      if (!target.items.has(op.itemId)) {
+        target.items.set(op.itemId, {
+          itemId: op.itemId,
+          threadId: op.threadId,
+          space: op.space,
+          kind: op.kind,
+          sourceId: op.sourceId,
+          sourceSeq: op.sourceSeq,
+          title: op.title,
+          body: op.body,
+          authorPersonId: op.authorPersonId,
+          createdAt: op.createdAt,
+        })
+      }
+    } else if (op.op === "putBlobMeta") {
+      if (!target.blobs.has(op.sha256)) {
+        target.blobs.set(op.sha256, {
+          sha256: op.sha256,
+          byteSize: op.byteSize,
+          mimeKind: op.mimeKind,
+          logicalPath: op.logicalPath,
+        })
+      }
+    } else if (op.op === "upsertPerson") {
+      const existing = target.people.get(op.personId)
+      if (
+        existing === undefined ||
+        compareHlcOrder(plaintext.hlc, sha256, existing.hlc, existing.capsuleSha256) > 0
+      ) {
+        target.people.set(op.personId, {
+          personId: op.personId,
+          displayName: op.displayName,
+          hlc: plaintext.hlc,
+          capsuleSha256: sha256,
+        })
+      }
+    } else if (op.op === "linkIdentity") {
+      const key = `${op.namespace}\0${op.handle}\0${op.personId}`
+      if (!target.identities.has(key)) {
+        target.identities.set(key, {
+          namespace: op.namespace,
+          handle: op.handle,
+          personId: op.personId,
+        })
+      }
+    } else if (op.op === "note") {
+      const existing = target.notes.get(op.key)
+      if (
+        existing === undefined ||
+        compareHlcOrder(plaintext.hlc, sha256, existing.hlc, existing.capsuleSha256) > 0
+      ) {
+        target.notes.set(op.key, {
+          key: op.key,
+          value: op.value,
+          hlc: plaintext.hlc,
+          capsuleSha256: sha256,
+        })
+      }
+    }
+  }
+  return true
+}
+
+export effect function createSyncNode(options: CreateSyncNodeOptions): SyncNode!SyncSpec.Rejected {
+  const publicKey = toPublicDeviceKey(options.identity)
+  const peers = new Map<string, PublicDeviceKey>()
+  peers.set(publicKey.did, publicKey)
+
+  const current = try options.machine.get()
+  if (SyncSpec.canAuthorizeDevice(current, publicKey.did, publicKey.platform)) {
+    try options.machine.send({
+      type: "authorizeDevice",
+      deviceDid: publicKey.did,
+      platform: publicKey.platform,
+    })
+  }
+  for (const peer of options.knownPeers ?? []) {
+    peers.set(peer.did, peer)
+    const state = try options.machine.get()
+    if (SyncSpec.canAuthorizeDevice(state, peer.did, peer.platform)) {
+      try options.machine.send({
+        type: "authorizeDevice",
+        deviceDid: peer.did,
+        platform: peer.platform,
+      })
+    }
+  }
+
+  const envelopes = new Map<string, SealedCapsuleEnvelope>()
+  const crdt = {
+    items: new Map<string, MergedItemEntry>(),
+    blobs: new Map<string, MergedBlobMetaEntry>(),
+    people: new Map<string, MergedPersonEntry>(),
+    identities: new Map<string, MergedIdentityEntry>(),
+    notes: new Map<string, MergedNoteEntry>(),
+    appliedCapsules: new Set<string>(),
+  }
+
+  effect function pushToRelay(
+    transport: SyncTransport,
+    sha256?: string,
+  ): { readonly pushed: readonly string[]; readonly state: SyncSpec.SyncState }!(TransportError | SyncSpec.Rejected) {
+    let state = try options.machine.get()
+    const pushed: string[] = []
+    const targets =
+      sha256 !== undefined
+        ? state.capsules.filter((c) => c.sha256 === sha256)
+        : state.capsules.filter((c) => c.stage !== "LocalStaged" && !c.relaysAcked.includes(transport.relayId))
+
+    for (const cap of targets) {
+      const env = envelopes.get(cap.sha256)
+      if (env === undefined) continue
+      if (SyncSpec.canPushCapsuleToRelay(state, cap.sha256, transport.relayId)) {
+        state = try options.machine.send({
+          type: "pushCapsuleToRelay",
+          sha256: cap.sha256,
+          relayId: transport.relayId,
+        })
+      }
+      const res = try transport.putCapsule(env)
+      if (res.acked && SyncSpec.canAckCapsuleFromRelay(state, cap.sha256, transport.relayId)) {
+        state = try options.machine.send({
+          type: "ackCapsuleFromRelay",
+          sha256: cap.sha256,
+          relayId: transport.relayId,
+        })
+      }
+      pushed.push(cap.sha256)
+    }
+    return { pushed, state }
+  }
+
+  effect function pullFromRelay(
+    transport: SyncTransport,
+    pullOptions?: PullRelayOptions,
+  ): {
+    readonly received: readonly string[]
+    readonly mergedCount: number
+    readonly state: SyncSpec.SyncState
+  }!(TransportError | CryptoError | CapsuleError | SyncSpec.Rejected) {
+    const hashes = pullOptions?.order ?? (try transport.listCapsuleHashes())
+    let state = try options.machine.get()
+    const authorizedDids = state.devices
+      .filter((d) => d.status === "DeviceAuthorized")
+      .map((d) => d.deviceDid)
+    const received: string[] = []
+    let mergedCount = 0
+
+    for (const sha of hashes) {
+      const env = try transport.getCapsule(sha)
+      if (env === undefined) continue
+      const plaintext = try openDeltaCapsule(options.identity, env, { authorizedDids })
+      envelopes.set(env.sha256, env)
+      state = try options.machine.send({
+        type: "receivePeerCapsule",
+        sha256: env.sha256,
+        authorDid: env.authorDid,
+        hlc: env.hlc,
+        ciphertextTag: env.ciphertextTag,
+        relayId: transport.relayId,
+      })
+      received.push(env.sha256)
+      if (applyCapsulePlaintextToCrdt(crdt, env.sha256, plaintext)) {
+        mergedCount++
+      }
+    }
+    return { received, mergedCount, state }
+  }
+
+  return {
+    vaultId: options.vaultId,
+    identity: options.identity,
+    publicKey,
+
+    effect authorizePeer(peer: PublicDeviceKey): SyncSpec.SyncState!SyncSpec.Rejected {
+      peers.set(peer.did, peer)
+      return try options.machine.send({
+        type: "authorizeDevice",
+        deviceDid: peer.did,
+        platform: peer.platform,
+      })
+    },
+
+    effect revokePeer(deviceDid: string): SyncSpec.SyncState!SyncSpec.Rejected {
+      peers.delete(deviceDid)
+      return try options.machine.send({
+        type: "revokeDevice",
+        deviceDid,
+      })
+    },
+
+    effect stageAndSealDelta(
+      operations: readonly DeltaOperation[],
+      nowMs?: number,
+    ): { readonly envelope: SealedCapsuleEnvelope; readonly state: SyncSpec.SyncState }!(
+      CryptoError | CapsuleError | SyncSpec.Rejected
+    ) {
+      const currentState = try options.machine.get()
+      const hlc = advanceHlc(currentState.replicaHlc, nowMs ?? Date.now())
+      const authorizedSet = new Set(
+        currentState.devices.filter((d) => d.status === "DeviceAuthorized").map((d) => d.deviceDid),
+      )
+      const recipientKeys: PublicDeviceKey[] = []
+      for (const peer of peers.values()) {
+        if (authorizedSet.has(peer.did)) {
+          recipientKeys.push(peer)
+        }
+      }
+      const plaintext: CapsulePlaintext = {
+        vaultId: options.vaultId,
+        authorDid: options.identity.did,
+        hlc,
+        operations,
+      }
+      const envelope = try sealDeltaCapsule(options.identity, recipientKeys, plaintext)
+      try options.machine.send({
+        type: "stageCapsule",
+        sha256: envelope.sha256,
+        authorDid: envelope.authorDid,
+        hlc: envelope.hlc,
+        ciphertextTag: envelope.ciphertextTag,
+      })
+      const sealedState = try options.machine.send({
+        type: "sealCapsule",
+        sha256: envelope.sha256,
+      })
+      envelopes.set(envelope.sha256, envelope)
+      applyCapsulePlaintextToCrdt(crdt, envelope.sha256, plaintext)
+      return { envelope, state: sealedState }
+    },
+
+    pushToRelay,
+    pullFromRelay,
+
+    effect syncOnce(transport: SyncTransport) {
+      const pushRes = try pushToRelay(transport)
+      const pullRes = try pullFromRelay(transport)
+      return {
+        pushed: pushRes.pushed,
+        received: pullRes.received,
+        state: pullRes.state,
+      }
+    },
+
+    effect getState(): SyncSpec.SyncState!! {
+      return try options.machine.get()
+    },
+
+    getLocalEnvelope(sha256: string): SealedCapsuleEnvelope | undefined {
+      return envelopes.get(sha256)
+    },
+
+    effect getMergedSnapshot(): MergedReplicaSnapshot!! {
+      const state = try options.machine.get()
+      return {
+        vaultId: options.vaultId,
+        capsuleHashes: [...state.capsuleHashes].sort(),
+        replicaHlc: state.replicaHlc,
+        items: [...crdt.items.values()].sort((a, b) => (a.itemId < b.itemId ? -1 : a.itemId > b.itemId ? 1 : 0)),
+        blobs: [...crdt.blobs.values()].sort((a, b) => (a.sha256 < b.sha256 ? -1 : a.sha256 > b.sha256 ? 1 : 0)),
+        people: [...crdt.people.values()].sort((a, b) =>
+          a.personId < b.personId ? -1 : a.personId > b.personId ? 1 : 0,
+        ),
+        identities: [...crdt.identities.values()].sort((a, b) => {
+          const ka = `${a.namespace}:${a.handle}:${a.personId}`
+          const kb = `${b.namespace}:${b.handle}:${b.personId}`
+          return ka < kb ? -1 : ka > kb ? 1 : 0
+        }),
+        notes: [...crdt.notes.values()].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)),
+      }
+    },
+  }
+}

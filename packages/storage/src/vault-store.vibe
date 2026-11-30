@@ -1,0 +1,835 @@
+// spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"
+import { Dispatch, NUBSTACK_VERSION, Policy, Projection, SyncSpec, Vault } from "@nubstack/core"
+import {
+  base64Decode,
+  base64Encode,
+  decryptWithMasterKey,
+  encryptWithMasterKey,
+  generateMasterKey,
+  sha256Hex,
+  sha256Text,
+  utf8Decode,
+  utf8Encode,
+} from "./crypto.vibe"
+import { type EmbeddingProvider, createEmbeddingProvider } from "./embeddings.vibe"
+import {
+  BlobNotFoundError,
+  type EmbeddingError,
+  type LeaseHeldError,
+  SecretVaultError,
+  StorageError,
+} from "./errors.vibe"
+import { syncCuratedMarkdownMirror } from "./mirror.vibe"
+import {
+  type SqliteHandle,
+  closeSqlite,
+  makeDefaultOwnerId,
+  openSqliteChecked,
+  slugifyName,
+  sqliteCountRows,
+  sqliteGetItem,
+  sqliteGetPersonTimeline,
+  sqliteGetThread,
+  sqliteInsertAudit,
+  sqliteInsertEdge,
+  sqliteInsertIdentity,
+  sqliteInsertPerson,
+  sqliteListAudit,
+  sqliteListBlobs,
+  sqliteListCursors,
+  sqliteListPeople,
+  sqliteListSecretMetadata,
+  sqliteListThreads,
+  sqliteLoadMachineState,
+  sqliteMergePerson,
+  sqliteReadBlobDiskBytes,
+  sqliteReadCursor,
+  sqliteReadPerson,
+  sqliteReadSchemaVersion,
+  sqliteReadSecret,
+  sqliteRequireBlobMeta,
+  sqliteResolvePersonByIdentity,
+  sqliteSaveMachineState,
+  sqliteSearch,
+  sqliteUpsertCursor,
+  sqliteUpsertEmbedding,
+  sqliteUpsertItem,
+  sqliteUpsertSecret,
+  sqliteWriteBlob,
+} from "./sqlite.vibe"
+import {
+  type AuditEntryRecord,
+  type BlobPayload,
+  type CursorRecord,
+  type IngestItemInput,
+  type ItemRecord,
+  type MachineName,
+  type MarkdownMirrorEntry,
+  type OpenVaultOptions,
+  type PersonRecord,
+  type SearchHit,
+  type SearchQuery,
+  type SecretMetadata,
+  type StorageLayout,
+  type StoredBlobRecord,
+  type ThreadSummary,
+  type VaultStats,
+} from "./types.vibe"
+
+export effect function defaultStorageLayout(dataDir: string): StorageLayout!! {
+  return {
+    dataDir,
+    sqliteFilename: "nubstack.db",
+    blobsDirName: "blobs",
+    markdownMirrorDirName: "mirror",
+    version: NUBSTACK_VERSION,
+  }
+}
+
+export interface PutBlobInput {
+  readonly bytes: Uint8Array
+  readonly mimeKind: string
+  readonly logicalPath?: string
+  readonly encrypt?: boolean
+}
+
+export interface AddPersonInput {
+  readonly personId: string
+  readonly displayName: string
+  readonly notes?: string
+}
+
+export interface LinkIdentityInput {
+  readonly namespace: string
+  readonly handle: string
+  readonly personId: string
+}
+
+export interface AddPersonEdgeInput {
+  readonly fromPersonId: string
+  readonly toPersonId: string
+  readonly relation: string
+}
+
+export interface MergePersonInput {
+  readonly sourcePersonId: string
+  readonly targetPersonId: string
+}
+
+export interface StoreSecretInput {
+  readonly credId: string
+  readonly label: string
+  readonly secretValue: string
+}
+
+export interface AppendAuditInput {
+  readonly category: string
+  readonly actorId: string
+  readonly grantId?: string
+  readonly action: string
+  readonly targetId?: string
+  readonly detail?: Record<string, unknown>
+}
+
+export interface PinDecisionInput {
+  readonly decisionId: string
+  readonly title: string
+  readonly body: string
+  readonly authorPersonId?: string
+  readonly sourceId?: string
+}
+
+export interface WriteNoteInput {
+  readonly noteId: string
+  readonly title: string
+  readonly body: string
+  readonly authorPersonId?: string
+  readonly sourceId?: string
+}
+
+export interface VaultStoreHandle {
+  readonly layout: StorageLayout
+  readonly embeddingProvider: EmbeddingProvider
+  readonly vaultMachine: Vault.Machine.Shape
+  readonly policyMachine: Policy.Machine.Shape
+  readonly projectionMachine: Projection.Machine.Shape
+  readonly dispatchMachine: Dispatch.Machine.Shape
+  readonly syncMachine: SyncSpec.Machine.Shape
+  putBlob(input: PutBlobInput): StoredBlobRecord!(StorageError | Vault.Rejected | SecretVaultError)
+  getBlob(sha256: string): BlobPayload!(StorageError | BlobNotFoundError | SecretVaultError)
+  listBlobs(limit?: number): readonly StoredBlobRecord[]!StorageError
+  addPerson(input: AddPersonInput): PersonRecord!(StorageError | Vault.Rejected)
+  linkIdentity(input: LinkIdentityInput): PersonRecord!(StorageError | Vault.Rejected)
+  addPersonEdge(input: AddPersonEdgeInput): PersonRecord!(StorageError | Vault.Rejected)
+  mergePerson(input: MergePersonInput): PersonRecord!(StorageError | Vault.Rejected)
+  getPerson(personId: string): (PersonRecord | undefined)!StorageError
+  resolvePersonByIdentity(namespace: string, handle: string): (PersonRecord | undefined)!StorageError
+  listPeople(includeRetired?: boolean): readonly PersonRecord[]!StorageError
+  ingestItem(input: IngestItemInput): ItemRecord!(StorageError | Vault.Rejected | EmbeddingError)
+  advanceCursor(sourceId: string, nextSeq: number): CursorRecord!(StorageError | Vault.Rejected)
+  getCursor(sourceId: string): number!StorageError
+  listCursors(): readonly CursorRecord[]!StorageError
+  getItem(itemId: string): (ItemRecord | undefined)!StorageError
+  getThread(threadId: string): readonly ItemRecord[]!StorageError
+  listThreads(limit?: number): readonly ThreadSummary[]!StorageError
+  getPersonTimeline(personId: string, limit?: number): readonly ItemRecord[]!StorageError
+  putEmbedding(itemId: string, vector: readonly number[], model?: string): void!StorageError
+  search(query: SearchQuery): readonly SearchHit[]!(StorageError | EmbeddingError)
+  configureMasterKey(
+    keyId: string,
+    masterKeyHex?: string,
+  ): { readonly keyId: string; readonly masterKeyHex: string }!(StorageError | SecretVaultError | Policy.Rejected)
+  storeSecret(input: StoreSecretInput): SecretMetadata!(StorageError | SecretVaultError | Policy.Rejected)
+  readSecret(credId: string): string!(StorageError | SecretVaultError)
+  listSecrets(): readonly SecretMetadata[]!StorageError
+  appendAudit(input: AppendAuditInput): AuditEntryRecord!StorageError
+  listAuditLog(limit?: number): readonly AuditEntryRecord[]!StorageError
+  pinDecision(
+    input: PinDecisionInput,
+  ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError)
+  writeNote(
+    input: WriteNoteInput,
+  ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError)
+  syncMarkdownMirror(): readonly MarkdownMirrorEntry[]!StorageError
+  stats(): VaultStats!StorageError
+  getSchemaVersion(): number!StorageError
+  close(): void!!
+}
+
+export service VaultStore: VaultStoreHandle {
+  static readonly key = "@nubstack/storage/VaultStore"
+}
+
+interface MachinesBundle {
+  readonly vaultMachine: Vault.Machine.Shape
+  readonly policyMachine: Policy.Machine.Shape
+  readonly projectionMachine: Projection.Machine.Shape
+  readonly dispatchMachine: Dispatch.Machine.Shape
+  readonly syncMachine: SyncSpec.Machine.Shape
+}
+
+interface KeySlot {
+  masterKeyHex: string | undefined
+}
+
+effect function loadJsonState(handle: SqliteHandle, name: MachineName): unknown!StorageError {
+  const raw = try sqliteLoadMachineState(handle, name)
+  if (raw === undefined) return undefined
+  return try Effect.try({
+    try: () => JSON.parse(raw) as unknown,
+    catch: (cause) =>
+      new StorageError({
+        operation: `parseMachine:${name}`,
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+}
+
+effect function keepJsonState(handle: SqliteHandle, name: MachineName, state: unknown): void!! {
+  const serialized = JSON.stringify(state)
+  try orDie(sqliteSaveMachineState(handle, name, serialized))
+}
+
+effect function buildMachines(handle: SqliteHandle): MachinesBundle!StorageError {
+  const vaultMachine = try Vault.machineOver(
+    effect () => {
+      const parsed = try loadJsonState(handle, "vault")
+      if (parsed === undefined) return Vault.initial
+      return Vault.decodeState(parsed) catch effect () => {
+        throw new StorageError({ operation: "decodeMachine:vault", detail: "Corrupt persisted vault state" })
+      }
+    },
+    (next) => keepJsonState(handle, "vault", next),
+  )
+
+  const policyMachine = try Policy.machineOver(
+    effect () => {
+      const parsed = try loadJsonState(handle, "policy")
+      if (parsed === undefined) return Policy.initial
+      return Policy.decodeState(parsed) catch effect () => {
+        throw new StorageError({ operation: "decodeMachine:policy", detail: "Corrupt persisted policy state" })
+      }
+    },
+    (next) => keepJsonState(handle, "policy", next),
+  )
+
+  const projectionMachine = try Projection.machineOver(
+    effect () => {
+      const parsed = try loadJsonState(handle, "projection")
+      if (parsed === undefined) return Projection.initial
+      return Projection.decodeState(parsed) catch effect () => {
+        throw new StorageError({ operation: "decodeMachine:projection", detail: "Corrupt persisted projection state" })
+      }
+    },
+    (next) => keepJsonState(handle, "projection", next),
+  )
+
+  const dispatchMachine = try Dispatch.machineOver(
+    effect () => {
+      const parsed = try loadJsonState(handle, "dispatch")
+      if (parsed === undefined) return Dispatch.initial
+      return Dispatch.decodeState(parsed) catch effect () => {
+        throw new StorageError({ operation: "decodeMachine:dispatch", detail: "Corrupt persisted dispatch state" })
+      }
+    },
+    (next) => keepJsonState(handle, "dispatch", next),
+  )
+
+  const syncMachine = try SyncSpec.machineOver(
+    effect () => {
+      const parsed = try loadJsonState(handle, "sync")
+      if (parsed === undefined) return SyncSpec.initial
+      return SyncSpec.decodeState(parsed) catch effect () => {
+        throw new StorageError({ operation: "decodeMachine:sync", detail: "Corrupt persisted sync state" })
+      }
+    },
+    (next) => keepJsonState(handle, "sync", next),
+  )
+
+  return { vaultMachine, policyMachine, projectionMachine, dispatchMachine, syncMachine }
+}
+
+function buildBlobOps(
+  handle: SqliteHandle,
+  machines: MachinesBundle,
+  keySlot: KeySlot,
+  defaultEncryptBlobs: boolean,
+) {
+  return {
+    effect putBlob(input: PutBlobInput): StoredBlobRecord!(StorageError | Vault.Rejected | SecretVaultError) {
+      const sha256 = sha256Hex(input.bytes)
+      const policy = try machines.policyMachine.get()
+      const shouldEncrypt =
+        policy.posture === "Paranoid" ||
+        policy.encryptionAtRest ||
+        input.encrypt === true ||
+        defaultEncryptBlobs
+      let bytesToStore: Uint8Array = input.bytes
+      let ivHex = ""
+      let tagHex = ""
+      if (shouldEncrypt) {
+        if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
+          throw new SecretVaultError({
+            operation: "putBlob",
+            detail: "Master key must be configured before encrypting blobs at rest",
+          })
+        }
+        const box = try encryptWithMasterKey(input.bytes, keySlot.masterKeyHex, "blob-at-rest", sha256)
+        bytesToStore = box.ciphertext
+        ivHex = box.ivHex
+        tagHex = box.tagHex
+      }
+      try machines.vaultMachine.send({
+        type: "putBlob",
+        sha256,
+        byteSize: input.bytes.byteLength,
+        mimeKind: input.mimeKind,
+      })
+      return try sqliteWriteBlob(
+        handle,
+        {
+          sha256,
+          byteSize: input.bytes.byteLength,
+          mimeKind: input.mimeKind,
+          logicalPath: input.logicalPath ?? "",
+          encrypted: shouldEncrypt,
+          ivHex,
+          tagHex,
+          createdAt: Date.now(),
+        },
+        bytesToStore,
+      )
+    },
+
+    effect getBlob(sha256: string): BlobPayload!(StorageError | BlobNotFoundError | SecretVaultError) {
+      const meta = try sqliteRequireBlobMeta(handle, sha256)
+      const diskBytes = try sqliteReadBlobDiskBytes(handle, sha256)
+      if (diskBytes === undefined) {
+        throw new BlobNotFoundError({ sha256 })
+      }
+      let plaintext = diskBytes
+      if (meta.encrypted) {
+        if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
+          throw new SecretVaultError({
+            operation: "getBlob",
+            detail: "Master key required to decrypt at-rest blob",
+          })
+        }
+        plaintext = try decryptWithMasterKey(
+          diskBytes,
+          keySlot.masterKeyHex,
+          "blob-at-rest",
+          meta.ivHex,
+          meta.tagHex,
+          sha256,
+        )
+      }
+      if (sha256Hex(plaintext) !== sha256) {
+        throw new StorageError({
+          operation: "getBlob",
+          detail: `Blob digest mismatch for ${sha256}`,
+        })
+      }
+      return {
+        record: {
+          sha256: meta.sha256,
+          byteSize: meta.byteSize,
+          mimeKind: meta.mimeKind,
+          logicalPath: meta.logicalPath,
+          encrypted: meta.encrypted,
+          createdAt: meta.createdAt,
+        },
+        bytes: plaintext,
+      }
+    },
+
+    effect listBlobs(limit?: number): readonly StoredBlobRecord[]!StorageError {
+      return try sqliteListBlobs(handle, limit ?? 100)
+    },
+  }
+}
+
+function buildPeopleOps(handle: SqliteHandle, machines: MachinesBundle, autoMirror: boolean) {
+  effect function maybeSyncMirror() {
+    if (!autoMirror) return
+    const policy = try machines.policyMachine.get()
+    try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
+  }
+
+  return {
+    effect addPerson(input: AddPersonInput): PersonRecord!(StorageError | Vault.Rejected) {
+      try machines.vaultMachine.send({ type: "addPerson", personId: input.personId })
+      try sqliteInsertPerson(handle, input.personId, input.displayName, input.notes ?? "")
+      try maybeSyncMirror()
+      const person = try sqliteReadPerson(handle, input.personId)
+      if (person === undefined) {
+        throw new StorageError({ operation: "addPerson", detail: `Person ${input.personId} not found after insert` })
+      }
+      return person
+    },
+
+    effect linkIdentity(input: LinkIdentityInput): PersonRecord!(StorageError | Vault.Rejected) {
+      try machines.vaultMachine.send({
+        type: "linkIdentity",
+        namespace: input.namespace,
+        handle: input.handle,
+        personId: input.personId,
+      })
+      try sqliteInsertIdentity(handle, input.namespace, input.handle, input.personId)
+      try maybeSyncMirror()
+      const person = try sqliteReadPerson(handle, input.personId)
+      if (person === undefined) {
+        throw new StorageError({ operation: "linkIdentity", detail: `Person ${input.personId} not found` })
+      }
+      return person
+    },
+
+    effect addPersonEdge(input: AddPersonEdgeInput): PersonRecord!(StorageError | Vault.Rejected) {
+      try machines.vaultMachine.send({
+        type: "addEdge",
+        fromPersonId: input.fromPersonId,
+        toPersonId: input.toPersonId,
+        relation: input.relation,
+      })
+      try sqliteInsertEdge(handle, input.fromPersonId, input.toPersonId, input.relation)
+      try maybeSyncMirror()
+      const person = try sqliteReadPerson(handle, input.fromPersonId)
+      if (person === undefined) {
+        throw new StorageError({ operation: "addPersonEdge", detail: `Person ${input.fromPersonId} not found` })
+      }
+      return person
+    },
+
+    effect mergePerson(input: MergePersonInput): PersonRecord!(StorageError | Vault.Rejected) {
+      try machines.vaultMachine.send({
+        type: "mergePerson",
+        sourcePersonId: input.sourcePersonId,
+        targetPersonId: input.targetPersonId,
+      })
+      try sqliteMergePerson(handle, input.sourcePersonId, input.targetPersonId)
+      try maybeSyncMirror()
+      const person = try sqliteReadPerson(handle, input.targetPersonId)
+      if (person === undefined) {
+        throw new StorageError({ operation: "mergePerson", detail: `Target person ${input.targetPersonId} not found` })
+      }
+      return person
+    },
+
+    effect getPerson(personId: string): (PersonRecord | undefined)!StorageError {
+      return try sqliteReadPerson(handle, personId)
+    },
+
+    effect resolvePersonByIdentity(namespace: string, handleStr: string): (PersonRecord | undefined)!StorageError {
+      return try sqliteResolvePersonByIdentity(handle, namespace, handleStr)
+    },
+
+    effect listPeople(includeRetired?: boolean): readonly PersonRecord[]!StorageError {
+      return try sqliteListPeople(handle, includeRetired ?? false)
+    },
+  }
+}
+
+function buildItemSearchOps(
+  handle: SqliteHandle,
+  machines: MachinesBundle,
+  embeddingProvider: EmbeddingProvider,
+  autoMirror: boolean,
+) {
+  effect function ingestItem(input: IngestItemInput): ItemRecord!(StorageError | Vault.Rejected | EmbeddingError) {
+    const blobSha256 = input.blobSha256 ?? ""
+    const authorPersonId = input.authorPersonId ?? ""
+    try machines.vaultMachine.send({
+      type: "ingestItem",
+      itemId: input.itemId,
+      threadId: input.threadId,
+      space: input.space,
+      kind: input.kind,
+      sourceId: input.sourceId,
+      sourceSeq: input.sourceSeq,
+      blobSha256,
+      authorPersonId,
+    })
+    let authorName = input.authorName ?? ""
+    if (authorName === "" && authorPersonId !== "") {
+      const person = try sqliteReadPerson(handle, authorPersonId)
+      if (person !== undefined) authorName = person.displayName
+    }
+    const record: ItemRecord = {
+      itemId: input.itemId,
+      threadId: input.threadId,
+      space: input.space,
+      kind: input.kind,
+      sourceId: input.sourceId,
+      sourceSeq: input.sourceSeq,
+      blobSha256,
+      authorPersonId,
+      authorName,
+      title: input.title ?? "",
+      body: input.body,
+      logicalPath: input.logicalPath ?? "",
+      sensitivity: input.sensitivity ?? "StandardLevel",
+      createdAt: input.createdAt ?? Date.now(),
+      metadataJson: input.metadata !== undefined ? JSON.stringify(input.metadata) : "{}",
+    }
+    const stored = try sqliteUpsertItem(handle, record)
+    if (input.vector !== undefined && input.vector.length > 0) {
+      try sqliteUpsertEmbedding(handle, stored.itemId, "external", input.vector)
+    } else if (embeddingProvider.configured) {
+      const embedText = `${stored.title}\n${stored.body}`.trim()
+      if (embedText !== "") {
+        const vectors = try embeddingProvider.embed([embedText])
+        const first = vectors[0]
+        if (first !== undefined && first.length > 0) {
+          try sqliteUpsertEmbedding(handle, stored.itemId, embeddingProvider.model, first)
+        }
+      }
+    }
+    if (
+      autoMirror &&
+      stored.kind === "NoteItem" &&
+      (stored.logicalPath.startsWith("notes/") || stored.logicalPath.startsWith("decisions/"))
+    ) {
+      const policy = try machines.policyMachine.get()
+      try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
+    }
+    return stored
+  }
+
+  return {
+    ingestItem,
+
+    effect advanceCursor(sourceId: string, nextSeq: number): CursorRecord!(StorageError | Vault.Rejected) {
+      try machines.vaultMachine.send({ type: "advanceCursor", sourceId, nextSeq })
+      return try sqliteUpsertCursor(handle, sourceId, nextSeq)
+    },
+
+    effect getCursor(sourceId: string): number!StorageError {
+      return try sqliteReadCursor(handle, sourceId)
+    },
+
+    effect listCursors(): readonly CursorRecord[]!StorageError {
+      return try sqliteListCursors(handle)
+    },
+
+    effect getItem(itemId: string): (ItemRecord | undefined)!StorageError {
+      return try sqliteGetItem(handle, itemId)
+    },
+
+    effect getThread(threadId: string): readonly ItemRecord[]!StorageError {
+      return try sqliteGetThread(handle, threadId)
+    },
+
+    effect listThreads(limit?: number): readonly ThreadSummary[]!StorageError {
+      return try sqliteListThreads(handle, limit ?? 50)
+    },
+
+    effect getPersonTimeline(personId: string, limit?: number): readonly ItemRecord[]!StorageError {
+      return try sqliteGetPersonTimeline(handle, personId, limit ?? 100)
+    },
+
+    effect putEmbedding(itemId: string, vector: readonly number[], model?: string): void!StorageError {
+      try sqliteUpsertEmbedding(handle, itemId, model ?? embeddingProvider.model, vector)
+    },
+
+    effect search(query: SearchQuery): readonly SearchHit[]!(StorageError | EmbeddingError) {
+      let queryVector = query.vector
+      if (
+        (queryVector === undefined || queryVector.length === 0) &&
+        embeddingProvider.configured &&
+        query.query !== undefined &&
+        query.query.trim() !== ""
+      ) {
+        const embedded = try embeddingProvider.embed([query.query.trim()])
+        queryVector = embedded[0]
+      }
+      return try sqliteSearch(handle, query, queryVector)
+    },
+
+    effect pinDecision(
+      input: PinDecisionInput,
+    ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError) {
+      const sourceId = input.sourceId ?? "nubstack:decisions"
+      const currentSeq = try sqliteReadCursor(handle, sourceId)
+      const slug = slugifyName(input.title !== "" ? input.title : input.decisionId)
+      const logicalPath = `decisions/${slug}.md`
+      const item = try ingestItem({
+        itemId: input.decisionId,
+        threadId: `decision:${input.decisionId}`,
+        space: "Notes",
+        kind: "NoteItem",
+        sourceId,
+        sourceSeq: currentSeq + 1,
+        authorPersonId: input.authorPersonId,
+        title: input.title,
+        body: input.body,
+        logicalPath,
+        sensitivity: "StandardLevel",
+      })
+      const policy = try machines.policyMachine.get()
+      try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
+      return { item, mirrorPath: logicalPath }
+    },
+
+    effect writeNote(
+      input: WriteNoteInput,
+    ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError) {
+      const sourceId = input.sourceId ?? "nubstack:notes"
+      const currentSeq = try sqliteReadCursor(handle, sourceId)
+      const slug = slugifyName(input.title !== "" ? input.title : input.noteId)
+      const logicalPath = `notes/${slug}.md`
+      const item = try ingestItem({
+        itemId: input.noteId,
+        threadId: `note:${input.noteId}`,
+        space: "Notes",
+        kind: "NoteItem",
+        sourceId,
+        sourceSeq: currentSeq + 1,
+        authorPersonId: input.authorPersonId,
+        title: input.title,
+        body: input.body,
+        logicalPath,
+        sensitivity: "StandardLevel",
+      })
+      const policy = try machines.policyMachine.get()
+      try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
+      return { item, mirrorPath: logicalPath }
+    },
+  }
+}
+
+function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, keySlot: KeySlot) {
+  effect function appendAudit(input: AppendAuditInput): AuditEntryRecord!StorageError {
+    return try sqliteInsertAudit(
+      handle,
+      input.category,
+      input.actorId,
+      input.grantId ?? "",
+      input.action,
+      input.targetId ?? "",
+      JSON.stringify(input.detail ?? {}),
+      Date.now(),
+    )
+  }
+
+  return {
+    effect configureMasterKey(
+      keyId: string,
+      masterKeyHex?: string,
+    ): { readonly keyId: string; readonly masterKeyHex: string }!(StorageError | SecretVaultError | Policy.Rejected) {
+      const nextKey = masterKeyHex !== undefined && masterKeyHex !== "" ? masterKeyHex : try generateMasterKey()
+      if (!/^[0-9a-fA-F]{64}$/.test(nextKey)) {
+        throw new SecretVaultError({
+          operation: "configureMasterKey",
+          detail: "Master key must be a 64-character hex string",
+        })
+      }
+      const sealedCommitment = `sealed:${sha256Text(`${keyId}:${nextKey}`)}`
+      try machines.policyMachine.send({
+        type: "configureMasterKey",
+        keyId,
+        secretKey: sealedCommitment,
+      })
+      keySlot.masterKeyHex = nextKey
+      try appendAudit({
+        category: "policy",
+        actorId: "local-owner",
+        action: "configureMasterKey",
+        targetId: keyId,
+      })
+      return { keyId, masterKeyHex: nextKey }
+    },
+
+    effect storeSecret(input: StoreSecretInput): SecretMetadata!(StorageError | SecretVaultError | Policy.Rejected) {
+      if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
+        throw new SecretVaultError({
+          operation: "storeSecret",
+          detail: "Configure a master key before storing encrypted credentials",
+        })
+      }
+      const box = try encryptWithMasterKey(
+        utf8Encode(input.secretValue),
+        keySlot.masterKeyHex,
+        "secret-credential",
+        input.credId,
+      )
+      const policy = try machines.policyMachine.get()
+      if (Policy.canStoreCredential(policy, input.credId)) {
+        try machines.policyMachine.send({
+          type: "storeCredential",
+          credId: input.credId,
+          secretToken: `sealed:${sha256Text(`${input.credId}:${box.tagHex}`)}`,
+        })
+      }
+      const now = Date.now()
+      const existing = try sqliteReadSecret(handle, input.credId)
+      const meta = try sqliteUpsertSecret(handle, {
+        credId: input.credId,
+        label: input.label,
+        ivHex: box.ivHex,
+        tagHex: box.tagHex,
+        ciphertextB64: base64Encode(box.ciphertext),
+        createdAt: existing?.createdAt ?? now,
+        rotatedAt: now,
+      })
+      try appendAudit({
+        category: "secrets",
+        actorId: "local-owner",
+        action: existing === undefined ? "storeSecret" : "rotateSecret",
+        targetId: input.credId,
+      })
+      return meta
+    },
+
+    effect readSecret(credId: string): string!(StorageError | SecretVaultError) {
+      if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
+        throw new SecretVaultError({
+          operation: "readSecret",
+          detail: "Master key not loaded in vault runtime",
+        })
+      }
+      const row = try sqliteReadSecret(handle, credId)
+      if (row === undefined) {
+        throw new SecretVaultError({
+          operation: "readSecret",
+          detail: `Secret credential ${credId} not found`,
+        })
+      }
+      const decrypted = try decryptWithMasterKey(
+        base64Decode(row.ciphertextB64),
+        keySlot.masterKeyHex,
+        "secret-credential",
+        row.ivHex,
+        row.tagHex,
+        credId,
+      )
+      return utf8Decode(decrypted)
+    },
+
+    effect listSecrets(): readonly SecretMetadata[]!StorageError {
+      return try sqliteListSecretMetadata(handle)
+    },
+
+    appendAudit,
+
+    effect listAuditLog(limit?: number): readonly AuditEntryRecord[]!StorageError {
+      return try sqliteListAudit(handle, limit ?? 200)
+    },
+  }
+}
+
+export effect function openVaultStore(
+  options: OpenVaultOptions,
+): VaultStoreHandle!(StorageError | LeaseHeldError) {
+  const layout = try defaultStorageLayout(options.dataDir)
+  const ownerId = options.ownerId ?? makeDefaultOwnerId()
+  const leaseTtlMs = options.leaseTtlMs ?? 60_000
+  const handle = try openSqliteChecked(layout, ownerId, leaseTtlMs)
+  const machines = buildMachines(handle) catch effect (err) => {
+    closeSqlite(handle)
+    throw err
+  }
+  const embeddingProvider = createEmbeddingProvider({
+    baseUrl: options.embeddingBaseUrl,
+    apiKey: options.embeddingApiKey,
+    model: options.embeddingModel,
+  })
+  const keySlot: KeySlot = { masterKeyHex: options.masterKeyHex }
+  const autoMirror = options.autoMirrorMarkdown ?? true
+  const blobOps = buildBlobOps(handle, machines, keySlot, options.encryptBlobsAtRest ?? false)
+  const peopleOps = buildPeopleOps(handle, machines, autoMirror)
+  const itemOps = buildItemSearchOps(handle, machines, embeddingProvider, autoMirror)
+  const secretOps = buildSecretAuditOps(handle, machines, keySlot)
+
+  return {
+    layout,
+    embeddingProvider,
+    vaultMachine: machines.vaultMachine,
+    policyMachine: machines.policyMachine,
+    projectionMachine: machines.projectionMachine,
+    dispatchMachine: machines.dispatchMachine,
+    syncMachine: machines.syncMachine,
+    ...blobOps,
+    ...peopleOps,
+    ...itemOps,
+    ...secretOps,
+
+    effect syncMarkdownMirror(): readonly MarkdownMirrorEntry[]!StorageError {
+      const policy = try machines.policyMachine.get()
+      return try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
+    },
+
+    effect stats(): VaultStats!StorageError {
+      const policy = try machines.policyMachine.get()
+      return {
+        schemaVersion: try sqliteReadSchemaVersion(handle),
+        blobCount: try sqliteCountRows(handle, "blobs"),
+        itemCount: try sqliteCountRows(handle, "items"),
+        threadCount: try sqliteCountRows(handle, "threads"),
+        peopleCount: try sqliteCountRows(handle, "people"),
+        identityCount: try sqliteCountRows(handle, "identities"),
+        cursorCount: try sqliteCountRows(handle, "cursors"),
+        embeddingCount: try sqliteCountRows(handle, "embeddings"),
+        auditCount: try sqliteCountRows(handle, "audit_log"),
+        secretCount: try sqliteCountRows(handle, "secrets"),
+        posture: policy.posture,
+        encryptionAtRest: policy.encryptionAtRest,
+      }
+    },
+
+    effect getSchemaVersion(): number!StorageError {
+      return try sqliteReadSchemaVersion(handle)
+    },
+
+    effect close(): void!! {
+      try sync(() => closeSqlite(handle))
+    },
+  }
+}
+
+export effect function openVaultStoreScoped(options: OpenVaultOptions) {
+  return try acquireRelease(openVaultStore(options), (store) => store.close())
+}
+
+export function VaultStoreLayer(options: OpenVaultOptions) {
+  return Layer.effect(VaultStore, openVaultStoreScoped(options))
+}

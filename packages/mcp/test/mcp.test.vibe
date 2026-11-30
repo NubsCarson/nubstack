@@ -1,0 +1,734 @@
+// spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/policy/index.md, "Story: Manage capability grant lifecycle with immediate revocation and expiration"; spec/policy/index.md, "Story: Authorize every vault query and append an audit record"; spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Register runners and caller grants while keeping credentials airgapped"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"; spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
+import { assert, describe, it } from "@effect/vitest"
+import { Dispatch, Policy, Projection, Vault } from "@nubstack/core"
+import { openVaultStore } from "@nubstack/storage"
+import {
+  HumanConfirmationStore,
+  McpVaultBackend,
+  OAuthServerStore,
+  connectInMemoryMcpClient,
+  createCommandRunnerExecutor,
+  humanConfirmationLayer,
+  inMemoryVaultBackendLayer,
+  makeVaultStoreMcpLayer,
+  oauthServerStoreLayer,
+  pollAndExecuteOnce,
+  registerLocalRunner,
+  seedVaultItem,
+  sha256Base64Url,
+  sha256Hex,
+  startHttpMcpServer,
+  syncPolicyAndDispatchPosture,
+} from "../src/index.vibe"
+import {
+  httpRequest,
+  makeTempVaultDir,
+  parseJsonObject,
+  rawBinarySampleBase64,
+  removeTempVaultDir,
+} from "./http-helper.ts"
+
+function makeAllLayers() {
+  return Layer.mergeAll(
+    Vault.machine(),
+    Policy.machine(),
+    Projection.machine(),
+    Dispatch.machine(),
+    inMemoryVaultBackendLayer(),
+    humanConfirmationLayer(),
+    oauthServerStoreLayer(),
+  )
+}
+
+function extractToolJson(result: { readonly content: readonly unknown[] }): Record<string, unknown> {
+  const first = result.content[0] as { readonly text?: string } | undefined
+  return parseJsonObject(first?.text ?? "{}")
+}
+
+describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize every vault query and append an audit record")', () => {
+  it.effect('enforces strict Ajv schemas and 3-posture firewall across OpenVault, Compartments, and Paranoid (spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans")', effect () => {
+    provide makeAllLayers() {
+      const vault = try Vault.Machine
+      const policy = try Policy.Machine
+      const confirmations = try HumanConfirmationStore
+
+      try vault.send({ type: "addPerson", personId: "person-shaw-imessage" })
+      try vault.send({ type: "addPerson", personId: "person-shaw" })
+      try vault.send({ type: "linkIdentity", namespace: "imessage", handle: "+15551234567", personId: "person-shaw-imessage" })
+      try vault.send({ type: "linkIdentity", namespace: "discord", handle: "shaw#0001", personId: "person-shaw" })
+      try vault.send({ type: "mergePerson", sourcePersonId: "person-shaw-imessage", targetPersonId: "person-shaw" })
+
+      try seedVaultItem({
+        itemId: "item-dev-1",
+        threadId: "thread-dev",
+        space: "Dev",
+        kind: "CodingSessionItem",
+        sourceId: "claude-code",
+        sourceSeq: 1,
+        sensitivity: "StandardLevel",
+        authorPersonId: "person-shaw",
+        authorDisplayName: "Shaw",
+        title: "Nub Stack MCP Architecture",
+        body: "Discussed Nub Stack architecture and SQLite WAL search with Shaw",
+      })
+      try seedVaultItem({
+        itemId: "item-imsg-1",
+        threadId: "thread-shaw-dm",
+        space: "PersonalComms",
+        kind: "MessageItem",
+        sourceId: "imessage",
+        sourceSeq: 1,
+        sensitivity: "PersonalLevel",
+        authorPersonId: "person-shaw",
+        authorDisplayName: "Shaw",
+        title: "iMessage with Shaw",
+        body: "Personal catchup about Nub Stack dinner plans",
+      })
+      try seedVaultItem({
+        itemId: "item-secret-1",
+        threadId: "thread-restricted",
+        space: "Restricted",
+        kind: "NoteItem",
+        sourceId: "restricted-notes",
+        sourceSeq: 1,
+        sensitivity: "RestrictedLevel",
+        authorPersonId: "person-shaw",
+        title: "Restricted seed phrase note",
+        body: "Nub Stack recovery vault restricted note",
+      })
+
+      try policy.send({
+        type: "requestGrant",
+        grantId: "grant-dev",
+        actorId: "codex-local",
+        trustedAgent: true,
+        allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes"],
+        allowedSources: ["claude-code", "mcp-upload", "decisions"],
+        maxSensitivity: "PersonalLevel",
+        restrictedElevated: false,
+        expiresAt: 10000,
+      })
+      try policy.send({ type: "approveGrant", grantId: "grant-dev" })
+      try policy.send({ type: "activateGrant", grantId: "grant-dev" })
+
+      try policy.send({
+        type: "requestGrant",
+        grantId: "grant-full",
+        actorId: "antigravity-local",
+        trustedAgent: true,
+        allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes", "SpacePersonalComms"],
+        allowedSources: ["claude-code", "imessage", "mcp-upload", "decisions"],
+        maxSensitivity: "PersonalLevel",
+        restrictedElevated: false,
+        expiresAt: 10000,
+      })
+      try policy.send({ type: "approveGrant", grantId: "grant-full" })
+      try policy.send({ type: "activateGrant", grantId: "grant-full" })
+
+      const devPair = try connectInMemoryMcpClient({ grantId: "grant-dev", actorId: "codex-local", humanConfirmed: false })
+      const fullPair = try connectInMemoryMcpClient({ grantId: "grant-full", actorId: "antigravity-local", humanConfirmed: false })
+
+      const listed = try tryPromise(() => devPair.client.listTools())
+      try Effect.try(() => assert.strictEqual(listed.tools.length, 13))
+
+      const badInputRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_search",
+        arguments: { query: "Nub Stack", extraRogueField: true },
+      }))
+      try Effect.try(() => assert.strictEqual(badInputRes.isError, true))
+      const badJson = try Effect.try(() => extractToolJson(badInputRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(badJson.error, "INVALID_INPUT"))
+
+      const compRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_search",
+        arguments: { query: "Nub Stack" },
+      }))
+      try Effect.try(() => assert.strictEqual(compRes.isError, false))
+      const compJson = try Effect.try(() => extractToolJson(compRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(compJson.posture, "Compartments"))
+      try Effect.try(() => assert.strictEqual((compJson.items as unknown[]).length, 1))
+
+      try syncPolicyAndDispatchPosture("OpenVault")
+      const openRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_search",
+        arguments: { query: "Nub Stack" },
+      }))
+      const openJson = try Effect.try(() => extractToolJson(openRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(openJson.posture, "OpenVault"))
+      try Effect.try(() => assert.strictEqual((openJson.items as unknown[]).length, 2))
+
+      const paranoidRejected = policy.send({ type: "setPosture", nextPosture: "Paranoid" }) catch () => undefined
+      try Effect.try(() => assert.strictEqual(paranoidRejected, undefined))
+
+      try policy.send({ type: "configureMasterKey", keyId: "mk-1", secretKey: "wrapped-master-key" })
+      try syncPolicyAndDispatchPosture("Paranoid")
+
+      const paranoidUnconfirmed = try tryPromise(() => fullPair.client.callTool({
+        name: "vault_search",
+        arguments: { query: "Nub Stack" },
+      }))
+      const paraUnconfJson = try Effect.try(() => extractToolJson(paranoidUnconfirmed as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(paraUnconfJson.posture, "Paranoid"))
+      try Effect.try(() => assert.strictEqual(paraUnconfJson.requiresHumanConfirmation, true))
+      try Effect.try(() => assert.strictEqual((paraUnconfJson.items as unknown[]).length, 1))
+
+      const confirmToken = try confirmations.issue("grant-full")
+      const paranoidConfirmed = try tryPromise(() => fullPair.client.callTool({
+        name: "vault_search",
+        arguments: { query: "Nub Stack", confirmationToken: confirmToken },
+      }))
+      const paraConfJson = try Effect.try(() => extractToolJson(paranoidConfirmed as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual((paraConfJson.items as unknown[]).length, 2))
+
+      const timelineRes = try tryPromise(() => fullPair.client.callTool({
+        name: "vault_person_timeline",
+        arguments: { namespace: "imessage", handle: "+15551234567" },
+      }))
+      const timelineJson = try Effect.try(() => extractToolJson(timelineRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(timelineJson.personId, "person-shaw"))
+      try Effect.try(() => assert.strictEqual((timelineJson.identities as unknown[]).length, 2))
+
+      const putFileRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_put_file",
+        arguments: {
+          path: "docs/roadmap.md",
+          contentText: "# Nub Stack Roadmap\nLocal-first personal NAS.",
+          mimeType: "text/markdown",
+          space: "Files",
+          title: "Roadmap",
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(putFileRes.isError, false))
+      const putJson = try Effect.try(() => extractToolJson(putFileRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(putJson.stored, true))
+
+      const pinRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_pin_decision",
+        arguments: {
+          title: "Use Node 26 SQLite WAL",
+          decision: "Keep personal NAS zero-dependency on Node 26 node:sqlite",
+          rationale: "Single binary portability across Mac, Linux, VPS, and Raspberry Pi.",
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(pinRes.isError, false))
+
+      const sessionsRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_recent_sessions",
+        arguments: { sources: ["claude-code"], limit: 5 },
+      }))
+      const sessionsJson = try Effect.try(() => extractToolJson(sessionsRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual((sessionsJson.sessions as unknown[]).length, 1))
+
+      const sourcesRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_sources",
+        arguments: {},
+      }))
+      const sourcesJson = try Effect.try(() => extractToolJson(sourcesRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(sourcesJson.outboundDispatched, 0))
+
+      const auditBeforeRevoke = (try policy.get()).auditLog.length
+      try Effect.try(() => assert.ok(auditBeforeRevoke >= 8))
+
+      try policy.send({ type: "revokeGrant", grantId: "grant-dev" })
+      const afterRevokeRes = try tryPromise(() => devPair.client.callTool({
+        name: "vault_search",
+        arguments: { query: "Nub Stack" },
+      }))
+      try Effect.try(() => assert.strictEqual(afterRevokeRes.isError, true))
+      const afterRevokeJson = try Effect.try(() => extractToolJson(afterRevokeRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(afterRevokeJson.error, "POLICY_REJECTED"))
+
+      try tryPromise(() => devPair.close())
+      try tryPromise(() => fullPair.close())
+    }
+  })
+
+  it.effect('enforces OAuth 2.1 PKCE S256, human consent airgap, hashed tokens, refresh rotation, and Streamable HTTP /mcp (spec/policy/index.md, "Story: Manage capability grant lifecycle with immediate revocation and expiration")', effect () => {
+    provide makeAllLayers() {
+      try seedVaultItem({
+        itemId: "item-oauth-1",
+        threadId: "thread-oauth",
+        space: "Dev",
+        kind: "NoteItem",
+        sourceId: "notes",
+        sourceSeq: 1,
+        sensitivity: "StandardLevel",
+        authorPersonId: "owner",
+        title: "OAuth MCP Verification Note",
+        body: "Verified OAuth 2.1 PKCE S256 Streamable HTTP access.",
+      })
+      try seedVaultItem({
+        itemId: "item-oauth-personal-1",
+        threadId: "thread-oauth-imsg",
+        space: "PersonalComms",
+        kind: "MessageItem",
+        sourceId: "imessage",
+        sourceSeq: 1,
+        sensitivity: "PersonalLevel",
+        authorPersonId: "owner",
+        title: "Private Personal PKCE Note",
+        body: "Private PKCE personal iMessage must never leak under dev preset.",
+      })
+
+      const server = try startHttpMcpServer({ host: "127.0.0.1", port: 0 })
+      const oauthStore = try OAuthServerStore
+      const policy = try Policy.Machine
+
+      const unauthMcp = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }),
+      }))
+      try Effect.try(() => assert.strictEqual(unauthMcp.status, 401))
+      try Effect.try(() => assert.ok((unauthMcp.headers["www-authenticate"] ?? "").includes("oauth-protected-resource")))
+
+      const prm = try tryPromise(() => httpRequest(`${server.url}/.well-known/oauth-protected-resource`))
+      try Effect.try(() => assert.strictEqual(prm.status, 200))
+      const asMeta = try tryPromise(() => httpRequest(`${server.url}/.well-known/oauth-authorization-server`))
+      try Effect.try(() => assert.strictEqual(asMeta.status, 200))
+      const asJson = try Effect.try(() => parseJsonObject(asMeta.text))
+      try Effect.try(() => assert.deepStrictEqual(asJson.code_challenge_methods_supported, ["S256"]))
+
+      const regRes = try tryPromise(() => httpRequest(`${server.url}/oauth/register`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          client_name: "ChatGPT-iPhone",
+          redirect_uris: ["https://chatgpt.com/connector_platform_oauth_redirect"],
+          scope: "vault:read vault:dev dispatch:run",
+        }),
+      }))
+      try Effect.try(() => assert.strictEqual(regRes.status, 201))
+      const clientId = String((try Effect.try(() => parseJsonObject(regRes.text))).client_id)
+
+      const codeVerifier = "nubstack_pkce_verifier_secret_entropy_0123456789abcdef"
+      const codeChallenge = try Effect.try(() => sha256Base64Url(codeVerifier))
+
+      const selfApproveAttempt = try tryPromise(() => httpRequest(`${server.url}/oauth/authorize`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          csrf_token: "forged-agent-token",
+          decision: "approve",
+          client_id: clientId,
+        }).toString(),
+      }))
+      try Effect.try(() => assert.strictEqual(selfApproveAttempt.status, 403))
+
+      const authGet = try tryPromise(() => httpRequest(
+        `${server.url}/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent("https://chatgpt.com/connector_platform_oauth_redirect")}&response_type=code&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256&state=xyz123&scope=${encodeURIComponent("vault:read vault:dev dispatch:run")}`,
+      ))
+      try Effect.try(() => assert.strictEqual(authGet.status, 200))
+      const csrfToken = authGet.headers["x-nubstack-consent-csrf"] ?? ""
+      try Effect.try(() => assert.ok(csrfToken.length > 10))
+
+      const humanApprove = try tryPromise(() => httpRequest(`${server.url}/oauth/authorize`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          csrf_token: csrfToken,
+          decision: "approve",
+          preset: "dev",
+        }).toString(),
+      }))
+      try Effect.try(() => assert.strictEqual(humanApprove.status, 302))
+      const location = humanApprove.headers.location ?? ""
+      const authCode = new URL(location).searchParams.get("code") ?? ""
+      try Effect.try(() => assert.ok(authCode.length > 10))
+
+      const wrongPkce = try tryPromise(() => httpRequest(`${server.url}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: authCode,
+          client_id: clientId,
+          redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
+          code_verifier: "wrong_verifier_value_that_fails_pkce_s256_check",
+        }).toString(),
+      }))
+      try Effect.try(() => assert.strictEqual(wrongPkce.status, 400))
+
+      const authGet2 = try tryPromise(() => httpRequest(
+        `${server.url}/oauth/authorize?client_id=${encodeURIComponent(clientId)}&redirect_uri=${encodeURIComponent("https://chatgpt.com/connector_platform_oauth_redirect")}&response_type=code&code_challenge=${encodeURIComponent(codeChallenge)}&code_challenge_method=S256&state=xyz456&scope=${encodeURIComponent("vault:read vault:personal dispatch:run")}`,
+      ))
+      const humanApprove2 = try tryPromise(() => httpRequest(`${server.url}/oauth/authorize`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          csrf_token: authGet2.headers["x-nubstack-consent-csrf"] ?? "",
+          decision: "approve",
+          preset: "dev",
+        }).toString(),
+      }))
+      const authCode2 = new URL(humanApprove2.headers.location ?? "").searchParams.get("code") ?? ""
+      const devGrantId = humanApprove2.headers["x-nubstack-grant-id"] ?? ""
+      const devGrant = Policy.findGrant((try policy.get()).grants, devGrantId)
+      try Effect.try(() => assert.strictEqual(devGrant.allowedSpaces.includes("SpacePersonalComms"), false))
+      try Effect.try(() => assert.strictEqual(devGrant.allowedSources.includes("imessage"), false))
+      try Effect.try(() => assert.strictEqual(devGrant.maxSensitivity, "StandardLevel"))
+
+      const tokenRes = try tryPromise(() => httpRequest(`${server.url}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "authorization_code",
+          code: authCode2,
+          client_id: clientId,
+          redirect_uri: "https://chatgpt.com/connector_platform_oauth_redirect",
+          code_verifier: codeVerifier,
+        }).toString(),
+      }))
+      try Effect.try(() => assert.strictEqual(tokenRes.status, 200))
+      const tokenJson = try Effect.try(() => parseJsonObject(tokenRes.text))
+      const accessToken = String(tokenJson.access_token)
+      const refreshToken = String(tokenJson.refresh_token)
+
+      const storeState = try oauthStore.getState()
+      try Effect.try(() => assert.strictEqual(storeState.tokens.has(accessToken), false))
+      try Effect.try(() => assert.strictEqual(storeState.tokens.has(sha256Hex(accessToken)), true))
+
+      const mcpCall = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 2,
+          method: "tools/call",
+          params: {
+            name: "vault_search",
+            arguments: { query: "PKCE" },
+          },
+        }),
+      }))
+      try Effect.try(() => assert.strictEqual(mcpCall.status, 200))
+      try Effect.try(() => assert.ok(mcpCall.text.includes("OAuth MCP Verification Note")))
+      try Effect.try(() => assert.strictEqual(mcpCall.text.includes("Private Personal PKCE Note"), false))
+
+      const rotatedRes = try tryPromise(() => httpRequest(`${server.url}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+          client_id: clientId,
+        }).toString(),
+      }))
+      try Effect.try(() => assert.strictEqual(rotatedRes.status, 200))
+      const rotatedJson = try Effect.try(() => parseJsonObject(rotatedRes.text))
+      const nextAccess = String(rotatedJson.access_token)
+
+      const replayRefresh = try tryPromise(() => httpRequest(`${server.url}/oauth/token`, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+          client_id: clientId,
+        }).toString(),
+      }))
+      try Effect.try(() => assert.strictEqual(replayRefresh.status, 400))
+
+      const afterReplayMcp = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${nextAccess}`,
+        },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/list", params: {} }),
+      }))
+      try Effect.try(() => assert.strictEqual(afterReplayMcp.status, 401))
+
+      try tryPromise(() => server.close())
+    }
+  })
+
+  it.effect('enforces the Network Projection Gate and Phone->Mac Cross-Device Agent Dispatch with local runner (spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims")', effect () => {
+    provide makeAllLayers() {
+      const policy = try Policy.Machine
+      const projection = try Projection.Machine
+      const dispatch = try Dispatch.Machine
+
+      try policy.send({ type: "configureMasterKey", keyId: "mk-dispatch", secretKey: "wrapped-secret" })
+      try syncPolicyAndDispatchPosture("Paranoid")
+
+      try policy.send({
+        type: "requestGrant",
+        grantId: "grant-phone-chatgpt",
+        actorId: "ChatGPT-iPhone",
+        trustedAgent: true,
+        allowedSpaces: ["SpaceDev", "SpaceNotes"],
+        allowedSources: ["dispatch-runner", "decisions"],
+        maxSensitivity: "StandardLevel",
+        restrictedElevated: false,
+        expiresAt: 10000,
+      })
+      try policy.send({ type: "approveGrant", grantId: "grant-phone-chatgpt" })
+      try policy.send({ type: "activateGrant", grantId: "grant-phone-chatgpt" })
+
+      try registerLocalRunner({
+        runnerId: "claude-mac",
+        deviceDid: "did:key:z6MkMacStudio",
+        kind: "claude-code",
+        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+      })
+      try dispatch.send({
+        type: "registerDispatchGrant",
+        grantId: "grant-phone-chatgpt",
+        trusted: true,
+        dispatchEnabled: true,
+        allowedRunners: ["claude-mac"],
+      })
+
+      const phoneClient = try connectInMemoryMcpClient({
+        grantId: "grant-phone-chatgpt",
+        actorId: "ChatGPT-iPhone",
+        humanConfirmed: false,
+      })
+
+      const dirtyDraft = try tryPromise(() => phoneClient.client.callTool({
+        name: "projection_draft",
+        arguments: {
+          capsuleId: "cap-net-1",
+          targetApp: "the-network",
+          kind: "MatchProfile",
+          payload: {
+            summary: "Met @shaw yesterday via imessage:+15551234567",
+          },
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(dirtyDraft.isError, true))
+      const dirtyJson = try Effect.try(() => extractToolJson(dirtyDraft as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(dirtyJson.error, "PROJECTION_REJECTED"))
+
+      const cleanDraft = try tryPromise(() => phoneClient.client.callTool({
+        name: "projection_draft",
+        arguments: {
+          capsuleId: "cap-net-1",
+          targetApp: "the-network",
+          kind: "MatchProfile",
+          payload: {
+            summary: "Systems engineer building local-first personal AI infrastructure.",
+            topics: ["local-first", "formal-verification", "agents"],
+            cityRegion: "San Francisco Bay Area",
+          },
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(cleanDraft.isError, false))
+      const cleanJson = try Effect.try(() => extractToolJson(cleanDraft as { readonly content: readonly unknown[] }))
+      const cap1 = cleanJson.capsule as { readonly contentHash: string; readonly status: string }
+      try Effect.try(() => assert.strictEqual(cap1.status, "Drafted"))
+
+      try projection.send({ type: "approveCapsule", capsuleId: "cap-net-1", previewedHash: cap1.contentHash })
+
+      const editedDraft = try tryPromise(() => phoneClient.client.callTool({
+        name: "projection_draft",
+        arguments: {
+          capsuleId: "cap-net-1",
+          targetApp: "the-network",
+          kind: "MatchProfile",
+          payload: {
+            summary: "Systems engineer building formally verified local-first AI hubs.",
+            topics: ["local-first", "formal-verification", "p2p-sync"],
+            cityRegion: "San Francisco Bay Area",
+          },
+        },
+      }))
+      const editedJson = try Effect.try(() => extractToolJson(editedDraft as { readonly content: readonly unknown[] }))
+      const cap2 = editedJson.capsule as { readonly contentHash: string; readonly status: string; readonly revision: number }
+      try Effect.try(() => assert.strictEqual(cap2.status, "Drafted"))
+      try Effect.try(() => assert.strictEqual(cap2.revision, 2))
+
+      try projection.send({ type: "approveCapsule", capsuleId: "cap-net-1", previewedHash: cap2.contentHash })
+      try projection.send({ type: "dispatchCapsule", capsuleId: "cap-net-1" })
+
+      const statusRes = try tryPromise(() => phoneClient.client.callTool({
+        name: "projection_status",
+        arguments: { capsuleId: "cap-net-1" },
+      }))
+      const statusJson = try Effect.try(() => extractToolJson(statusRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual((statusJson.capsule as { readonly dispatchCount: number }).dispatchCount, 1))
+
+      const secretPromptAttempt = try tryPromise(() => phoneClient.client.callTool({
+        name: "agent_dispatch",
+        arguments: {
+          targetRunnerId: "claude-mac",
+          workspace: "/Users/nubs/repos/nubstack",
+          prompt: "Use sk-secret1234567890abcdef to deploy",
+          idempotencyKey: "idem-secret-1",
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(secretPromptAttempt.isError, true))
+
+      const dispatchRes = try tryPromise(() => phoneClient.client.callTool({
+        name: "agent_dispatch",
+        arguments: {
+          taskId: "task-mac-1",
+          targetRunnerId: "claude-mac",
+          workspace: "/Users/nubs/repos/nubstack",
+          prompt: "Run pnpm quick and summarize test results",
+          idempotencyKey: "idem-phone-1",
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(dispatchRes.isError, false))
+      const dispatchJson = try Effect.try(() => extractToolJson(dispatchRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual((dispatchJson.task as { readonly status: string }).status, "PendingApproval"))
+
+      const dupRes = try tryPromise(() => phoneClient.client.callTool({
+        name: "agent_dispatch",
+        arguments: {
+          taskId: "task-mac-2-ignored",
+          targetRunnerId: "claude-mac",
+          workspace: "/Users/nubs/repos/nubstack",
+          prompt: "Run pnpm quick and summarize test results",
+          idempotencyKey: "idem-phone-1",
+        },
+      }))
+      const dupJson = try Effect.try(() => extractToolJson(dupRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(dupJson.idempotentReplay, true))
+      try Effect.try(() => assert.strictEqual((dupJson.task as { readonly taskId: string }).taskId, "task-mac-1"))
+
+      const runnerCfg = {
+        runnerId: "claude-mac",
+        deviceDid: "did:key:z6MkMacStudio",
+        kind: "claude-code" as const,
+        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+      }
+      const unapprovedTick = try pollAndExecuteOnce(runnerCfg, effect () => ({ ok: true, output: "should not run" }))
+      try Effect.try(() => assert.strictEqual(unapprovedTick.claimed, false))
+
+      try dispatch.send({ type: "approveTask", taskId: "task-mac-1" })
+
+      const approvedTick = try pollAndExecuteOnce(runnerCfg, effect (ctx) => ({
+        ok: true,
+        output: `Claude Code ran on ${ctx.workspace}: 31/31 checks green`,
+      }))
+      try Effect.try(() => assert.strictEqual(approvedTick.claimed, true))
+      try Effect.try(() => assert.strictEqual(approvedTick.status, "Completed"))
+      try Effect.try(() => assert.strictEqual(approvedTick.claimGeneration, 1))
+
+      const taskStatusRes = try tryPromise(() => phoneClient.client.callTool({
+        name: "agent_task_status",
+        arguments: { taskId: "task-mac-1" },
+      }))
+      const taskStatusJson = try Effect.try(() => extractToolJson(taskStatusRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.ok(String(taskStatusJson.output).includes("31/31 checks green")))
+
+      const memSearch = try tryPromise(() => phoneClient.client.callTool({
+        name: "vault_search",
+        arguments: { query: "31/31 checks green" },
+      }))
+      const memJson = try Effect.try(() => extractToolJson(memSearch as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual((memJson.items as unknown[]).length, 1))
+
+      const toCancelRes = try tryPromise(() => phoneClient.client.callTool({
+        name: "agent_dispatch",
+        arguments: {
+          taskId: "task-cancel-1",
+          targetRunnerId: "claude-mac",
+          workspace: "/Users/nubs/repos/nubstack",
+          prompt: "Temporary check",
+          idempotencyKey: "idem-cancel-1",
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(toCancelRes.isError, false))
+
+      const cancelRes = try tryPromise(() => phoneClient.client.callTool({
+        name: "agent_cancel_task",
+        arguments: { taskId: "task-cancel-1" },
+      }))
+      const cancelJson = try Effect.try(() => extractToolJson(cancelRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(cancelJson.cancelled, true))
+      try Effect.try(() => assert.strictEqual((cancelJson.task as { readonly status: string }).status, "Cancelled"))
+
+      const noShellExecutor = createCommandRunnerExecutor({
+        runnerId: "custom-no-cmd",
+        deviceDid: "did:key:z6MkMacStudio",
+        kind: "custom",
+        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+      })
+      const noShellOutcome = try noShellExecutor({
+        task: Dispatch.emptyDispatchTask,
+        prompt: "echo should-not-run-in-shell",
+        workspace: "/Users/nubs/repos/nubstack",
+        runnerId: "custom-no-cmd",
+        generation: 1,
+      })
+      try Effect.try(() => assert.strictEqual(noShellOutcome.ok, false))
+      try Effect.try(() => assert.ok((noShellOutcome.error ?? "").includes("shell execution is disabled")))
+
+      try tryPromise(() => phoneClient.close())
+    }
+  })
+
+  it.effect('preserves raw binary blobs and SQLite people rows through makeVaultStoreMcpLayer (spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans")', effect () => {
+    const tmpDir = try Effect.try(() => makeTempVaultDir())
+    const store = try openVaultStore({ dataDir: tmpDir })
+    try ensuring(
+      effect {
+        provide makeVaultStoreMcpLayer(store) {
+          const policy = try Policy.Machine
+          const backend = try McpVaultBackend
+          try policy.send({
+            type: "requestGrant",
+            grantId: "grant-sqlite-mcp",
+            actorId: "sqlite-mcp-agent",
+            trustedAgent: true,
+            allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes"],
+            allowedSources: ["mcp-upload", "decisions"],
+            maxSensitivity: "StandardLevel",
+            restrictedElevated: false,
+            expiresAt: 10000,
+          })
+          try policy.send({ type: "approveGrant", grantId: "grant-sqlite-mcp" })
+          try policy.send({ type: "activateGrant", grantId: "grant-sqlite-mcp" })
+
+          const pair = try connectInMemoryMcpClient({
+            grantId: "grant-sqlite-mcp",
+            actorId: "sqlite-mcp-agent",
+            humanConfirmed: false,
+          })
+          const expectedBase64 = try Effect.try(() => rawBinarySampleBase64())
+          const putBinary = try tryPromise(() => pair.client.callTool({
+            name: "vault_put_file",
+            arguments: {
+              path: "images/sample.png",
+              contentBase64: expectedBase64,
+              mimeType: "image/png",
+              space: "Files",
+              title: "Sample PNG",
+            },
+          }))
+          try Effect.try(() => assert.strictEqual(putBinary.isError, false))
+          const putJson = try Effect.try(() => extractToolJson(putBinary as { readonly content: readonly unknown[] }))
+          const sha256 = String(putJson.sha256)
+          const blob = try backend.getBlobData(sha256)
+          try Effect.try(() => assert.strictEqual(blob?.contentBase64, expectedBase64))
+
+          const pinRes = try tryPromise(() => pair.client.callTool({
+            name: "vault_pin_decision",
+            arguments: {
+              title: "SQLite Persistence Check",
+              decision: "Verify SQLite people and decision items persist via MCP.",
+            },
+          }))
+          try Effect.try(() => assert.strictEqual(pinRes.isError, false))
+
+          const persistedActor = try store.getPerson("sqlite-mcp-agent")
+          try Effect.try(() => assert.strictEqual(persistedActor?.personId, "sqlite-mcp-agent"))
+
+          try tryPromise(() => pair.close())
+        }
+      },
+      effect {
+        try store.close()
+        Effect.try(() => removeTempVaultDir(tmpDir)) catch () => undefined
+      },
+    )
+  })
+})

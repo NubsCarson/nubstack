@@ -1,0 +1,149 @@
+import { EmbeddingError } from "./errors.vibe"
+
+export interface EmbeddingConfig {
+  readonly baseUrl?: string
+  readonly apiKey?: string
+  readonly model?: string
+}
+
+export interface EmbeddingProvider {
+  readonly configured: boolean
+  readonly model: string
+  readonly baseUrl: string
+  embed(texts: readonly string[]): readonly (readonly number[])[]!EmbeddingError
+}
+
+module node {
+  /** @throws {never} */
+  export function readEmbeddingEnv(): {
+    readonly baseUrl: string
+    readonly apiKey: string
+    readonly model: string
+  } {
+    const baseUrl = (process.env["EMBEDDING_BASE_URL"] ?? "").trim()
+    const apiKey = (process.env["EMBEDDING_API_KEY"] ?? "").trim()
+    const model = (process.env["EMBEDDING_MODEL"] ?? "").trim()
+    return { baseUrl, apiKey, model }
+  }
+
+  /** @throws {never} */
+  export function encodeFloat32Vector(vec: readonly number[]): Uint8Array {
+    const buffer = new ArrayBuffer(vec.length * 4)
+    const view = new DataView(buffer)
+    for (let i = 0; i < vec.length; i++) {
+      view.setFloat32(i * 4, vec[i] ?? 0, true)
+    }
+    return new Uint8Array(buffer)
+  }
+
+  /** @throws {never} */
+  export function decodeFloat32Vector(bytes: Uint8Array): readonly number[] {
+    const count = Math.floor(bytes.byteLength / 4)
+    const view = new DataView(bytes.buffer, bytes.byteOffset, count * 4)
+    const out: number[] = new Array(count)
+    for (let i = 0; i < count; i++) {
+      out[i] = view.getFloat32(i * 4, true)
+    }
+    return out
+  }
+
+  /** @throws {never} */
+  export function cosineSimilarity(a: readonly number[], b: readonly number[]): number {
+    if (a.length === 0 || a.length !== b.length) return 0
+    let dot = 0
+    let normA = 0
+    let normB = 0
+    for (let i = 0; i < a.length; i++) {
+      const av = a[i] ?? 0
+      const bv = b[i] ?? 0
+      dot += av * bv
+      normA += av * av
+      normB += bv * bv
+    }
+    const denom = Math.sqrt(normA) * Math.sqrt(normB)
+    return denom === 0 ? 0 : dot / denom
+  }
+
+  /** @throws {Error} */
+  export async function fetchOpenAiEmbeddings(
+    baseUrl: string,
+    apiKey: string,
+    model: string,
+    texts: readonly string[],
+  ): Promise<readonly (readonly number[])[]> {
+    const trimmed = baseUrl.replace(/\/+$/, "")
+    const endpoint = trimmed.endsWith("/embeddings") ? trimmed : `${trimmed}/embeddings`
+    const headers: Record<string, string> = {
+      "content-type": "application/json",
+    }
+    if (apiKey !== "") {
+      headers["authorization"] = `Bearer ${apiKey}`
+    }
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ model, input: [...texts] }),
+    })
+    if (!response.ok) {
+      const bodyText = await response.text()
+      throw new Error(`Embedding HTTP ${response.status}: ${bodyText.slice(0, 200)}`)
+    }
+    const parsed: unknown = await response.json()
+    if (typeof parsed !== "object" || parsed === null || !("data" in parsed)) {
+      throw new Error("Embedding response missing data array")
+    }
+    const rawData = (parsed as { readonly data: unknown }).data
+    if (!Array.isArray(rawData)) {
+      throw new Error("Embedding response data is not an array")
+    }
+    const vectors: number[][] = []
+    for (const entry of rawData) {
+      if (typeof entry !== "object" || entry === null || !("embedding" in entry)) {
+        throw new Error("Embedding entry missing embedding field")
+      }
+      const rawVec = (entry as { readonly embedding: unknown }).embedding
+      if (!Array.isArray(rawVec) || !rawVec.every((n) => typeof n === "number")) {
+        throw new Error("Embedding vector is not numeric")
+      }
+      vectors.push(rawVec)
+    }
+    return vectors
+  }
+}
+
+import {
+  cosineSimilarity,
+  decodeFloat32Vector,
+  encodeFloat32Vector,
+  fetchOpenAiEmbeddings,
+  readEmbeddingEnv,
+} from node
+
+export { cosineSimilarity, decodeFloat32Vector, encodeFloat32Vector }
+
+export function createEmbeddingProvider(config?: EmbeddingConfig): EmbeddingProvider {
+  const env = readEmbeddingEnv()
+  const baseUrl = (config?.baseUrl ?? env.baseUrl).trim()
+  const apiKey = (config?.apiKey ?? env.apiKey).trim()
+  const model = (config?.model ?? (env.model !== "" ? env.model : "text-embedding-3-small")).trim()
+  const configured = baseUrl !== ""
+
+  return {
+    configured,
+    model,
+    baseUrl,
+    effect embed(texts: readonly string[]): readonly (readonly number[])[]!EmbeddingError {
+      if (!configured || texts.length === 0) {
+        return []
+      }
+      return try tryPromise({
+        try: () => fetchOpenAiEmbeddings(baseUrl, apiKey, model, texts),
+        catch: (cause) =>
+          new EmbeddingError({
+            operation: "embed",
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+    },
+  }
+}

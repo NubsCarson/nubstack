@@ -1,0 +1,1575 @@
+import { type Vault } from "@nubstack/core"
+import { BlobNotFoundError, LeaseHeldError, StorageError } from "./errors.vibe"
+import {
+  type AuditEntryRecord,
+  type CursorRecord,
+  type ItemRecord,
+  type MachineName,
+  type MarkdownMirrorKind,
+  type PersonRecord,
+  type SearchHit,
+  type SearchQuery,
+  type SecretMetadata,
+  type StorageLayout,
+  type StoredBlobRecord,
+  type ThreadSummary,
+} from "./types.vibe"
+
+module node {
+  import * as crypto from "node:crypto"
+  import * as fs from "node:fs"
+  import * as os from "node:os"
+  import * as path from "node:path"
+  import { DatabaseSync, type SQLInputValue } from "node:sqlite"
+  import { type Policy, type Vault } from "@nubstack/core"
+  import { cosineSimilarity, decodeFloat32Vector, encodeFloat32Vector } from "./embeddings.vibe"
+  import {
+    type AuditEntryRecord,
+    type CursorRecord,
+    type ItemRecord,
+    type MachineName,
+    type MarkdownMirrorKind,
+    type PersonRecord,
+    type SearchHit,
+    type SearchQuery,
+    type SecretMetadata,
+    type StorageLayout,
+    type StoredBlobRecord,
+    type ThreadSummary,
+  } from "./types.vibe"
+
+  export const LATEST_SCHEMA_VERSION = 1
+
+  export interface RawBlobMeta {
+    readonly sha256: string
+    readonly byteSize: number
+    readonly mimeKind: string
+    readonly logicalPath: string
+    readonly encrypted: boolean
+    readonly ivHex: string
+    readonly tagHex: string
+    readonly createdAt: number
+  }
+
+  export interface RawSecretRow {
+    readonly credId: string
+    readonly label: string
+    readonly ivHex: string
+    readonly tagHex: string
+    readonly ciphertextB64: string
+    readonly createdAt: number
+    readonly rotatedAt: number
+  }
+
+  export interface SqliteHandle {
+    readonly db: DatabaseSync
+    readonly dataDir: string
+    readonly dbPath: string
+    readonly blobsDir: string
+    readonly mirrorDir: string
+    readonly lockPath: string
+    readonly ownerId: string
+    closed: boolean
+  }
+
+  export interface LeasePayload {
+    readonly ownerId: string
+    readonly pid: number
+    readonly hostname: string
+    readonly acquiredAt: number
+    readonly expiresAt: number
+  }
+
+  /** @throws {never} */
+  export function makeDefaultOwnerId(): string {
+    return `${os.hostname()}-${process.pid}-${crypto.randomBytes(4).toString("hex")}`
+  }
+
+  /** @throws {never} */
+  export function isLeaseConflictError(
+    cause: unknown,
+  ): cause is Error & { readonly leaseOwner: string; readonly lockPath: string } {
+    return cause instanceof Error && "leaseOwner" in cause && "lockPath" in cause
+  }
+
+  function makeLeaseConflictError(lockPath: string, owner: string): Error {
+    return Object.assign(new Error(`Vault lease held by ${owner}`), {
+      leaseOwner: owner,
+      lockPath,
+    })
+  }
+
+  function acquireOwnerLease(lockPath: string, ownerId: string, leaseTtlMs: number): void {
+    const now = Date.now()
+    const payload: LeasePayload = {
+      ownerId,
+      pid: process.pid,
+      hostname: os.hostname(),
+      acquiredAt: now,
+      expiresAt: now + leaseTtlMs,
+    }
+    const serialized = JSON.stringify(payload)
+    try {
+      const fd = fs.openSync(lockPath, "wx", 0o600)
+      try {
+        fs.writeFileSync(fd, serialized, "utf8")
+      } finally {
+        fs.closeSync(fd)
+      }
+      return
+    } catch (err) {
+      const code = typeof err === "object" && err !== null && "code" in err ? String((err as { code: unknown }).code) : ""
+      if (code !== "EEXIST") throw err
+    }
+    let existingOwner = "unknown"
+    let stale = false
+    try {
+      const existingRaw = fs.readFileSync(lockPath, "utf8")
+      const parsed = JSON.parse(existingRaw) as Partial<LeasePayload>
+      existingOwner = typeof parsed.ownerId === "string" && parsed.ownerId !== "" ? parsed.ownerId : "unknown"
+      if (typeof parsed.expiresAt === "number" && parsed.expiresAt <= now) {
+        stale = true
+      }
+    } catch {
+      stale = true
+    }
+    if (!stale) {
+      throw makeLeaseConflictError(lockPath, existingOwner)
+    }
+    try {
+      fs.unlinkSync(lockPath)
+    } catch {
+      throw makeLeaseConflictError(lockPath, existingOwner)
+    }
+    const fd = fs.openSync(lockPath, "wx", 0o600)
+    try {
+      fs.writeFileSync(fd, serialized, "utf8")
+    } finally {
+      fs.closeSync(fd)
+    }
+  }
+
+  function releaseOwnerLease(lockPath: string, ownerId: string): void {
+    if (!fs.existsSync(lockPath)) return
+    try {
+      const raw = fs.readFileSync(lockPath, "utf8")
+      const parsed = JSON.parse(raw) as Partial<LeasePayload>
+      if (parsed.ownerId === ownerId) {
+        fs.unlinkSync(lockPath)
+      }
+    } catch {
+      return
+    }
+  }
+
+  function runMigrations(db: DatabaseSync): void {
+    const versionRow = db.prepare("PRAGMA user_version").get() as Record<string, unknown> | undefined
+    const currentVersion = Number(versionRow?.["user_version"] ?? 0)
+    if (currentVersion >= LATEST_SCHEMA_VERSION) return
+    db.exec("BEGIN IMMEDIATE")
+    try {
+      if (currentVersion < 1) {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS machine_states (
+            name TEXT PRIMARY KEY,
+            state_json TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS blobs (
+            sha256 TEXT PRIMARY KEY,
+            byte_size INTEGER NOT NULL,
+            mime_kind TEXT NOT NULL,
+            logical_path TEXT NOT NULL DEFAULT '',
+            encrypted INTEGER NOT NULL DEFAULT 0,
+            iv_hex TEXT NOT NULL DEFAULT '',
+            tag_hex TEXT NOT NULL DEFAULT '',
+            created_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS threads (
+            thread_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            space TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            latest_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS items (
+            item_id TEXT PRIMARY KEY,
+            thread_id TEXT NOT NULL,
+            space TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            source_seq INTEGER NOT NULL,
+            blob_sha256 TEXT NOT NULL DEFAULT '',
+            author_person_id TEXT NOT NULL DEFAULT '',
+            author_name TEXT NOT NULL DEFAULT '',
+            title TEXT NOT NULL DEFAULT '',
+            body TEXT NOT NULL DEFAULT '',
+            logical_path TEXT NOT NULL DEFAULT '',
+            sensitivity TEXT NOT NULL DEFAULT 'StandardLevel',
+            created_at INTEGER NOT NULL,
+            metadata_json TEXT NOT NULL DEFAULT '{}'
+          );
+          CREATE VIRTUAL TABLE IF NOT EXISTS items_fts USING fts5(
+            item_id UNINDEXED,
+            title,
+            body,
+            author_name,
+            source_id,
+            space,
+            logical_path,
+            tokenize='porter unicode61'
+          );
+          CREATE TABLE IF NOT EXISTS embeddings (
+            item_id TEXT PRIMARY KEY,
+            model TEXT NOT NULL,
+            dims INTEGER NOT NULL,
+            vector_blob BLOB NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS people (
+            person_id TEXT PRIMARY KEY,
+            display_name TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            retired INTEGER NOT NULL DEFAULT 0,
+            merged_into TEXT NOT NULL DEFAULT '',
+            notes TEXT NOT NULL DEFAULT '',
+            updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS identities (
+            namespace TEXT NOT NULL,
+            handle TEXT NOT NULL,
+            person_id TEXT NOT NULL,
+            PRIMARY KEY (namespace, handle, person_id)
+          );
+          CREATE TABLE IF NOT EXISTS person_edges (
+            from_person_id TEXT NOT NULL,
+            to_person_id TEXT NOT NULL,
+            relation TEXT NOT NULL,
+            PRIMARY KEY (from_person_id, to_person_id, relation)
+          );
+          CREATE TABLE IF NOT EXISTS cursors (
+            source_id TEXT PRIMARY KEY,
+            seq INTEGER NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS secrets (
+            cred_id TEXT PRIMARY KEY,
+            label TEXT NOT NULL,
+            iv_hex TEXT NOT NULL,
+            tag_hex TEXT NOT NULL,
+            ciphertext_b64 TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            rotated_at INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS audit_log (
+            seq INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT NOT NULL,
+            actor_id TEXT NOT NULL,
+            grant_id TEXT NOT NULL,
+            action TEXT NOT NULL,
+            target_id TEXT NOT NULL,
+            detail_json TEXT NOT NULL,
+            timestamp INTEGER NOT NULL
+          );
+          CREATE TABLE IF NOT EXISTS markdown_mirror_meta (
+            relative_path TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            title TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            updated_at INTEGER NOT NULL
+          );
+          CREATE INDEX IF NOT EXISTS idx_items_thread ON items(thread_id, created_at);
+          CREATE INDEX IF NOT EXISTS idx_items_source_seq ON items(source_id, source_seq);
+          CREATE INDEX IF NOT EXISTS idx_items_author ON items(author_person_id, created_at);
+          CREATE INDEX IF NOT EXISTS idx_items_space_time ON items(space, created_at);
+          CREATE INDEX IF NOT EXISTS idx_identities_person ON identities(person_id);
+          CREATE INDEX IF NOT EXISTS idx_audit_time ON audit_log(timestamp);
+          PRAGMA user_version = 1;
+        `)
+      }
+      db.exec("COMMIT")
+    } catch (err) {
+      db.exec("ROLLBACK")
+      throw err
+    }
+  }
+
+  /** @throws {Error} */
+  export function openSqlite(layout: StorageLayout, ownerId: string, leaseTtlMs: number): SqliteHandle {
+    const dataDir = path.resolve(layout.dataDir)
+    const blobsDir = path.join(dataDir, layout.blobsDirName)
+    const mirrorDir = path.join(dataDir, layout.markdownMirrorDirName)
+    const lockPath = path.join(dataDir, ".vault.lock")
+    const dbPath = path.join(dataDir, layout.sqliteFilename)
+
+    fs.mkdirSync(dataDir, { recursive: true })
+    fs.mkdirSync(blobsDir, { recursive: true })
+    fs.mkdirSync(path.join(mirrorDir, "people"), { recursive: true })
+    fs.mkdirSync(path.join(mirrorDir, "notes"), { recursive: true })
+    fs.mkdirSync(path.join(mirrorDir, "decisions"), { recursive: true })
+
+    acquireOwnerLease(lockPath, ownerId, leaseTtlMs)
+    try {
+      const db = new DatabaseSync(dbPath)
+      db.exec("PRAGMA journal_mode = WAL;")
+      db.exec("PRAGMA synchronous = NORMAL;")
+      db.exec("PRAGMA foreign_keys = ON;")
+      db.exec("PRAGMA busy_timeout = 5000;")
+      runMigrations(db)
+      return { db, dataDir, dbPath, blobsDir, mirrorDir, lockPath, ownerId, closed: false }
+    } catch (err) {
+      releaseOwnerLease(lockPath, ownerId)
+      throw err
+    }
+  }
+
+  /** @throws {never} */
+  export function closeSqlite(handle: SqliteHandle): void {
+    if (handle.closed) return
+    handle.closed = true
+    try {
+      handle.db.close()
+    } catch {
+      void 0
+    }
+    releaseOwnerLease(handle.lockPath, handle.ownerId)
+  }
+
+  /** @throws {Error} */
+  export function readSchemaVersion(handle: SqliteHandle): number {
+    const row = handle.db.prepare("PRAGMA user_version").get() as Record<string, unknown> | undefined
+    return Number(row?.["user_version"] ?? 0)
+  }
+
+  /** @throws {Error} */
+  export function loadMachineStateJson(handle: SqliteHandle, name: MachineName): string | undefined {
+    const row = handle.db.prepare("SELECT state_json FROM machine_states WHERE name = ?").get(name) as
+      | { readonly state_json: string }
+      | undefined
+    return row?.state_json
+  }
+
+  /** @throws {Error} */
+  export function saveMachineStateJson(handle: SqliteHandle, name: MachineName, stateJson: string): void {
+    handle.db
+      .prepare(
+        `INSERT INTO machine_states (name, state_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET state_json = excluded.state_json, updated_at = excluded.updated_at`,
+      )
+      .run(name, stateJson, Date.now())
+  }
+
+  /** @throws {never} */
+  export function blobFilePath(blobsDir: string, sha256: string): string {
+    const prefix = sha256.slice(0, 2)
+    return path.join(blobsDir, prefix, `${sha256}.blob`)
+  }
+
+  /** @throws {Error} */
+  export function readBlobMeta(handle: SqliteHandle, sha256: string): RawBlobMeta | undefined {
+    const row = handle.db
+      .prepare("SELECT sha256, byte_size, mime_kind, logical_path, encrypted, iv_hex, tag_hex, created_at FROM blobs WHERE sha256 = ?")
+      .get(sha256) as Record<string, unknown> | undefined
+    if (row === undefined) return undefined
+    return {
+      sha256: String(row["sha256"]),
+      byteSize: Number(row["byte_size"]),
+      mimeKind: String(row["mime_kind"]),
+      logicalPath: String(row["logical_path"]),
+      encrypted: Number(row["encrypted"]) === 1,
+      ivHex: String(row["iv_hex"]),
+      tagHex: String(row["tag_hex"]),
+      createdAt: Number(row["created_at"]),
+    }
+  }
+
+  /** @throws {Error} */
+  export function writeBlobFileAndMeta(
+    handle: SqliteHandle,
+    meta: RawBlobMeta,
+    storedBytes: Uint8Array,
+  ): StoredBlobRecord {
+    const existing = readBlobMeta(handle, meta.sha256)
+    if (existing !== undefined) {
+      return {
+        sha256: existing.sha256,
+        byteSize: existing.byteSize,
+        mimeKind: existing.mimeKind,
+        logicalPath: existing.logicalPath,
+        encrypted: existing.encrypted,
+        createdAt: existing.createdAt,
+      }
+    }
+    const targetPath = blobFilePath(handle.blobsDir, meta.sha256)
+    fs.mkdirSync(path.dirname(targetPath), { recursive: true })
+    const tmpPath = `${targetPath}.${process.pid}.${crypto.randomBytes(4).toString("hex")}.tmp`
+    fs.writeFileSync(tmpPath, storedBytes)
+    fs.renameSync(tmpPath, targetPath)
+    handle.db
+      .prepare(
+        `INSERT OR IGNORE INTO blobs (sha256, byte_size, mime_kind, logical_path, encrypted, iv_hex, tag_hex, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        meta.sha256,
+        meta.byteSize,
+        meta.mimeKind,
+        meta.logicalPath,
+        meta.encrypted ? 1 : 0,
+        meta.ivHex,
+        meta.tagHex,
+        meta.createdAt,
+      )
+    return {
+      sha256: meta.sha256,
+      byteSize: meta.byteSize,
+      mimeKind: meta.mimeKind,
+      logicalPath: meta.logicalPath,
+      encrypted: meta.encrypted,
+      createdAt: meta.createdAt,
+    }
+  }
+
+  /** @throws {Error} */
+  export function readBlobDiskBytes(handle: SqliteHandle, sha256: string): Uint8Array | undefined {
+    const targetPath = blobFilePath(handle.blobsDir, sha256)
+    if (!fs.existsSync(targetPath)) return undefined
+    return new Uint8Array(fs.readFileSync(targetPath))
+  }
+
+  /** @throws {Error} */
+  export function listBlobMetas(handle: SqliteHandle, limit: number): readonly StoredBlobRecord[] {
+    const rows = handle.db
+      .prepare(
+        "SELECT sha256, byte_size, mime_kind, logical_path, encrypted, created_at FROM blobs ORDER BY created_at DESC LIMIT ?",
+      )
+      .all(limit) as Record<string, unknown>[]
+    return rows.map((row) => ({
+      sha256: String(row["sha256"]),
+      byteSize: Number(row["byte_size"]),
+      mimeKind: String(row["mime_kind"]),
+      logicalPath: String(row["logical_path"]),
+      encrypted: Number(row["encrypted"]) === 1,
+      createdAt: Number(row["created_at"]),
+    }))
+  }
+
+  /** @throws {never} */
+  export function slugifyName(input: string): string {
+    const cleaned = input
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+    return cleaned !== "" ? cleaned.slice(0, 80) : "item"
+  }
+
+  function rowToItem(row: Record<string, unknown>): ItemRecord {
+    return {
+      itemId: String(row["item_id"]),
+      threadId: String(row["thread_id"]),
+      space: String(row["space"]) as Vault.VaultSpace,
+      kind: String(row["kind"]) as Vault.ItemKind,
+      sourceId: String(row["source_id"]),
+      sourceSeq: Number(row["source_seq"]),
+      blobSha256: String(row["blob_sha256"]),
+      authorPersonId: String(row["author_person_id"]),
+      authorName: String(row["author_name"]),
+      title: String(row["title"]),
+      body: String(row["body"]),
+      logicalPath: String(row["logical_path"]),
+      sensitivity: String(row["sensitivity"]) as Policy.Sensitivity,
+      createdAt: Number(row["created_at"]),
+      metadataJson: String(row["metadata_json"]),
+    }
+  }
+
+  /** @throws {Error} */
+  export function getItemRow(handle: SqliteHandle, itemId: string): ItemRecord | undefined {
+    const row = handle.db.prepare("SELECT * FROM items WHERE item_id = ?").get(itemId) as
+      | Record<string, unknown>
+      | undefined
+    return row === undefined ? undefined : rowToItem(row)
+  }
+
+  /** @throws {Error} */
+  export function upsertItemRow(handle: SqliteHandle, item: ItemRecord): ItemRecord {
+    const existing = getItemRow(handle, item.itemId)
+    if (existing !== undefined) return existing
+    handle.db.exec("BEGIN IMMEDIATE")
+    try {
+      handle.db
+        .prepare(
+          `INSERT INTO threads (thread_id, title, space, source_id, latest_at)
+           VALUES (?, ?, ?, ?, ?)
+           ON CONFLICT(thread_id) DO UPDATE SET
+             latest_at = MAX(threads.latest_at, excluded.latest_at),
+             title = CASE WHEN threads.title = '' THEN excluded.title ELSE threads.title END`,
+        )
+        .run(item.threadId, item.title !== "" ? item.title : item.threadId, item.space, item.sourceId, item.createdAt)
+      handle.db
+        .prepare(
+          `INSERT INTO items (
+             item_id, thread_id, space, kind, source_id, source_seq, blob_sha256,
+             author_person_id, author_name, title, body, logical_path, sensitivity, created_at, metadata_json
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          item.itemId,
+          item.threadId,
+          item.space,
+          item.kind,
+          item.sourceId,
+          item.sourceSeq,
+          item.blobSha256,
+          item.authorPersonId,
+          item.authorName,
+          item.title,
+          item.body,
+          item.logicalPath,
+          item.sensitivity,
+          item.createdAt,
+          item.metadataJson,
+        )
+      handle.db
+        .prepare(
+          `INSERT INTO items_fts (item_id, title, body, author_name, source_id, space, logical_path)
+           VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(item.itemId, item.title, item.body, item.authorName, item.sourceId, item.space, item.logicalPath)
+      handle.db
+        .prepare(
+          `INSERT INTO cursors (source_id, seq, updated_at)
+           VALUES (?, ?, ?)
+           ON CONFLICT(source_id) DO UPDATE SET
+             seq = MAX(cursors.seq, excluded.seq),
+             updated_at = excluded.updated_at`,
+        )
+        .run(item.sourceId, item.sourceSeq, Date.now())
+      handle.db.exec("COMMIT")
+    } catch (err) {
+      handle.db.exec("ROLLBACK")
+      throw err
+    }
+    return item
+  }
+
+  /** @throws {Error} */
+  export function getThreadRows(handle: SqliteHandle, threadId: string): readonly ItemRecord[] {
+    const rows = handle.db
+      .prepare("SELECT * FROM items WHERE thread_id = ? ORDER BY created_at ASC, source_seq ASC")
+      .all(threadId) as Record<string, unknown>[]
+    return rows.map(rowToItem)
+  }
+
+  /** @throws {Error} */
+  export function listThreadSummaries(handle: SqliteHandle, limit: number): readonly ThreadSummary[] {
+    const rows = handle.db
+      .prepare(
+        `SELECT t.thread_id, t.title, t.space, t.source_id, t.latest_at, COUNT(i.item_id) AS item_count
+         FROM threads t
+         LEFT JOIN items i ON i.thread_id = t.thread_id
+         GROUP BY t.thread_id
+         ORDER BY t.latest_at DESC
+         LIMIT ?`,
+      )
+      .all(limit) as Record<string, unknown>[]
+    return rows.map((row) => ({
+      threadId: String(row["thread_id"]),
+      title: String(row["title"]),
+      space: String(row["space"]) as Vault.VaultSpace,
+      sourceId: String(row["source_id"]),
+      itemCount: Number(row["item_count"]),
+      latestAt: Number(row["latest_at"]),
+    }))
+  }
+
+  /** @throws {Error} */
+  export function getPersonTimelineRows(handle: SqliteHandle, personId: string, limit: number): readonly ItemRecord[] {
+    const rows = handle.db
+      .prepare("SELECT * FROM items WHERE author_person_id = ? ORDER BY created_at DESC LIMIT ?")
+      .all(personId, limit) as Record<string, unknown>[]
+    return rows.map(rowToItem)
+  }
+
+  /** @throws {Error} */
+  export function upsertCursorRow(handle: SqliteHandle, sourceId: string, seq: number): CursorRecord {
+    const updatedAt = Date.now()
+    handle.db
+      .prepare(
+        `INSERT INTO cursors (source_id, seq, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(source_id) DO UPDATE SET
+           seq = MAX(cursors.seq, excluded.seq),
+           updated_at = excluded.updated_at`,
+      )
+      .run(sourceId, seq, updatedAt)
+    const row = handle.db.prepare("SELECT source_id, seq, updated_at FROM cursors WHERE source_id = ?").get(sourceId) as
+      | Record<string, unknown>
+      | undefined
+    return {
+      sourceId,
+      seq: Number(row?.["seq"] ?? seq),
+      updatedAt: Number(row?.["updated_at"] ?? updatedAt),
+    }
+  }
+
+  /** @throws {Error} */
+  export function readCursorRow(handle: SqliteHandle, sourceId: string): number {
+    const row = handle.db.prepare("SELECT seq FROM cursors WHERE source_id = ?").get(sourceId) as
+      | Record<string, unknown>
+      | undefined
+    return row === undefined ? 0 : Number(row["seq"])
+  }
+
+  /** @throws {Error} */
+  export function listCursorRows(handle: SqliteHandle): readonly CursorRecord[] {
+    const rows = handle.db
+      .prepare("SELECT source_id, seq, updated_at FROM cursors ORDER BY source_id ASC")
+      .all() as Record<string, unknown>[]
+    return rows.map((row) => ({
+      sourceId: String(row["source_id"]),
+      seq: Number(row["seq"]),
+      updatedAt: Number(row["updated_at"]),
+    }))
+  }
+
+  /** @throws {Error} */
+  export function upsertEmbeddingRow(
+    handle: SqliteHandle,
+    itemId: string,
+    model: string,
+    vector: readonly number[],
+  ): void {
+    const blob = encodeFloat32Vector(vector)
+    handle.db
+      .prepare(
+        `INSERT INTO embeddings (item_id, model, dims, vector_blob, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(item_id) DO UPDATE SET
+           model = excluded.model,
+           dims = excluded.dims,
+           vector_blob = excluded.vector_blob,
+           updated_at = excluded.updated_at`,
+      )
+      .run(itemId, model, vector.length, blob, Date.now())
+  }
+
+  function sanitizeFtsQuery(raw: string): string {
+    const tokens = raw
+      .trim()
+      .split(/\s+/)
+      .map((t) => t.replace(/["'`*^()[\]{}:+\-~!?\\]/g, "").trim())
+      .filter((t) => t.length > 0)
+    if (tokens.length === 0) return ""
+    return tokens.map((t) => `"${t}"`).join(" ")
+  }
+
+  function buildFilterClauses(
+    query: SearchQuery,
+    tableAlias: string,
+  ): { readonly sql: string; readonly params: SQLInputValue[] } {
+    const clauses: string[] = []
+    const params: SQLInputValue[] = []
+    if (query.spaces !== undefined && query.spaces.length > 0) {
+      clauses.push(`${tableAlias}.space IN (${query.spaces.map(() => "?").join(", ")})`)
+      params.push(...query.spaces)
+    }
+    if (query.sources !== undefined && query.sources.length > 0) {
+      clauses.push(`${tableAlias}.source_id IN (${query.sources.map(() => "?").join(", ")})`)
+      params.push(...query.sources)
+    }
+    if (query.kinds !== undefined && query.kinds.length > 0) {
+      clauses.push(`${tableAlias}.kind IN (${query.kinds.map(() => "?").join(", ")})`)
+      params.push(...query.kinds)
+    }
+    if (query.authorPersonId !== undefined && query.authorPersonId !== "") {
+      clauses.push(`${tableAlias}.author_person_id = ?`)
+      params.push(query.authorPersonId)
+    }
+    if (query.threadId !== undefined && query.threadId !== "") {
+      clauses.push(`${tableAlias}.thread_id = ?`)
+      params.push(query.threadId)
+    }
+    if (query.sinceMs !== undefined) {
+      clauses.push(`${tableAlias}.created_at >= ?`)
+      params.push(query.sinceMs)
+    }
+    if (query.untilMs !== undefined) {
+      clauses.push(`${tableAlias}.created_at <= ?`)
+      params.push(query.untilMs)
+    }
+    return {
+      sql: clauses.length > 0 ? clauses.join(" AND ") : "1 = 1",
+      params,
+    }
+  }
+
+  /** @throws {Error} */
+  export function executeSearchQuery(
+    handle: SqliteHandle,
+    query: SearchQuery,
+    queryVector: readonly number[] | undefined,
+  ): readonly SearchHit[] {
+    const limit = Math.max(1, Math.min(query.limit ?? 25, 200))
+    const ftsQuery = query.query !== undefined ? sanitizeFtsQuery(query.query) : ""
+    const filters = buildFilterClauses(query, "i")
+    const hasVector = queryVector !== undefined && queryVector.length > 0
+    const hybridWeight = query.hybridWeight ?? (ftsQuery !== "" && hasVector ? 0.5 : hasVector ? 1 : 0)
+    const hitsById = new Map<string, { item: ItemRecord; bm25Score: number; vectorScore: number; snippet: string }>()
+
+    if (ftsQuery !== "") {
+      const ftsRows = handle.db
+        .prepare(
+          `SELECT i.*, bm25(items_fts) AS rank_score,
+                  snippet(items_fts, 2, '[', ']', '...', 16) AS match_snippet
+           FROM items_fts
+           JOIN items i ON i.item_id = items_fts.item_id
+           WHERE items_fts MATCH ? AND ${filters.sql}
+           ORDER BY rank_score ASC
+           LIMIT ?`,
+        )
+        .all(ftsQuery, ...filters.params, limit * 3) as Record<string, unknown>[]
+      for (const row of ftsRows) {
+        const item = rowToItem(row)
+        const rawRank = Number(row["rank_score"] ?? 0)
+        const normalizedBm25 = 1 / (1 + Math.exp(rawRank))
+        hitsById.set(item.itemId, {
+          item,
+          bm25Score: normalizedBm25,
+          vectorScore: 0,
+          snippet: String(row["match_snippet"] ?? item.body.slice(0, 160)),
+        })
+      }
+    }
+
+    if (hasVector) {
+      const vecRows = handle.db
+        .prepare(
+          `SELECT i.*, e.vector_blob
+           FROM embeddings e
+           JOIN items i ON i.item_id = e.item_id
+           WHERE ${filters.sql}`,
+        )
+        .all(...filters.params) as Record<string, unknown>[]
+      for (const row of vecRows) {
+        const rawBlob = row["vector_blob"]
+        if (!(rawBlob instanceof Uint8Array)) continue
+        const vec = decodeFloat32Vector(rawBlob)
+        const sim = cosineSimilarity(queryVector, vec)
+        if (sim <= 0 && !hitsById.has(String(row["item_id"]))) continue
+        const item = rowToItem(row)
+        const existing = hitsById.get(item.itemId)
+        if (existing !== undefined) {
+          existing.vectorScore = sim
+        } else {
+          hitsById.set(item.itemId, {
+            item,
+            bm25Score: 0,
+            vectorScore: sim,
+            snippet: item.body.slice(0, 160),
+          })
+        }
+      }
+    }
+
+    if (ftsQuery === "" && !hasVector) {
+      const recentRows = handle.db
+        .prepare(
+          `SELECT i.* FROM items i
+           WHERE ${filters.sql}
+           ORDER BY i.created_at DESC
+           LIMIT ?`,
+        )
+        .all(...filters.params, limit) as Record<string, unknown>[]
+      for (const row of recentRows) {
+        const item = rowToItem(row)
+        hitsById.set(item.itemId, {
+          item,
+          bm25Score: 0,
+          vectorScore: 0,
+          snippet: item.body.slice(0, 160),
+        })
+      }
+    }
+
+    const scored: SearchHit[] = []
+    for (const entry of hitsById.values()) {
+      const score =
+        ftsQuery !== "" && hasVector
+          ? (1 - hybridWeight) * entry.bm25Score + hybridWeight * entry.vectorScore
+          : hasVector
+            ? entry.vectorScore
+            : entry.bm25Score
+      scored.push({
+        item: entry.item,
+        score,
+        bm25Score: entry.bm25Score,
+        vectorScore: entry.vectorScore,
+        snippet: entry.snippet,
+      })
+    }
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.item.createdAt - a.item.createdAt))
+    return scored.slice(0, limit)
+  }
+
+  /** @throws {Error} */
+  export function insertPersonRow(
+    handle: SqliteHandle,
+    personId: string,
+    displayName: string,
+    notes: string,
+  ): void {
+    const slug = slugifyName(displayName !== "" ? displayName : personId)
+    handle.db
+      .prepare(
+        `INSERT INTO people (person_id, display_name, slug, retired, merged_into, notes, updated_at)
+         VALUES (?, ?, ?, 0, '', ?, ?)
+         ON CONFLICT(person_id) DO UPDATE SET
+           display_name = excluded.display_name,
+           slug = excluded.slug,
+           notes = excluded.notes,
+           updated_at = excluded.updated_at`,
+      )
+      .run(personId, displayName, slug, notes, Date.now())
+  }
+
+  /** @throws {Error} */
+  export function insertIdentityRow(
+    handle: SqliteHandle,
+    namespace: string,
+    handleStr: string,
+    personId: string,
+  ): void {
+    handle.db
+      .prepare("INSERT OR IGNORE INTO identities (namespace, handle, person_id) VALUES (?, ?, ?)")
+      .run(namespace, handleStr, personId)
+  }
+
+  /** @throws {Error} */
+  export function insertEdgeRow(
+    handle: SqliteHandle,
+    fromPersonId: string,
+    toPersonId: string,
+    relation: string,
+  ): void {
+    handle.db
+      .prepare("INSERT OR IGNORE INTO person_edges (from_person_id, to_person_id, relation) VALUES (?, ?, ?)")
+      .run(fromPersonId, toPersonId, relation)
+  }
+
+  /** @throws {Error} */
+  export function mergePersonRows(
+    handle: SqliteHandle,
+    sourcePersonId: string,
+    targetPersonId: string,
+  ): void {
+    const now = Date.now()
+    handle.db.exec("BEGIN IMMEDIATE")
+    try {
+      const targetRow = handle.db
+        .prepare("SELECT display_name FROM people WHERE person_id = ?")
+        .get(targetPersonId) as { readonly display_name: string } | undefined
+      const targetName = targetRow?.display_name ?? targetPersonId
+
+      const sourceIdentities = handle.db
+        .prepare("SELECT namespace, handle FROM identities WHERE person_id = ?")
+        .all(sourcePersonId) as { readonly namespace: string; readonly handle: string }[]
+      handle.db.prepare("DELETE FROM identities WHERE person_id = ?").run(sourcePersonId)
+      for (const claim of sourceIdentities) {
+        handle.db
+          .prepare("INSERT OR IGNORE INTO identities (namespace, handle, person_id) VALUES (?, ?, ?)")
+          .run(claim.namespace, claim.handle, targetPersonId)
+      }
+
+      const affectedItems = handle.db
+        .prepare("SELECT item_id, title, body, source_id, space, logical_path FROM items WHERE author_person_id = ?")
+        .all(sourcePersonId) as Record<string, unknown>[]
+      handle.db
+        .prepare("UPDATE items SET author_person_id = ?, author_name = ? WHERE author_person_id = ?")
+        .run(targetPersonId, targetName, sourcePersonId)
+      for (const row of affectedItems) {
+        const itemId = String(row["item_id"])
+        handle.db.prepare("DELETE FROM items_fts WHERE item_id = ?").run(itemId)
+        handle.db
+          .prepare(
+            "INSERT INTO items_fts (item_id, title, body, author_name, source_id, space, logical_path) VALUES (?, ?, ?, ?, ?, ?, ?)",
+          )
+          .run(
+            itemId,
+            String(row["title"]),
+            String(row["body"]),
+            targetName,
+            String(row["source_id"]),
+            String(row["space"]),
+            String(row["logical_path"]),
+          )
+      }
+
+      const existingEdges = handle.db
+        .prepare(
+          "SELECT from_person_id, to_person_id, relation FROM person_edges WHERE from_person_id = ? OR to_person_id = ?",
+        )
+        .all(sourcePersonId, sourcePersonId) as {
+        readonly from_person_id: string
+        readonly to_person_id: string
+        readonly relation: string
+      }[]
+      handle.db
+        .prepare("DELETE FROM person_edges WHERE from_person_id = ? OR to_person_id = ?")
+        .run(sourcePersonId, sourcePersonId)
+      for (const edge of existingEdges) {
+        const nextFrom = edge.from_person_id === sourcePersonId ? targetPersonId : edge.from_person_id
+        const nextTo = edge.to_person_id === sourcePersonId ? targetPersonId : edge.to_person_id
+        if (nextFrom !== nextTo) {
+          handle.db
+            .prepare("INSERT OR IGNORE INTO person_edges (from_person_id, to_person_id, relation) VALUES (?, ?, ?)")
+            .run(nextFrom, nextTo, edge.relation)
+        }
+      }
+
+      handle.db
+        .prepare("UPDATE people SET retired = 1, merged_into = ?, updated_at = ? WHERE person_id = ?")
+        .run(targetPersonId, now, sourcePersonId)
+      handle.db.prepare("UPDATE people SET updated_at = ? WHERE person_id = ?").run(now, targetPersonId)
+      handle.db.exec("COMMIT")
+    } catch (err) {
+      handle.db.exec("ROLLBACK")
+      throw err
+    }
+  }
+
+  /** @throws {Error} */
+  export function readPersonRow(handle: SqliteHandle, personId: string): PersonRecord | undefined {
+    const row = handle.db
+      .prepare("SELECT person_id, display_name, slug, retired, merged_into, notes FROM people WHERE person_id = ?")
+      .get(personId) as Record<string, unknown> | undefined
+    if (row === undefined) return undefined
+    const identityRows = handle.db
+      .prepare("SELECT namespace, handle, person_id FROM identities WHERE person_id = ? ORDER BY namespace, handle")
+      .all(personId) as Record<string, unknown>[]
+    const edgeRows = handle.db
+      .prepare(
+        "SELECT from_person_id, to_person_id, relation FROM person_edges WHERE from_person_id = ? OR to_person_id = ? ORDER BY relation, from_person_id, to_person_id",
+      )
+      .all(personId, personId) as Record<string, unknown>[]
+    return {
+      personId: String(row["person_id"]),
+      displayName: String(row["display_name"]),
+      slug: String(row["slug"]),
+      retired: Number(row["retired"]) === 1,
+      mergedInto: String(row["merged_into"]),
+      notes: String(row["notes"]),
+      identities: identityRows.map((i) => ({
+        namespace: String(i["namespace"]),
+        handle: String(i["handle"]),
+        personId: String(i["person_id"]),
+      })),
+      edges: edgeRows.map((e) => ({
+        fromPersonId: String(e["from_person_id"]),
+        toPersonId: String(e["to_person_id"]),
+        relation: String(e["relation"]),
+      })),
+    }
+  }
+
+  /** @throws {Error} */
+  export function resolvePersonByIdentityRow(
+    handle: SqliteHandle,
+    namespace: string,
+    handleStr: string,
+  ): PersonRecord | undefined {
+    const row = handle.db
+      .prepare(
+        `SELECT i.person_id
+         FROM identities i
+         JOIN people p ON p.person_id = i.person_id
+         WHERE i.namespace = ? AND i.handle = ? AND p.retired = 0
+         LIMIT 1`,
+      )
+      .get(namespace, handleStr) as { readonly person_id: string } | undefined
+    return row === undefined ? undefined : readPersonRow(handle, row.person_id)
+  }
+
+  /** @throws {Error} */
+  export function listPeopleRows(handle: SqliteHandle, includeRetired: boolean): readonly PersonRecord[] {
+    const sql = includeRetired
+      ? "SELECT person_id FROM people ORDER BY display_name ASC"
+      : "SELECT person_id FROM people WHERE retired = 0 ORDER BY display_name ASC"
+    const rows = handle.db.prepare(sql).all() as { readonly person_id: string }[]
+    const out: PersonRecord[] = []
+    for (const row of rows) {
+      const person = readPersonRow(handle, row.person_id)
+      if (person !== undefined) out.push(person)
+    }
+    return out
+  }
+
+  /** @throws {Error} */
+  export function upsertSecretRow(handle: SqliteHandle, row: RawSecretRow): SecretMetadata {
+    handle.db
+      .prepare(
+        `INSERT INTO secrets (cred_id, label, iv_hex, tag_hex, ciphertext_b64, created_at, rotated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(cred_id) DO UPDATE SET
+           label = excluded.label,
+           iv_hex = excluded.iv_hex,
+           tag_hex = excluded.tag_hex,
+           ciphertext_b64 = excluded.ciphertext_b64,
+           rotated_at = excluded.rotated_at`,
+      )
+      .run(row.credId, row.label, row.ivHex, row.tagHex, row.ciphertextB64, row.createdAt, row.rotatedAt)
+    return {
+      credId: row.credId,
+      label: row.label,
+      createdAt: row.createdAt,
+      rotatedAt: row.rotatedAt,
+    }
+  }
+
+  /** @throws {Error} */
+  export function readSecretRow(handle: SqliteHandle, credId: string): RawSecretRow | undefined {
+    const row = handle.db
+      .prepare("SELECT cred_id, label, iv_hex, tag_hex, ciphertext_b64, created_at, rotated_at FROM secrets WHERE cred_id = ?")
+      .get(credId) as Record<string, unknown> | undefined
+    if (row === undefined) return undefined
+    return {
+      credId: String(row["cred_id"]),
+      label: String(row["label"]),
+      ivHex: String(row["iv_hex"]),
+      tagHex: String(row["tag_hex"]),
+      ciphertextB64: String(row["ciphertext_b64"]),
+      createdAt: Number(row["created_at"]),
+      rotatedAt: Number(row["rotated_at"]),
+    }
+  }
+
+  /** @throws {Error} */
+  export function listSecretMetadataRows(handle: SqliteHandle): readonly SecretMetadata[] {
+    const rows = handle.db
+      .prepare("SELECT cred_id, label, created_at, rotated_at FROM secrets ORDER BY cred_id ASC")
+      .all() as Record<string, unknown>[]
+    return rows.map((row) => ({
+      credId: String(row["cred_id"]),
+      label: String(row["label"]),
+      createdAt: Number(row["created_at"]),
+      rotatedAt: Number(row["rotated_at"]),
+    }))
+  }
+
+  /** @throws {Error} */
+  export function insertAuditRow(
+    handle: SqliteHandle,
+    category: string,
+    actorId: string,
+    grantId: string,
+    action: string,
+    targetId: string,
+    detailJson: string,
+    timestamp: number,
+  ): AuditEntryRecord {
+    const result = handle.db
+      .prepare(
+        `INSERT INTO audit_log (category, actor_id, grant_id, action, target_id, detail_json, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(category, actorId, grantId, action, targetId, detailJson, timestamp)
+    return {
+      seq: Number(result.lastInsertRowid),
+      category,
+      actorId,
+      grantId,
+      action,
+      targetId,
+      detailJson,
+      timestamp,
+    }
+  }
+
+  /** @throws {Error} */
+  export function listAuditRows(handle: SqliteHandle, limit: number): readonly AuditEntryRecord[] {
+    const rows = handle.db
+      .prepare("SELECT seq, category, actor_id, grant_id, action, target_id, detail_json, timestamp FROM audit_log ORDER BY seq ASC LIMIT ?")
+      .all(limit) as Record<string, unknown>[]
+    return rows.map((row) => ({
+      seq: Number(row["seq"]),
+      category: String(row["category"]),
+      actorId: String(row["actor_id"]),
+      grantId: String(row["grant_id"]),
+      action: String(row["action"]),
+      targetId: String(row["target_id"]),
+      detailJson: String(row["detail_json"]),
+      timestamp: Number(row["timestamp"]),
+    }))
+  }
+
+  /** @throws {Error} */
+  export function recordMirrorMeta(
+    handle: SqliteHandle,
+    relativePath: string,
+    kind: MarkdownMirrorKind,
+    title: string,
+    contentHash: string,
+    updatedAt: number,
+  ): void {
+    handle.db
+      .prepare(
+        `INSERT INTO markdown_mirror_meta (relative_path, kind, title, content_hash, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(relative_path) DO UPDATE SET
+           kind = excluded.kind,
+           title = excluded.title,
+           content_hash = excluded.content_hash,
+           updated_at = excluded.updated_at`,
+      )
+      .run(relativePath, kind, title, contentHash, updatedAt)
+  }
+
+  /** @throws {Error} */
+  export function deleteMirrorMeta(handle: SqliteHandle, relativePath: string): void {
+    handle.db.prepare("DELETE FROM markdown_mirror_meta WHERE relative_path = ?").run(relativePath)
+  }
+
+  export type CountableTable =
+    | "blobs"
+    | "items"
+    | "threads"
+    | "people"
+    | "identities"
+    | "cursors"
+    | "embeddings"
+    | "audit_log"
+    | "secrets"
+
+  /** @throws {Error} */
+  export function countRows(handle: SqliteHandle, table: CountableTable): number {
+    const row = handle.db.prepare(`SELECT COUNT(*) AS cnt FROM ${table}`).get() as { readonly cnt: number } | undefined
+    return Number(row?.cnt ?? 0)
+  }
+
+  /** @throws {Error} */
+  export function listItemsByKindAndPathPrefix(
+    handle: SqliteHandle,
+    kind: Vault.ItemKind,
+    pathPrefix: string,
+  ): readonly ItemRecord[] {
+    const rows = handle.db
+      .prepare("SELECT * FROM items WHERE kind = ? AND logical_path LIKE ? ORDER BY created_at DESC")
+      .all(kind, `${pathPrefix}%`) as Record<string, unknown>[]
+    return rows.map(rowToItem)
+  }
+
+  /** @throws {Error} */
+  export function writeMirrorFile(handle: SqliteHandle, relativePath: string, content: string): string {
+    const normalized = path.normalize(relativePath).replace(/^(\.\.(\/|\\|$))+/, "")
+    const fullPath = path.join(handle.mirrorDir, normalized)
+    fs.mkdirSync(path.dirname(fullPath), { recursive: true })
+    fs.writeFileSync(fullPath, content, "utf8")
+    return fullPath
+  }
+
+  /** @throws {Error} */
+  export function removeMirrorFile(handle: SqliteHandle, relativePath: string): void {
+    const normalized = path.normalize(relativePath).replace(/^(\.\.(\/|\\|$))+/, "")
+    const fullPath = path.join(handle.mirrorDir, normalized)
+    if (fs.existsSync(fullPath)) {
+      fs.unlinkSync(fullPath)
+    }
+  }
+}
+
+import {
+  LATEST_SCHEMA_VERSION,
+  type CountableTable,
+  type RawBlobMeta,
+  type RawSecretRow,
+  type SqliteHandle,
+  closeSqlite,
+  countRows,
+  deleteMirrorMeta,
+  executeSearchQuery,
+  getItemRow,
+  getPersonTimelineRows,
+  getThreadRows,
+  insertAuditRow,
+  insertEdgeRow,
+  insertIdentityRow,
+  insertPersonRow,
+  isLeaseConflictError,
+  listAuditRows,
+  listBlobMetas,
+  listCursorRows,
+  listItemsByKindAndPathPrefix,
+  listPeopleRows,
+  listSecretMetadataRows,
+  listThreadSummaries,
+  loadMachineStateJson,
+  makeDefaultOwnerId,
+  mergePersonRows,
+  openSqlite,
+  readBlobDiskBytes,
+  readBlobMeta,
+  readCursorRow,
+  readPersonRow,
+  readSchemaVersion,
+  readSecretRow,
+  recordMirrorMeta,
+  removeMirrorFile,
+  resolvePersonByIdentityRow,
+  saveMachineStateJson,
+  slugifyName,
+  upsertCursorRow,
+  upsertEmbeddingRow,
+  upsertItemRow,
+  upsertSecretRow,
+  writeBlobFileAndMeta,
+  writeMirrorFile,
+} from node
+
+export {
+  LATEST_SCHEMA_VERSION,
+  closeSqlite,
+  makeDefaultOwnerId,
+  slugifyName,
+  type RawBlobMeta,
+  type RawSecretRow,
+  type SqliteHandle,
+}
+
+function toStorageError(operation: string) {
+  return (cause: unknown) =>
+    new StorageError({
+      operation,
+      detail: cause instanceof Error ? cause.message : String(cause),
+    })
+}
+
+export effect function openSqliteChecked(
+  layout: StorageLayout,
+  ownerId: string,
+  leaseTtlMs: number,
+): SqliteHandle!(StorageError | LeaseHeldError) {
+  return try Effect.try({
+    try: () => openSqlite(layout, ownerId, leaseTtlMs),
+    catch: (cause) =>
+      isLeaseConflictError(cause)
+        ? new LeaseHeldError({ lockPath: cause.lockPath, owner: cause.leaseOwner })
+        : new StorageError({
+            operation: "openSqlite",
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+  })
+}
+
+export effect function sqliteReadSchemaVersion(handle: SqliteHandle): number!StorageError {
+  return try Effect.try({ try: () => readSchemaVersion(handle), catch: toStorageError("readSchemaVersion") })
+}
+
+export effect function sqliteLoadMachineState(handle: SqliteHandle, name: MachineName): (string | undefined)!StorageError {
+  return try Effect.try({
+    try: () => loadMachineStateJson(handle, name),
+    catch: toStorageError(`loadMachine:${name}`),
+  })
+}
+
+export effect function sqliteSaveMachineState(handle: SqliteHandle, name: MachineName, stateJson: string): void!StorageError {
+  try Effect.try({
+    try: () => saveMachineStateJson(handle, name, stateJson),
+    catch: toStorageError(`saveMachine:${name}`),
+  })
+}
+
+export effect function sqliteWriteBlob(
+  handle: SqliteHandle,
+  meta: RawBlobMeta,
+  storedBytes: Uint8Array,
+): StoredBlobRecord!StorageError {
+  return try Effect.try({
+    try: () => writeBlobFileAndMeta(handle, meta, storedBytes),
+    catch: toStorageError("putBlob"),
+  })
+}
+
+export effect function sqliteRequireBlobMeta(
+  handle: SqliteHandle,
+  sha256: string,
+): RawBlobMeta!(StorageError | BlobNotFoundError) {
+  const found = try Effect.try({
+    try: () => readBlobMeta(handle, sha256),
+    catch: toStorageError("readBlobMeta"),
+  })
+  if (found === undefined) {
+    throw new BlobNotFoundError({ sha256 })
+  }
+  return found
+}
+
+export effect function sqliteReadBlobDiskBytes(handle: SqliteHandle, sha256: string): (Uint8Array | undefined)!StorageError {
+  return try Effect.try({
+    try: () => readBlobDiskBytes(handle, sha256),
+    catch: toStorageError("readBlobDiskBytes"),
+  })
+}
+
+export effect function sqliteListBlobs(handle: SqliteHandle, limit: number): readonly StoredBlobRecord[]!StorageError {
+  return try Effect.try({
+    try: () => listBlobMetas(handle, limit),
+    catch: toStorageError("listBlobs"),
+  })
+}
+
+export effect function sqliteUpsertItem(handle: SqliteHandle, item: ItemRecord): ItemRecord!StorageError {
+  return try Effect.try({
+    try: () => upsertItemRow(handle, item),
+    catch: toStorageError("upsertItem"),
+  })
+}
+
+export effect function sqliteGetItem(handle: SqliteHandle, itemId: string): (ItemRecord | undefined)!StorageError {
+  return try Effect.try({
+    try: () => getItemRow(handle, itemId),
+    catch: toStorageError("getItem"),
+  })
+}
+
+export effect function sqliteGetThread(handle: SqliteHandle, threadId: string): readonly ItemRecord[]!StorageError {
+  return try Effect.try({
+    try: () => getThreadRows(handle, threadId),
+    catch: toStorageError("getThread"),
+  })
+}
+
+export effect function sqliteListThreads(handle: SqliteHandle, limit: number): readonly ThreadSummary[]!StorageError {
+  return try Effect.try({
+    try: () => listThreadSummaries(handle, limit),
+    catch: toStorageError("listThreads"),
+  })
+}
+
+export effect function sqliteGetPersonTimeline(
+  handle: SqliteHandle,
+  personId: string,
+  limit: number,
+): readonly ItemRecord[]!StorageError {
+  return try Effect.try({
+    try: () => getPersonTimelineRows(handle, personId, limit),
+    catch: toStorageError("getPersonTimeline"),
+  })
+}
+
+export effect function sqliteUpsertCursor(handle: SqliteHandle, sourceId: string, seq: number): CursorRecord!StorageError {
+  return try Effect.try({
+    try: () => upsertCursorRow(handle, sourceId, seq),
+    catch: toStorageError("advanceCursor"),
+  })
+}
+
+export effect function sqliteReadCursor(handle: SqliteHandle, sourceId: string): number!StorageError {
+  return try Effect.try({
+    try: () => readCursorRow(handle, sourceId),
+    catch: toStorageError("getCursor"),
+  })
+}
+
+export effect function sqliteListCursors(handle: SqliteHandle): readonly CursorRecord[]!StorageError {
+  return try Effect.try({
+    try: () => listCursorRows(handle),
+    catch: toStorageError("listCursors"),
+  })
+}
+
+export effect function sqliteUpsertEmbedding(
+  handle: SqliteHandle,
+  itemId: string,
+  model: string,
+  vector: readonly number[],
+): void!StorageError {
+  try Effect.try({
+    try: () => upsertEmbeddingRow(handle, itemId, model, vector),
+    catch: toStorageError("putEmbedding"),
+  })
+}
+
+export effect function sqliteSearch(
+  handle: SqliteHandle,
+  query: SearchQuery,
+  queryVector: readonly number[] | undefined,
+): readonly SearchHit[]!StorageError {
+  return try Effect.try({
+    try: () => executeSearchQuery(handle, query, queryVector),
+    catch: toStorageError("search"),
+  })
+}
+
+export effect function sqliteInsertPerson(
+  handle: SqliteHandle,
+  personId: string,
+  displayName: string,
+  notes: string,
+): void!StorageError {
+  try Effect.try({
+    try: () => insertPersonRow(handle, personId, displayName, notes),
+    catch: toStorageError("addPerson"),
+  })
+}
+
+export effect function sqliteInsertIdentity(
+  handle: SqliteHandle,
+  namespace: string,
+  handleStr: string,
+  personId: string,
+): void!StorageError {
+  try Effect.try({
+    try: () => insertIdentityRow(handle, namespace, handleStr, personId),
+    catch: toStorageError("linkIdentity"),
+  })
+}
+
+export effect function sqliteInsertEdge(
+  handle: SqliteHandle,
+  fromPersonId: string,
+  toPersonId: string,
+  relation: string,
+): void!StorageError {
+  try Effect.try({
+    try: () => insertEdgeRow(handle, fromPersonId, toPersonId, relation),
+    catch: toStorageError("addEdge"),
+  })
+}
+
+export effect function sqliteMergePerson(
+  handle: SqliteHandle,
+  sourcePersonId: string,
+  targetPersonId: string,
+): void!StorageError {
+  try Effect.try({
+    try: () => mergePersonRows(handle, sourcePersonId, targetPersonId),
+    catch: toStorageError("mergePerson"),
+  })
+}
+
+export effect function sqliteReadPerson(handle: SqliteHandle, personId: string): (PersonRecord | undefined)!StorageError {
+  return try Effect.try({
+    try: () => readPersonRow(handle, personId),
+    catch: toStorageError("getPerson"),
+  })
+}
+
+export effect function sqliteResolvePersonByIdentity(
+  handle: SqliteHandle,
+  namespace: string,
+  handleStr: string,
+): (PersonRecord | undefined)!StorageError {
+  return try Effect.try({
+    try: () => resolvePersonByIdentityRow(handle, namespace, handleStr),
+    catch: toStorageError("resolvePersonByIdentity"),
+  })
+}
+
+export effect function sqliteListPeople(handle: SqliteHandle, includeRetired: boolean): readonly PersonRecord[]!StorageError {
+  return try Effect.try({
+    try: () => listPeopleRows(handle, includeRetired),
+    catch: toStorageError("listPeople"),
+  })
+}
+
+export effect function sqliteUpsertSecret(handle: SqliteHandle, row: RawSecretRow): SecretMetadata!StorageError {
+  return try Effect.try({
+    try: () => upsertSecretRow(handle, row),
+    catch: toStorageError("storeSecret"),
+  })
+}
+
+export effect function sqliteReadSecret(handle: SqliteHandle, credId: string): (RawSecretRow | undefined)!StorageError {
+  return try Effect.try({
+    try: () => readSecretRow(handle, credId),
+    catch: toStorageError("readSecret"),
+  })
+}
+
+export effect function sqliteListSecretMetadata(handle: SqliteHandle): readonly SecretMetadata[]!StorageError {
+  return try Effect.try({
+    try: () => listSecretMetadataRows(handle),
+    catch: toStorageError("listSecrets"),
+  })
+}
+
+export effect function sqliteInsertAudit(
+  handle: SqliteHandle,
+  category: string,
+  actorId: string,
+  grantId: string,
+  action: string,
+  targetId: string,
+  detailJson: string,
+  timestamp: number,
+): AuditEntryRecord!StorageError {
+  return try Effect.try({
+    try: () => insertAuditRow(handle, category, actorId, grantId, action, targetId, detailJson, timestamp),
+    catch: toStorageError("appendAudit"),
+  })
+}
+
+export effect function sqliteListAudit(handle: SqliteHandle, limit: number): readonly AuditEntryRecord[]!StorageError {
+  return try Effect.try({
+    try: () => listAuditRows(handle, limit),
+    catch: toStorageError("listAuditLog"),
+  })
+}
+
+export effect function sqliteRecordMirrorMeta(
+  handle: SqliteHandle,
+  relativePath: string,
+  kind: MarkdownMirrorKind,
+  title: string,
+  contentHash: string,
+  updatedAt: number,
+): void!StorageError {
+  try Effect.try({
+    try: () => recordMirrorMeta(handle, relativePath, kind, title, contentHash, updatedAt),
+    catch: toStorageError("recordMirrorMeta"),
+  })
+}
+
+export effect function sqliteDeleteMirrorMeta(handle: SqliteHandle, relativePath: string): void!StorageError {
+  try Effect.try({
+    try: () => deleteMirrorMeta(handle, relativePath),
+    catch: toStorageError("deleteMirrorMeta"),
+  })
+}
+
+export effect function sqliteCountRows(handle: SqliteHandle, table: CountableTable): number!StorageError {
+  return try Effect.try({
+    try: () => countRows(handle, table),
+    catch: toStorageError(`count:${table}`),
+  })
+}
+
+export effect function sqliteListItemsByKindAndPathPrefix(
+  handle: SqliteHandle,
+  kind: Vault.ItemKind,
+  pathPrefix: string,
+): readonly ItemRecord[]!StorageError {
+  return try Effect.try({
+    try: () => listItemsByKindAndPathPrefix(handle, kind, pathPrefix),
+    catch: toStorageError("listItemsByKindAndPathPrefix"),
+  })
+}
+
+export effect function sqliteWriteMirrorFile(
+  handle: SqliteHandle,
+  relativePath: string,
+  content: string,
+): string!StorageError {
+  return try Effect.try({
+    try: () => writeMirrorFile(handle, relativePath, content),
+    catch: toStorageError("writeMirrorFile"),
+  })
+}
+
+export effect function sqliteRemoveMirrorFile(handle: SqliteHandle, relativePath: string): void!StorageError {
+  try Effect.try({
+    try: () => removeMirrorFile(handle, relativePath),
+    catch: toStorageError("removeMirrorFile"),
+  })
+}

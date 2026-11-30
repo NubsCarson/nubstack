@@ -13,3 +13,20 @@ export effect function describeElizaBridge(): ElizaBridgeDescriptor!! {
     readOnlyByDefault: true,
   }
 }
+
+export {
+  createLocalBridgeInvoker,
+  createNubStackElizaPlugin,
+  createRemoteBridgeInvoker,
+  type ElizaAction,
+  type ElizaActionResult,
+  type ElizaMemoryLike,
+  type ElizaPlugin,
+  type ElizaProvider,
+  type ElizaProviderResult,
+  type ElizaRuntimeLike,
+  type ElizaStateLike,
+  type NubStackBridgeInvocationResult,
+  type NubStackBridgeInvoker,
+  type NubStackElizaPluginOptions,
+} from "./plugin.vibe"

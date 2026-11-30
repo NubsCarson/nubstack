@@ -1,17 +1,78 @@
-import { NUBSTACK_VERSION } from "@nubstack/core"
+export * as SyncSpec from "../gen/sync.effect.vibe"
 
-export schema SyncTransportKind = "local-lan" | "blind-relay" | "tailscale" | "filesystem"
+export { CapsuleError, CryptoError, TransportError, UcanError } from "./errors.vibe"
 
-export schema SyncEngineDescriptor {
-  readonly transport: SyncTransportKind
-  readonly endToEndEncrypted: true
-  readonly version: string
-}
+export {
+  decodeDidKeyEd25519,
+  didKeyFromEd25519Raw,
+  generateDeviceIdentity,
+  signDidBytes,
+  toPublicDeviceKey,
+  verifyDidSignature,
+  type DeviceKeypair,
+  type PublicDeviceKey,
+} from "./identity.vibe"
 
-export effect function describeSyncEngine(transport: SyncTransportKind): SyncEngineDescriptor!! {
-  return {
-    transport,
-    endToEndEncrypted: true,
-    version: NUBSTACK_VERSION,
-  }
-}
+export {
+  capabilityAttenuatedBy,
+  issueUcan,
+  verifyUcan,
+  type IssueUcanInput,
+  type UcanCapability,
+  type UcanPayload,
+  type VerifyUcanOptions,
+} from "./ucan.vibe"
+
+export {
+  advanceHlc,
+  computeEnvelopeSha256,
+  openDeltaCapsule,
+  parseSealedCapsuleEnvelope,
+  sealDeltaCapsule,
+  type CapsulePlaintext,
+  type DeltaOperation,
+  type OpenCapsuleOptions,
+  type RecipientKeyWrap,
+  type SealedCapsuleEnvelope,
+} from "./capsule.vibe"
+
+export {
+  BlossomTransport,
+  HttpBlindRelayTransport,
+  S3BlindTransport,
+  SyncEngineDescriptor,
+  SyncTransportKind,
+  TinyCloudSyncAdapter,
+  createBlindRelayHandler,
+  createBlossomTransport,
+  createHttpBlindRelayTransport,
+  createS3BlindTransport,
+  createTinyCloudSyncTransport,
+  describeSyncEngine,
+  signAwsSigV4Request,
+  startBlindRelayServer,
+  type AwsSigV4Input,
+  type BlindRelayHandlerHandle,
+  type BlindRelayOptions,
+  type BlindRelayServerHandle,
+  type BlossomTransportConfig,
+  type HttpBlindRelayTransportConfig,
+  type PutCapsuleResult,
+  type S3BlindTransportConfig,
+  type SyncTransport,
+  type TinyCloudBlobClient,
+  type TinyCloudSyncAdapterConfig,
+} from "./transports.vibe"
+
+export {
+  createSyncNode,
+  type CreateSyncNodeOptions,
+  type MergedBlobMetaEntry,
+  type MergedIdentityEntry,
+  type MergedItemEntry,
+  type MergedNoteEntry,
+  type MergedPersonEntry,
+  type MergedReplicaSnapshot,
+  type PullRelayOptions,
+  type SyncNode,
+} from "./engine.vibe"

@@ -1,0 +1,352 @@
+// spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
+import {
+  DEFAULT_SELF_DISPLAY_NAME,
+  DEFAULT_SELF_PERSON_ID,
+  createConnectorManifest,
+  emptySkippedBatch,
+  getHomeDirectory,
+  normalizeImessageHandle,
+  resolvePersonIdentity,
+  scrubSecrets,
+  type ConnectorError,
+  type ConnectorManifest,
+  type IngestContext,
+  type NormalizedIdentity,
+  type NormalizedIngestBatch,
+  type NormalizedItem,
+  type NormalizedPerson,
+  type ReadOnlyConnector,
+} from "./registry.vibe"
+
+module node {
+  import * as fs from "node:fs"
+  import * as path from "node:path"
+  import { DatabaseSync } from "node:sqlite"
+
+  export interface ImessageRow {
+    readonly rowid: number
+    readonly guid: string
+    readonly text: string
+    readonly attributedBody: Uint8Array | null
+    readonly isFromMe: number
+    readonly rawDate: string
+    readonly service: string
+    readonly handleId: string
+    readonly chatGuid: string
+    readonly chatIdentifier: string
+    readonly chatDisplayName: string
+  }
+
+  /** @throws {never} */
+  export function parseCocoaToUnixMs(rawDate: number | bigint | string, cocoaEpochMs: number): number {
+    if (typeof rawDate === "bigint") {
+      if (rawDate === 0n) return 0
+      const abs = rawDate < 0n ? -rawDate : rawDate
+      if (abs > 100000000000000n) return Number(rawDate / 1000000n) + cocoaEpochMs
+      if (abs > 100000000000n) return Number(rawDate) + cocoaEpochMs
+      return Number(rawDate) * 1000 + cocoaEpochMs
+    }
+    if (typeof rawDate === "string") {
+      const trimmed = rawDate.trim()
+      if (trimmed.length === 0 || trimmed === "0") return 0
+      if (/^-?\d+$/.test(trimmed)) {
+        try {
+          return parseCocoaToUnixMs(BigInt(trimmed), cocoaEpochMs)
+        } catch {
+          return 0
+        }
+      }
+      const parsedNum = Number(trimmed)
+      return parseCocoaToUnixMs(parsedNum, cocoaEpochMs)
+    }
+    if (!Number.isFinite(rawDate) || rawDate === 0) return 0
+    const magnitude = Math.abs(rawDate)
+    if (magnitude > 1e14) return Math.floor(rawDate / 1000000) + cocoaEpochMs
+    if (magnitude > 1e11) return Math.floor(rawDate) + cocoaEpochMs
+    return Math.floor(rawDate * 1000) + cocoaEpochMs
+  }
+
+  /** @throws {never} */
+  export function joinDefaultImessageDbPath(homeDir: string): string {
+    return path.join(homeDir, "Library", "Messages", "chat.db")
+  }
+
+  /** @throws {never} */
+  export function extractTextFromAttributedBody(blob: Uint8Array | null): string {
+    if (!blob || blob.byteLength === 0) return ""
+    const decoded = Buffer.from(blob).toString("utf8")
+    const nsStringIndex = decoded.indexOf("NSString")
+    if (nsStringIndex >= 0) {
+      const tail = decoded.slice(nsStringIndex + 8)
+      const cleaned = tail.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s+/g, " ").trim()
+      if (cleaned.length > 0) return cleaned
+    }
+    return decoded.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s+/g, " ").trim()
+  }
+
+  /** @throws {never} */
+  export function queryImessageRowsReadOnly(
+    dbPath: string,
+    afterRowId: number,
+    limit: number,
+  ): {
+    readonly ok: boolean
+    readonly reason: string
+    readonly rows: readonly ImessageRow[]
+  } {
+    const resolved = path.resolve(dbPath)
+    if (!fs.existsSync(resolved)) {
+      return { ok: false, reason: `iMessage chat.db not found at ${resolved}`, rows: [] }
+    }
+    let db: DatabaseSync | undefined
+    try {
+      db = new DatabaseSync(resolved, { readOnly: true })
+      const sql = `
+        SELECT
+          m.ROWID AS rowid,
+          COALESCE(m.guid, '') AS guid,
+          COALESCE(m.text, '') AS text,
+          m.attributedBody AS attributedBody,
+          COALESCE(m.is_from_me, 0) AS isFromMe,
+          CAST(COALESCE(m.date, 0) AS TEXT) AS rawDate,
+          COALESCE(m.service, 'iMessage') AS service,
+          COALESCE(h.id, '') AS handleId,
+          COALESCE(c.guid, '') AS chatGuid,
+          COALESCE(c.chat_identifier, '') AS chatIdentifier,
+          COALESCE(c.display_name, '') AS chatDisplayName
+        FROM message m
+        LEFT JOIN handle h ON m.handle_id = h.ROWID
+        LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
+        LEFT JOIN chat c ON c.ROWID = cmj.chat_id
+        WHERE m.ROWID > ?
+        ORDER BY m.ROWID ASC
+        LIMIT ?
+      `
+      const statement = db.prepare(sql)
+      const rawRows = statement.all(afterRowId, limit) as Record<string, unknown>[]
+      const rows: ImessageRow[] = []
+      const seenRowIds = new Set<number>()
+      for (const raw of rawRows) {
+        const rowid = Number(raw["rowid"] ?? 0)
+        if (!Number.isSafeInteger(rowid) || rowid <= 0 || seenRowIds.has(rowid)) continue
+        seenRowIds.add(rowid)
+        const bodyRaw = raw["attributedBody"]
+        const attributedBody =
+          bodyRaw instanceof Uint8Array
+            ? bodyRaw
+            : Buffer.isBuffer(bodyRaw)
+              ? new Uint8Array(bodyRaw)
+              : null
+        rows.push({
+          rowid,
+          guid: String(raw["guid"] ?? ""),
+          text: String(raw["text"] ?? ""),
+          attributedBody,
+          isFromMe: Number(raw["isFromMe"] ?? 0),
+          rawDate: String(raw["rawDate"] ?? "0"),
+          service: String(raw["service"] ?? "iMessage"),
+          handleId: String(raw["handleId"] ?? ""),
+          chatGuid: String(raw["chatGuid"] ?? ""),
+          chatIdentifier: String(raw["chatIdentifier"] ?? ""),
+          chatDisplayName: String(raw["chatDisplayName"] ?? ""),
+        })
+      }
+      return { ok: true, reason: "", rows }
+    } catch (err) {
+      const detail = err instanceof Error ? err.message : String(err)
+      return { ok: false, reason: `unable to read iMessage chat.db: ${detail}`, rows: [] }
+    } finally {
+      if (db) {
+        try {
+          db.close()
+        } catch {
+          void 0
+        }
+      }
+    }
+  }
+}
+
+import {
+  joinDefaultImessageDbPath,
+  extractTextFromAttributedBody,
+  parseCocoaToUnixMs,
+  queryImessageRowsReadOnly,
+} from node
+
+export const COCOA_EPOCH_MS = 978307200000
+
+export function cocoaDateToUnixMs(rawDate: number | bigint | string): number {
+  return parseCocoaToUnixMs(rawDate, COCOA_EPOCH_MS)
+}
+
+export function defaultImessageDbPath(): string {
+  return joinDefaultImessageDbPath(getHomeDirectory())
+}
+
+export interface ImessageConnectorConfig {
+  readonly dbPath?: string
+  readonly sourceId?: string
+  readonly limit?: number
+  readonly contactNames?: Record<string, string>
+}
+
+export const imessageConnectorManifest: ConnectorManifest = createConnectorManifest({
+  id: "imessage",
+  name: "macOS iMessage Archive",
+  kind: "imessage",
+  platforms: ["darwin"],
+  defaultSpace: "PersonalComms",
+  defaultItemKind: "MessageItem",
+  knowledge: {
+    format: "okf/1",
+    summary:
+      "Read-only SQLite connector over macOS ~/Library/Messages/chat.db indexing both incoming and is_from_me=1 self-authored messages with Cocoa epoch conversion and handle normalization.",
+    dataSources: ["~/Library/Messages/chat.db (macOS Messages SQLite database, readOnly: true)"],
+    emittedSpaces: ["PersonalComms"],
+    emittedKinds: ["MessageItem"],
+    identityNamespaces: ["imessage"],
+    cursorSemantics:
+      "Strictly monotonic SQLite message.ROWID cursor (WHERE ROWID > cursor ORDER BY ROWID ASC).",
+    safetyGuarantees: [
+      "Opens SQLite strictly with { readOnly: true } and closes handle in finally.",
+      "Zero outbound iMessage sending capability (SendOutboundMessage forbidden).",
+      "Gracefully skips on Linux, Windows, Pi, VPS, or when chat.db is absent.",
+      "Indexes both incoming (is_from_me=0) and self-authored (is_from_me=1) messages.",
+      "Scrubs secrets before emitting items.",
+    ],
+    agentGuidance:
+      "Use to search macOS iMessage and SMS threads by person, handle, or topic. Never attempt to send replies.",
+  },
+})
+
+export effect function ingestImessage(
+  config: ImessageConnectorConfig = {},
+  context?: IngestContext,
+): NormalizedIngestBatch!ConnectorError {
+  const sourceId = config.sourceId ?? imessageConnectorManifest.id
+  const previousCursor = context?.cursor ?? 0
+  const shouldScrub = context?.scrubSecrets ?? true
+  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
+  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const dbPath = config.dbPath ?? defaultImessageDbPath()
+  const limit = config.limit ?? 10000
+  const mergedContacts: Record<string, string> = {
+    ...(context?.contactNames ?? {}),
+    ...(config.contactNames ?? {}),
+  }
+
+  const queried = queryImessageRowsReadOnly(dbPath, previousCursor, limit)
+  if (!queried.ok) {
+    return emptySkippedBatch(
+      imessageConnectorManifest.id,
+      imessageConnectorManifest.kind,
+      sourceId,
+      previousCursor,
+      queried.reason,
+    )
+  }
+
+  const peopleById = new Map<string, NormalizedPerson>()
+  const identityByKey = new Map<string, NormalizedIdentity>()
+  const items: NormalizedItem[] = []
+  let maxRowId = previousCursor
+
+  for (const row of queried.rows) {
+    const rawBody =
+      row.text.trim().length > 0 ? row.text.trim() : extractTextFromAttributedBody(row.attributedBody)
+    if (row.rowid > maxRowId) maxRowId = row.rowid
+    if (rawBody.length === 0) continue
+
+    const isFromMe = row.isFromMe === 1
+    const rawPeerHandle = row.handleId || row.chatIdentifier
+    const normalizedPeerHandle =
+      rawPeerHandle.length > 0 ? normalizeImessageHandle(rawPeerHandle) : ""
+
+    let peerPersonId = ""
+    let peerDisplayName = ""
+    if (rawPeerHandle.length > 0) {
+      const resolved = resolvePersonIdentity(
+        "imessage",
+        rawPeerHandle,
+        row.chatDisplayName,
+        mergedContacts,
+      )
+      peerPersonId = resolved.person.personId
+      peerDisplayName = resolved.person.displayName
+      if (!peopleById.has(resolved.person.personId)) {
+        peopleById.set(resolved.person.personId, resolved.person)
+      }
+      const idKey = `${resolved.identity.namespace}:${resolved.identity.handle}:${resolved.identity.personId}`
+      if (!identityByKey.has(idKey)) {
+        identityByKey.set(idKey, resolved.identity)
+      }
+    }
+
+    if (isFromMe && !peopleById.has(selfPersonId)) {
+      peopleById.set(selfPersonId, {
+        personId: selfPersonId,
+        displayName: selfDisplayName,
+        isSelf: true,
+      })
+    }
+
+    const authorPersonId = isFromMe ? selfPersonId : peerPersonId
+    const scrubbed = shouldScrub
+      ? scrubSecrets(rawBody)
+      : { text: rawBody, redactedCount: 0, kinds: [] }
+    const timestampMs = cocoaDateToUnixMs(row.rawDate)
+    const threadKey = row.chatGuid || normalizedPeerHandle || `row-${String(row.rowid)}`
+    const threadId = `imessage:${threadKey}`
+    const itemId =
+      row.guid.length > 0
+        ? `imessage:${row.guid}`
+        : `imessage:row:${String(row.rowid)}`
+
+    items.push({
+      itemId,
+      threadId,
+      space: "PersonalComms",
+      kind: "MessageItem",
+      sourceId,
+      sourceSeq: row.rowid,
+      blobSha256: "",
+      authorPersonId,
+      title: isFromMe
+        ? `iMessage to ${peerDisplayName || normalizedPeerHandle || "chat"}`
+        : `iMessage from ${peerDisplayName || normalizedPeerHandle || "unknown"}`,
+      body: scrubbed.text,
+      logicalPath: `imessage/${threadKey}/${String(row.rowid)}`,
+      timestampMs,
+      isFromMe,
+      redactionCount: scrubbed.redactedCount,
+      metadata: {
+        rowid: String(row.rowid),
+        service: row.service,
+        isFromMe: isFromMe ? "1" : "0",
+        peerHandle: normalizedPeerHandle,
+        peerPersonId,
+        chatDisplayName: row.chatDisplayName,
+      },
+    })
+  }
+
+  return {
+    sourceId,
+    connectorId: imessageConnectorManifest.id,
+    kind: imessageConnectorManifest.kind,
+    previousCursor,
+    nextCursor: maxRowId,
+    skipped: false,
+    skipReason: "",
+    blobs: [],
+    people: [...peopleById.values()],
+    identities: [...identityByKey.values()],
+    items,
+  }
+}
+
+export const imessageConnector: ReadOnlyConnector<ImessageConnectorConfig> = {
+  manifest: imessageConnectorManifest,
+  ingest: ingestImessage,
+}

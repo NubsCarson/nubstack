@@ -1,19 +1,70 @@
-import { NUBSTACK_VERSION } from "@nubstack/core"
+export {
+  BlobNotFoundError,
+  EmbeddingError,
+  LeaseHeldError,
+  SecretVaultError,
+  StorageError,
+} from "./errors.vibe"
 
-export schema StorageLayout {
-  readonly dataDir: string
-  readonly sqliteFilename: string
-  readonly blobsDirName: string
-  readonly markdownMirrorDirName: string
-  readonly version: string
-}
+export {
+  base64Decode,
+  base64Encode,
+  decryptWithMasterKey,
+  encryptWithMasterKey,
+  generateMasterKey,
+  randomMasterKeyHex,
+  sha256Hex,
+  sha256Text,
+  utf8Decode,
+  utf8Encode,
+  type AesGcmBox,
+} from "./crypto.vibe"
 
-export effect function defaultStorageLayout(dataDir: string): StorageLayout!! {
-  return {
-    dataDir,
-    sqliteFilename: "nubstack.db",
-    blobsDirName: "blobs",
-    markdownMirrorDirName: "mirror",
-    version: NUBSTACK_VERSION,
-  }
-}
+export {
+  cosineSimilarity,
+  createEmbeddingProvider,
+  decodeFloat32Vector,
+  encodeFloat32Vector,
+  type EmbeddingConfig,
+  type EmbeddingProvider,
+} from "./embeddings.vibe"
+
+export { LATEST_SCHEMA_VERSION, slugifyName } from "./sqlite.vibe"
+
+export {
+  OpenVaultOptions,
+  StorageLayout,
+  type AuditEntryRecord,
+  type BlobPayload,
+  type CursorRecord,
+  type IngestItemInput,
+  type ItemRecord,
+  type MachineName,
+  type MarkdownMirrorEntry,
+  type MarkdownMirrorKind,
+  type PersonRecord,
+  type SearchHit,
+  type SearchQuery,
+  type SecretMetadata,
+  type StoredBlobRecord,
+  type ThreadSummary,
+  type VaultStats,
+} from "./types.vibe"
+
+export {
+  VaultStore,
+  VaultStoreLayer,
+  defaultStorageLayout,
+  openVaultStore,
+  openVaultStoreScoped,
+  type AddPersonEdgeInput,
+  type AddPersonInput,
+  type AppendAuditInput,
+  type LinkIdentityInput,
+  type MergePersonInput,
+  type PinDecisionInput,
+  type PutBlobInput,
+  type StoreSecretInput,
+  type VaultStoreHandle,
+  type WriteNoteInput,
+} from "./vault-store.vibe"

@@ -1,0 +1,336 @@
+// spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
+import { type HlcStamp } from "../gen/sync.effect.vibe"
+import { CapsuleError, CryptoError } from "./errors.vibe"
+import {
+  type DeviceKeypair,
+  type PublicDeviceKey,
+  aesGcmOpenNode,
+  aesGcmSealNode,
+  randomBytesNode,
+  sha256HexNode,
+  signDidBytes,
+  unwrapKeyForX25519Recipient,
+  utf8BytesNode,
+  utf8StringNode,
+  verifyDidSignature,
+  wrapKeyForX25519Recipient,
+} from "./identity.vibe"
+
+export type DeltaOperation =
+  | {
+      readonly op: "putItem"
+      readonly itemId: string
+      readonly threadId: string
+      readonly space: string
+      readonly kind: string
+      readonly sourceId: string
+      readonly sourceSeq: number
+      readonly title: string
+      readonly body: string
+      readonly authorPersonId: string
+      readonly createdAt: number
+    }
+  | {
+      readonly op: "putBlobMeta"
+      readonly sha256: string
+      readonly byteSize: number
+      readonly mimeKind: string
+      readonly logicalPath: string
+    }
+  | {
+      readonly op: "upsertPerson"
+      readonly personId: string
+      readonly displayName: string
+    }
+  | {
+      readonly op: "linkIdentity"
+      readonly namespace: string
+      readonly handle: string
+      readonly personId: string
+    }
+  | {
+      readonly op: "note"
+      readonly key: string
+      readonly value: string
+    }
+
+export interface CapsulePlaintext {
+  readonly vaultId: string
+  readonly authorDid: string
+  readonly hlc: HlcStamp
+  readonly operations: readonly DeltaOperation[]
+}
+
+export interface RecipientKeyWrap {
+  readonly recipientDid: string
+  readonly ephemeralX25519PublicHex: string
+  readonly ivHex: string
+  readonly tagHex: string
+  readonly wrappedKeyB64: string
+}
+
+export interface SealedCapsuleEnvelope {
+  readonly version: 1
+  readonly sha256: string
+  readonly authorDid: string
+  readonly hlc: HlcStamp
+  readonly ivHex: string
+  readonly ciphertextTag: string
+  readonly ciphertextB64: string
+  readonly recipients: readonly RecipientKeyWrap[]
+  readonly signatureB64Url: string
+}
+
+export interface OpenCapsuleOptions {
+  readonly authorizedDids?: readonly string[]
+}
+
+export function advanceHlc(current: HlcStamp, nowMs: number): HlcStamp {
+  const wall = Math.max(1, Math.floor(nowMs))
+  if (wall > current.wallTime) {
+    return { wallTime: wall, logical: 0 }
+  }
+  return { wallTime: current.wallTime, logical: current.logical + 1 }
+}
+
+function canonicalEnvelopeDigestInput(envelope: {
+  readonly version: 1
+  readonly authorDid: string
+  readonly hlc: HlcStamp
+  readonly ivHex: string
+  readonly ciphertextTag: string
+  readonly ciphertextB64: string
+  readonly recipients: readonly RecipientKeyWrap[]
+}): string {
+  const sortedRecipients = [...envelope.recipients]
+    .sort((a, b) => (a.recipientDid < b.recipientDid ? -1 : a.recipientDid > b.recipientDid ? 1 : 0))
+    .map((r) => `${r.recipientDid}:${r.ephemeralX25519PublicHex}:${r.ivHex}:${r.tagHex}:${r.wrappedKeyB64}`)
+    .join("|")
+  return [
+    String(envelope.version),
+    envelope.authorDid,
+    `${envelope.hlc.wallTime}:${envelope.hlc.logical}`,
+    envelope.ivHex,
+    envelope.ciphertextTag,
+    envelope.ciphertextB64,
+    sortedRecipients,
+  ].join("\n")
+}
+
+export function computeEnvelopeSha256(envelope: {
+  readonly version: 1
+  readonly authorDid: string
+  readonly hlc: HlcStamp
+  readonly ivHex: string
+  readonly ciphertextTag: string
+  readonly ciphertextB64: string
+  readonly recipients: readonly RecipientKeyWrap[]
+}): string {
+  return sha256HexNode(canonicalEnvelopeDigestInput(envelope))
+}
+
+export effect function parseSealedCapsuleEnvelope(raw: unknown): SealedCapsuleEnvelope!CapsuleError {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new CapsuleError({ reason: "malformed", detail: "Envelope must be an object" })
+  }
+  const obj = raw as Record<string, unknown>
+  if (obj["version"] !== 1) {
+    throw new CapsuleError({ reason: "unsupported_version", detail: "Envelope version must be 1" })
+  }
+  const sha256 = typeof obj["sha256"] === "string" ? obj["sha256"] : ""
+  const authorDid = typeof obj["authorDid"] === "string" ? obj["authorDid"] : ""
+  const ivHex = typeof obj["ivHex"] === "string" ? obj["ivHex"] : ""
+  const ciphertextTag = typeof obj["ciphertextTag"] === "string" ? obj["ciphertextTag"] : ""
+  const ciphertextB64 = typeof obj["ciphertextB64"] === "string" ? obj["ciphertextB64"] : ""
+  const signatureB64Url = typeof obj["signatureB64Url"] === "string" ? obj["signatureB64Url"] : ""
+  const rawHlc = obj["hlc"]
+  const rawRecipients = obj["recipients"]
+  if (
+    sha256 === "" ||
+    authorDid === "" ||
+    ivHex === "" ||
+    ciphertextTag === "" ||
+    ciphertextB64 === "" ||
+    signatureB64Url === "" ||
+    typeof rawHlc !== "object" ||
+    rawHlc === null ||
+    !Array.isArray(rawRecipients)
+  ) {
+    throw new CapsuleError({ reason: "malformed", detail: "Missing required sealed capsule fields" })
+  }
+  const hlcObj = rawHlc as Record<string, unknown>
+  const wallTime = typeof hlcObj["wallTime"] === "number" && Number.isSafeInteger(hlcObj["wallTime"]) ? hlcObj["wallTime"] : 0
+  const logical = typeof hlcObj["logical"] === "number" && Number.isSafeInteger(hlcObj["logical"]) ? hlcObj["logical"] : -1
+  if (wallTime <= 0 || logical < 0) {
+    throw new CapsuleError({ reason: "malformed", detail: "Invalid HLC stamp in sealed capsule" })
+  }
+  const recipients: RecipientKeyWrap[] = []
+  for (const item of rawRecipients) {
+    if (typeof item !== "object" || item === null) {
+      throw new CapsuleError({ reason: "malformed", detail: "Invalid recipient wrap entry" })
+    }
+    const r = item as Record<string, unknown>
+    if (
+      typeof r["recipientDid"] !== "string" ||
+      typeof r["ephemeralX25519PublicHex"] !== "string" ||
+      typeof r["ivHex"] !== "string" ||
+      typeof r["tagHex"] !== "string" ||
+      typeof r["wrappedKeyB64"] !== "string"
+    ) {
+      throw new CapsuleError({ reason: "malformed", detail: "Incomplete recipient key wrap" })
+    }
+    recipients.push({
+      recipientDid: r["recipientDid"],
+      ephemeralX25519PublicHex: r["ephemeralX25519PublicHex"],
+      ivHex: r["ivHex"],
+      tagHex: r["tagHex"],
+      wrappedKeyB64: r["wrappedKeyB64"],
+    })
+  }
+  return {
+    version: 1,
+    sha256,
+    authorDid,
+    hlc: { wallTime, logical },
+    ivHex,
+    ciphertextTag,
+    ciphertextB64,
+    recipients,
+    signatureB64Url,
+  }
+}
+
+export effect function sealDeltaCapsule(
+  author: DeviceKeypair,
+  recipients: readonly PublicDeviceKey[],
+  plaintext: CapsulePlaintext,
+): SealedCapsuleEnvelope!(CryptoError | CapsuleError) {
+  if (plaintext.authorDid !== author.did) {
+    throw new CapsuleError({
+      reason: "author_mismatch",
+      detail: "Plaintext authorDid must match authoring DeviceKeypair DID",
+    })
+  }
+  const uniqueRecipients = new Map<string, PublicDeviceKey>()
+  uniqueRecipients.set(author.did, {
+    did: author.did,
+    platform: author.platform,
+    ed25519PublicKeyHex: author.ed25519PublicKeyHex,
+    x25519PublicKeyHex: author.x25519PublicKeyHex,
+  })
+  for (const peer of recipients) {
+    uniqueRecipients.set(peer.did, peer)
+  }
+  const cek = randomBytesNode(32)
+  const aad = `${author.did}:${plaintext.hlc.wallTime}:${plaintext.hlc.logical}`
+  const sealed = try Effect.try({
+    try: () => aesGcmSealNode(utf8BytesNode(JSON.stringify(plaintext)), cek, aad),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "sealDeltaCapsule",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+  const wrappedRecipients: RecipientKeyWrap[] = []
+  for (const peer of uniqueRecipients.values()) {
+    const wrapped = try Effect.try({
+      try: () => wrapKeyForX25519Recipient(cek, peer.x25519PublicKeyHex, peer.did),
+      catch: (cause) =>
+        new CryptoError({
+          operation: "wrapRecipientKey",
+          detail: cause instanceof Error ? cause.message : String(cause),
+        }),
+    })
+    wrappedRecipients.push(wrapped)
+  }
+  const unsigned = {
+    version: 1 as const,
+    authorDid: author.did,
+    hlc: plaintext.hlc,
+    ivHex: sealed.ivHex,
+    ciphertextTag: sealed.tagHex,
+    ciphertextB64: sealed.ciphertextB64,
+    recipients: wrappedRecipients,
+  }
+  const sha256 = computeEnvelopeSha256(unsigned)
+  const signatureB64Url = try signDidBytes(author, utf8BytesNode(sha256))
+  return {
+    ...unsigned,
+    sha256,
+    signatureB64Url,
+  }
+}
+
+export effect function openDeltaCapsule(
+  recipient: DeviceKeypair,
+  envelope: SealedCapsuleEnvelope,
+  options?: OpenCapsuleOptions,
+): CapsulePlaintext!(CryptoError | CapsuleError) {
+  const expectedSha = computeEnvelopeSha256(envelope)
+  if (expectedSha !== envelope.sha256) {
+    throw new CapsuleError({
+      reason: "digest_mismatch",
+      detail: `Capsule SHA-256 mismatch: expected ${expectedSha}, got ${envelope.sha256}`,
+    })
+  }
+  if (options?.authorizedDids !== undefined && !options.authorizedDids.includes(envelope.authorDid)) {
+    throw new CapsuleError({
+      reason: "unauthorized_author",
+      detail: `Author DID ${envelope.authorDid} is not authorized`,
+    })
+  }
+  const validSig = try verifyDidSignature(
+    envelope.authorDid,
+    utf8BytesNode(envelope.sha256),
+    envelope.signatureB64Url,
+  )
+  if (!validSig) {
+    throw new CapsuleError({
+      reason: "invalid_signature",
+      detail: `Ed25519 signature invalid for capsule ${envelope.sha256}`,
+    })
+  }
+  const wrap = envelope.recipients.find((r) => r.recipientDid === recipient.did)
+  if (wrap === undefined) {
+    throw new CapsuleError({
+      reason: "not_a_recipient",
+      detail: `Device ${recipient.did} is not a recipient of capsule ${envelope.sha256}`,
+    })
+  }
+  const cek = try Effect.try({
+    try: () =>
+      unwrapKeyForX25519Recipient(
+        recipient.x25519PrivateKeyPem,
+        recipient.did,
+        wrap.ephemeralX25519PublicHex,
+        wrap.ivHex,
+        wrap.tagHex,
+        wrap.wrappedKeyB64,
+      ),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "unwrapRecipientKey",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+  const aad = `${envelope.authorDid}:${envelope.hlc.wallTime}:${envelope.hlc.logical}`
+  const plainBytes = try Effect.try({
+    try: () => aesGcmOpenNode(envelope.ciphertextB64, cek, envelope.ivHex, envelope.ciphertextTag, aad),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "openDeltaCapsule",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+  const parsed = try Effect.try({
+    try: () => JSON.parse(utf8StringNode(plainBytes)) as CapsulePlaintext,
+    catch: () => new CapsuleError({ reason: "corrupt_plaintext", detail: "Decrypted capsule JSON is malformed" }),
+  })
+  if (parsed.authorDid !== envelope.authorDid) {
+    throw new CapsuleError({
+      reason: "author_mismatch",
+      detail: "Decrypted payload authorDid does not match envelope authorDid",
+    })
+  }
+  return parsed
+}

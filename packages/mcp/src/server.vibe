@@ -1,0 +1,212 @@
+import { Dispatch, NUBSTACK_VERSION, Policy, Projection, Vault } from "@nubstack/core"
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import {
+  connectStdioServer,
+  createInMemoryMcpPair,
+  createMcpSdkServer,
+  handleStreamableHttpMcp,
+  parseJsonSafe,
+  readUtf8IfExists,
+  startNodeHttpServer,
+  stringifyJson,
+  type HttpResponseSpec,
+  type InMemoryMcpPair,
+  type RawHttpRequest,
+  type RawPreBodyHandler,
+  type RunningHttpServer,
+} from "./platform.ts"
+import {
+  executeMcpToolAsCallResult,
+  HumanConfirmationStore,
+  McpVaultBackend,
+  type McpCallContext,
+} from "./backend.vibe"
+import {
+  authenticateBearerHeader,
+  handleOAuthRequest,
+  OAuthServerStore,
+} from "./oauth.vibe"
+import { toSdkTools } from "./tools.vibe"
+
+export type NubStackMcpServices =
+  | Vault.Machine
+  | Policy.Machine
+  | Projection.Machine
+  | Dispatch.Machine
+  | McpVaultBackend
+  | HumanConfirmationStore
+  | OAuthServerStore
+
+export interface HttpMcpServerOptions {
+  readonly host?: string
+  readonly port?: number
+  readonly issuer?: string
+  readonly skillFilePath?: string
+  readonly rawHandler?: RawPreBodyHandler
+  readonly extraHandler?: (request: RawHttpRequest) => Promise<HttpResponseSpec | undefined>
+}
+
+export effect function buildScopedSdkServer(ctx: McpCallContext) {
+  const vault = try Vault.Machine
+  const policy = try Policy.Machine
+  const projection = try Projection.Machine
+  const dispatch = try Dispatch.Machine
+  const backend = try McpVaultBackend
+  const confirmations = try HumanConfirmationStore
+
+  const layer = Layer.mergeAll(
+    Layer.succeed(Vault.Machine, vault),
+    Layer.succeed(Policy.Machine, policy),
+    Layer.succeed(Projection.Machine, projection),
+    Layer.succeed(Dispatch.Machine, dispatch),
+    Layer.succeed(McpVaultBackend, backend),
+    Layer.succeed(HumanConfirmationStore, confirmations),
+  )
+
+  return try Effect.try(() => createMcpSdkServer("nubstack", NUBSTACK_VERSION, {
+    listTools: async () => toSdkTools(),
+    callTool: async (name: string, args: unknown): Promise<CallToolResult> =>
+      runPromise(Effect.provide(executeMcpToolAsCallResult(ctx, name, args), layer)),
+  }))
+}
+
+export effect function startStdioMcpServer(ctx: McpCallContext) {
+  const server = try buildScopedSdkServer(ctx)
+  return try tryPromise(() => connectStdioServer(server))
+}
+
+export effect function connectInMemoryMcpClient(
+  ctx: McpCallContext,
+  clientName = "nubstack-client",
+): InMemoryMcpPair!unknown!(
+  Vault.Machine | Policy.Machine | Projection.Machine | Dispatch.Machine | McpVaultBackend | HumanConfirmationStore
+) {
+  const server = try buildScopedSdkServer(ctx)
+  return try tryPromise(() => createInMemoryMcpPair(server, clientName, NUBSTACK_VERSION))
+}
+
+export effect function startHttpMcpServer(
+  options?: HttpMcpServerOptions,
+): RunningHttpServer!unknown!NubStackMcpServices {
+  const vault = try Vault.Machine
+  const policy = try Policy.Machine
+  const projection = try Projection.Machine
+  const dispatch = try Dispatch.Machine
+  const backend = try McpVaultBackend
+  const confirmations = try HumanConfirmationStore
+  const oauthStore = try OAuthServerStore
+
+  const runtimeLayer = Layer.mergeAll(
+    Layer.succeed(Vault.Machine, vault),
+    Layer.succeed(Policy.Machine, policy),
+    Layer.succeed(Projection.Machine, projection),
+    Layer.succeed(Dispatch.Machine, dispatch),
+    Layer.succeed(McpVaultBackend, backend),
+    Layer.succeed(HumanConfirmationStore, confirmations),
+    Layer.succeed(OAuthServerStore, oauthStore),
+  )
+
+  const host = options?.host ?? "127.0.0.1"
+  const port = options?.port ?? 0
+  let resolvedIssuer = options?.issuer ?? ""
+
+  const running = try tryPromise(() => startNodeHttpServer(host, port, async (request: RawHttpRequest): Promise<HttpResponseSpec> => {
+    const activeIssuer = resolvedIssuer !== "" ? resolvedIssuer : `http://${request.headers.host ?? `${host}:${String(port)}`}`
+
+    if (request.pathname === "/health" && request.method === "GET") {
+      const policyState = await runPromise(Effect.provide(effect { return try (try Policy.Machine).get() }, runtimeLayer))
+      const dispatchState = await runPromise(Effect.provide(effect { return try (try Dispatch.Machine).get() }, runtimeLayer))
+      return {
+        status: 200,
+        body: stringifyJson({
+          ok: true,
+          service: "nubstack-mcp",
+          version: NUBSTACK_VERSION,
+          posture: policyState.posture,
+          activeGrants: policyState.grants.filter((g) => g.status === "GrantActive").length,
+          runners: dispatchState.runners.length,
+        }),
+      }
+    }
+
+    if (
+      (request.pathname === "/SKILL.md" || request.pathname === "/.well-known/agent-skills/nubstack/SKILL.md")
+      && request.method === "GET"
+    ) {
+      const content = options?.skillFilePath ? readUtf8IfExists(options.skillFilePath) : undefined
+      if (content !== undefined) {
+        return {
+          status: 200,
+          headers: { "content-type": "text/markdown; charset=utf-8" },
+          body: content,
+        }
+      }
+      return {
+        status: 404,
+        body: stringifyJson({ error: "not_found", message: "SKILL.md not configured" }),
+      }
+    }
+
+    const oauthResp = await runPromise(Effect.provide(handleOAuthRequest(activeIssuer, request), runtimeLayer))
+    if (oauthResp !== undefined) {
+      return oauthResp
+    }
+
+    if (request.pathname === "/mcp") {
+      const callCtx = await runPromise(
+        Effect.provide(authenticateBearerHeader(request.headers.authorization), runtimeLayer),
+      )
+      if (!callCtx) {
+        return {
+          status: 401,
+          headers: {
+            "www-authenticate": `Bearer realm="nubstack", resource_metadata="${activeIssuer.replace(/\/$/, "")}/.well-known/oauth-protected-resource"`,
+          },
+          body: stringifyJson({
+            error: "unauthorized",
+            message: "Valid OAuth 2.1 Bearer token required for /mcp",
+          }),
+        }
+      }
+      if (request.method !== "POST") {
+        return {
+          status: 405,
+          headers: { allow: "POST" },
+          body: stringifyJson({ error: "method_not_allowed" }),
+        }
+      }
+      let parsedBody: unknown = undefined
+      if (request.rawBody.trim().length > 0) {
+        try {
+          parsedBody = parseJsonSafe(request.rawBody)
+        } catch {
+          return {
+            status: 400,
+            body: stringifyJson({ error: "invalid_json" }),
+          }
+        }
+      }
+      const sdkServer = await runPromise(Effect.provide(buildScopedSdkServer(callCtx), runtimeLayer))
+      await handleStreamableHttpMcp(sdkServer, request.incoming, request.response, parsedBody)
+      return { status: 200, handled: true }
+    }
+
+    if (options?.extraHandler) {
+      const extra = await options.extraHandler(request)
+      if (extra !== undefined) {
+        return extra
+      }
+    }
+
+    return {
+      status: 404,
+      body: stringifyJson({ error: "not_found", pathname: request.pathname }),
+    }
+  }, options?.rawHandler))
+
+  if (resolvedIssuer === "") {
+    resolvedIssuer = running.url
+  }
+
+  return running
+}

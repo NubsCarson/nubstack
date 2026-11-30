@@ -1,0 +1,423 @@
+import { Dispatch, NUBSTACK_VERSION, Policy, Projection, Vault } from "@nubstack/core"
+import {
+  HumanConfirmationStore,
+  McpVaultBackend,
+  executeMcpTool,
+  type McpCallContext,
+  type McpToolName,
+  type ProjectionPayload,
+} from "@nubstack/mcp"
+import { callRemoteMcpEndpoint, extractJsonString } from "./transport.ts"
+
+export interface ElizaMemoryLike {
+  readonly id?: string
+  readonly entityId?: string
+  readonly roomId?: string
+  readonly content: {
+    readonly text?: string
+    readonly data?: Readonly<Record<string, unknown>>
+  }
+}
+
+export interface ElizaStateLike {
+  readonly values?: Readonly<Record<string, unknown>>
+  readonly data?: Readonly<Record<string, unknown>>
+  readonly text?: string
+}
+
+export interface ElizaRuntimeLike {
+  readonly agentId: string
+  readonly getSetting?: (key: string) => string | undefined
+}
+
+export interface ElizaProviderResult {
+  readonly text: string
+  readonly values?: Readonly<Record<string, unknown>>
+  readonly data?: Readonly<Record<string, unknown>>
+}
+
+export interface ElizaActionResult {
+  readonly success: boolean
+  readonly text: string
+  readonly data?: unknown
+  readonly error?: string
+}
+
+export interface ElizaProvider {
+  readonly name: string
+  readonly description: string
+  readonly dynamic?: boolean
+  readonly get: (
+    runtime: ElizaRuntimeLike,
+    message: ElizaMemoryLike,
+    state?: ElizaStateLike,
+  ) => Promise<ElizaProviderResult>
+}
+
+export interface ElizaAction {
+  readonly name: "SEARCH_NUBSTACK" | "PIN_TO_NUBSTACK" | "DISPATCH_TO_PEER" | "DRAFT_NETWORK_CAPSULE"
+  readonly similes: readonly string[]
+  readonly description: string
+  readonly validate: (
+    runtime: ElizaRuntimeLike,
+    message: ElizaMemoryLike,
+    state?: ElizaStateLike,
+  ) => Promise<boolean>
+  readonly handler: (
+    runtime: ElizaRuntimeLike,
+    message: ElizaMemoryLike,
+    state?: ElizaStateLike,
+    options?: Readonly<Record<string, unknown>>,
+  ) => Promise<ElizaActionResult>
+}
+
+export interface ElizaPlugin {
+  readonly name: string
+  readonly description: string
+  readonly version: string
+  readonly providers: readonly ElizaProvider[]
+  readonly actions: readonly ElizaAction[]
+}
+
+export interface NubStackBridgeInvocationResult {
+  readonly ok: boolean
+  readonly data?: unknown
+  readonly error?: string
+}
+
+export interface NubStackBridgeInvoker {
+  readonly invoke: (
+    toolName: McpToolName,
+    args: Record<string, unknown>,
+  ) => Promise<NubStackBridgeInvocationResult>
+}
+
+export interface NubStackElizaPluginOptions {
+  readonly invoker: NubStackBridgeInvoker
+  readonly defaultRunnerId?: string
+  readonly defaultWorkspace?: string
+  readonly defaultTargetApp?: string
+}
+
+export effect function createLocalBridgeInvoker(ctx: McpCallContext): NubStackBridgeInvoker!!(
+  Vault.Machine | Policy.Machine | Projection.Machine | Dispatch.Machine | McpVaultBackend | HumanConfirmationStore
+) {
+  const vault = try Vault.Machine
+  const policy = try Policy.Machine
+  const projection = try Projection.Machine
+  const dispatch = try Dispatch.Machine
+  const backend = try McpVaultBackend
+  const confirmations = try HumanConfirmationStore
+
+  const layer = Layer.mergeAll(
+    Layer.succeed(Vault.Machine, vault),
+    Layer.succeed(Policy.Machine, policy),
+    Layer.succeed(Projection.Machine, projection),
+    Layer.succeed(Dispatch.Machine, dispatch),
+    Layer.succeed(McpVaultBackend, backend),
+    Layer.succeed(HumanConfirmationStore, confirmations),
+  )
+
+  return {
+    invoke: (toolName, args) => {
+      const program: NubStackBridgeInvocationResult!!(
+        Vault.Machine | Policy.Machine | Projection.Machine | Dispatch.Machine | McpVaultBackend | HumanConfirmationStore
+      ) = effect {
+        return effect {
+          const data = try executeMcpTool(ctx, toolName, args)
+          return { ok: true, data }
+        } catch (err) => ({
+          ok: false,
+          error: `${err.code}: ${err.message}`,
+          data: err.details,
+        })
+      }
+      return runPromise(Effect.provide(program, layer))
+    },
+  }
+}
+
+export function createRemoteBridgeInvoker(
+  endpointUrl: string,
+  bearerToken: string,
+): NubStackBridgeInvoker {
+  return {
+    invoke: (toolName, args) => callRemoteMcpEndpoint(endpointUrl, bearerToken, toolName, args),
+  }
+}
+
+function readParamString(
+  options: Readonly<Record<string, unknown>> | undefined,
+  data: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): string | undefined {
+  const fromOptions = options?.[key]
+  if (typeof fromOptions === "string" && fromOptions.length > 0) {
+    return fromOptions
+  }
+  const fromData = data?.[key]
+  if (typeof fromData === "string" && fromData.length > 0) {
+    return fromData
+  }
+  return undefined
+}
+
+function readParamStringArray(
+  options: Readonly<Record<string, unknown>> | undefined,
+  data: Readonly<Record<string, unknown>> | undefined,
+  key: string,
+): readonly string[] | undefined {
+  const candidate = options?.[key] ?? data?.[key]
+  if (!Array.isArray(candidate)) {
+    return undefined
+  }
+  const filtered = candidate.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+  return filtered.length > 0 ? filtered : undefined
+}
+
+function makeMemoryProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
+  return {
+    name: "NUBSTACK_MEMORY",
+    description: "Retrieves relevant personal NAS memory, notes, messages, and coding sessions from Nub Stack under active Policy posture.",
+    dynamic: true,
+    get: async (_runtime, message) => {
+      const query = (message.content.text ?? "").trim()
+      if (query.length === 0) {
+        return { text: "", values: { nubstackMatchCount: 0 }, data: { items: [] } }
+      }
+      const searchRes = await invoker.invoke("vault_search", { query, limit: 6 })
+      if (!searchRes.ok || typeof searchRes.data !== "object" || searchRes.data === null) {
+        return {
+          text: "",
+          values: { nubstackMatchCount: 0 },
+          data: { error: searchRes.error ?? "unavailable" },
+        }
+      }
+      const payload = searchRes.data as {
+        readonly posture?: string
+        readonly items?: readonly { readonly title?: string; readonly snippet?: string; readonly sourceId?: string; readonly space?: string }[]
+      }
+      const items = payload.items ?? []
+      const lines = items.map(
+        (item, idx) => `${String(idx + 1)}. [${item.space ?? "Vault"}/${item.sourceId ?? "local"}] ${item.title ?? "Untitled"}: ${item.snippet ?? ""}`,
+      )
+      return {
+        text: lines.length > 0 ? `Nub Stack Memory (${payload.posture ?? "Compartments"}):\n${lines.join("\n")}` : "",
+        values: {
+          nubstackPosture: payload.posture ?? "Compartments",
+          nubstackMatchCount: items.length,
+        },
+        data: { items, posture: payload.posture },
+      }
+    },
+  }
+}
+
+function makeFilesProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
+  return {
+    name: "NUBSTACK_FILES",
+    description: "Surfaces connected read-only sources and recent workspace sessions from Nub Stack.",
+    dynamic: true,
+    get: async () => {
+      const [sourcesRes, sessionsRes] = await Promise.all([
+        invoker.invoke("vault_sources", {}),
+        invoker.invoke("vault_recent_sessions", { limit: 5 }),
+      ])
+      const sourcesData = (sourcesRes.ok ? sourcesRes.data : {}) as { readonly sources?: readonly { readonly sourceId: string; readonly permittedItemCount: number }[] }
+      const sessionsData = (sessionsRes.ok ? sessionsRes.data : {}) as { readonly sessions?: readonly { readonly title: string; readonly sourceId: string }[] }
+      const sources = sourcesData.sources ?? []
+      const sessions = sessionsData.sessions ?? []
+      const summary = [
+        `Sources: ${sources.map((s) => `${s.sourceId}(${String(s.permittedItemCount)})`).join(", ") || "none"}`,
+        `Recent Sessions: ${sessions.map((s) => `${s.sourceId}:${s.title}`).join("; ") || "none"}`,
+      ].join("\n")
+      return {
+        text: summary,
+        values: {
+          nubstackSourceCount: sources.length,
+          nubstackSessionCount: sessions.length,
+        },
+        data: { sources, sessions },
+      }
+    },
+  }
+}
+
+function makeSearchAction(invoker: NubStackBridgeInvoker): ElizaAction {
+  return {
+    name: "SEARCH_NUBSTACK",
+    similes: ["QUERY_VAULT", "FIND_MEMORY", "SEARCH_PERSONAL_NAS"],
+    description: "Search Nub Stack unified memory, files, coding sessions, and People Graph under Policy enforcement.",
+    validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.query),
+    handler: async (_runtime, message, _state, options) => {
+      const data = message.content.data
+      const personId = readParamString(options, data, "personId")
+      const namespace = readParamString(options, data, "namespace")
+      const handle = readParamString(options, data, "handle")
+      if (personId || (namespace && handle)) {
+        const timelineRes = await invoker.invoke("vault_person_timeline", {
+          ...(personId ? { personId } : {}),
+          ...(namespace ? { namespace } : {}),
+          ...(handle ? { handle } : {}),
+        })
+        if (!timelineRes.ok) {
+          return { success: false, text: timelineRes.error ?? "Timeline lookup failed", error: timelineRes.error }
+        }
+        return { success: true, text: extractJsonString(timelineRes.data), data: timelineRes.data }
+      }
+      const query = readParamString(options, data, "query") ?? (message.content.text ?? "").trim()
+      const spaces = readParamStringArray(options, data, "spaces")
+      const sources = readParamStringArray(options, data, "sources")
+      const res = await invoker.invoke("vault_search", {
+        query,
+        ...(spaces ? { spaces } : {}),
+        ...(sources ? { sources } : {}),
+        limit: 10,
+      })
+      if (!res.ok) {
+        return { success: false, text: res.error ?? "Vault search failed", error: res.error }
+      }
+      return { success: true, text: extractJsonString(res.data), data: res.data }
+    },
+  }
+}
+
+function makePinAction(invoker: NubStackBridgeInvoker): ElizaAction {
+  return {
+    name: "PIN_TO_NUBSTACK",
+    similes: ["SAVE_DECISION", "STORE_FILE_TO_VAULT", "REMEMBER_IN_NUBSTACK"],
+    description: "Pin a durable decision or store a file in the Nub Stack personal NAS vault and Markdown mirror.",
+    validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.decision || message.content.data?.path),
+    handler: async (_runtime, message, _state, options) => {
+      const data = message.content.data
+      const filePath = readParamString(options, data, "path")
+      if (filePath) {
+        const contentText = readParamString(options, data, "contentText") ?? (message.content.text ?? "")
+        const mimeType = readParamString(options, data, "mimeType") ?? "text/markdown"
+        const space = readParamString(options, data, "space") ?? "Files"
+        const res = await invoker.invoke("vault_put_file", {
+          path: filePath,
+          contentText,
+          mimeType,
+          space,
+        })
+        if (!res.ok) {
+          return { success: false, text: res.error ?? "File upload failed", error: res.error }
+        }
+        return { success: true, text: extractJsonString(res.data), data: res.data }
+      }
+      const title = readParamString(options, data, "title") ?? "Pinned Decision"
+      const decision = readParamString(options, data, "decision") ?? (message.content.text ?? "").trim()
+      const rationale = readParamString(options, data, "rationale")
+      const tags = readParamStringArray(options, data, "tags")
+      const res = await invoker.invoke("vault_pin_decision", {
+        title,
+        decision,
+        ...(rationale ? { rationale } : {}),
+        ...(tags ? { tags } : {}),
+      })
+      if (!res.ok) {
+        return { success: false, text: res.error ?? "Pin decision failed", error: res.error }
+      }
+      return { success: true, text: extractJsonString(res.data), data: res.data }
+    },
+  }
+}
+
+function makeDispatchAction(
+  invoker: NubStackBridgeInvoker,
+  defaultRunnerId?: string,
+  defaultWorkspace?: string,
+): ElizaAction {
+  return {
+    name: "DISPATCH_TO_PEER",
+    similes: ["SEND_TO_MAC", "RUN_ON_CLAUDE_CODE", "DISPATCH_AGENT_TASK"],
+    description: "Dispatch a cross-device prompt to a registered peer runner (e.g. Mac Claude Code or VPS Codex) through Nub Stack Dispatch.",
+    validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.prompt),
+    handler: async (_runtime, message, _state, options) => {
+      const data = message.content.data
+      const targetRunnerId = readParamString(options, data, "targetRunnerId") ?? defaultRunnerId ?? ""
+      const workspace = readParamString(options, data, "workspace") ?? defaultWorkspace ?? ""
+      const prompt = readParamString(options, data, "prompt") ?? (message.content.text ?? "").trim()
+      const idempotencyKey = readParamString(options, data, "idempotencyKey") ?? `eliza-${String(Date.now())}`
+      const taskId = readParamString(options, data, "taskId")
+      if (targetRunnerId === "" || workspace === "") {
+        return {
+          success: false,
+          text: "DISPATCH_TO_PEER requires targetRunnerId and workspace",
+          error: "INVALID_INPUT",
+        }
+      }
+      const res = await invoker.invoke("agent_dispatch", {
+        ...(taskId ? { taskId } : {}),
+        targetRunnerId,
+        workspace,
+        prompt,
+        idempotencyKey,
+      })
+      if (!res.ok) {
+        return { success: false, text: res.error ?? "Peer dispatch rejected", error: res.error }
+      }
+      return { success: true, text: extractJsonString(res.data), data: res.data }
+    },
+  }
+}
+
+function makeDraftCapsuleAction(
+  invoker: NubStackBridgeInvoker,
+  defaultTargetApp?: string,
+): ElizaAction {
+  return {
+    name: "DRAFT_NETWORK_CAPSULE",
+    similes: ["DRAFT_MATCH_PROFILE", "CREATE_PROJECTION_CAPSULE"],
+    description: "Draft a PII-scrubbed external projection capsule (MatchProfile, Availability, or RedLines) awaiting explicit human approval.",
+    validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.summary),
+    handler: async (_runtime, message, _state, options) => {
+      const data = message.content.data
+      const capsuleId = readParamString(options, data, "capsuleId") ?? `cap-${String(Date.now())}`
+      const targetApp = readParamString(options, data, "targetApp") ?? defaultTargetApp ?? "the-network"
+      const kind = (readParamString(options, data, "kind") ?? "MatchProfile") as Projection.CapsuleKind
+      const summary = readParamString(options, data, "summary") ?? (message.content.text ?? "").trim()
+      const topics = readParamStringArray(options, data, "topics")
+      const availabilityWindows = readParamStringArray(options, data, "availabilityWindows")
+      const boundaries = readParamStringArray(options, data, "boundaries")
+      const cityRegion = readParamString(options, data, "cityRegion")
+
+      const payload: ProjectionPayload = {
+        summary,
+        ...(topics ? { topics } : {}),
+        ...(availabilityWindows ? { availabilityWindows } : {}),
+        ...(boundaries ? { boundaries } : {}),
+        ...(cityRegion ? { cityRegion } : {}),
+      }
+      const res = await invoker.invoke("projection_draft", {
+        capsuleId,
+        targetApp,
+        kind,
+        payload,
+      })
+      if (!res.ok) {
+        return { success: false, text: res.error ?? "Projection draft rejected", error: res.error }
+      }
+      return { success: true, text: extractJsonString(res.data), data: res.data }
+    },
+  }
+}
+
+export function createNubStackElizaPlugin(options: NubStackElizaPluginOptions): ElizaPlugin {
+  return {
+    name: "@elizaos/plugin-nubstack",
+    description: "Thin ElizaOS v4 Memory, File, Cross-Device Dispatch, and Consented Network Capsule adapter for Nub Stack.",
+    version: NUBSTACK_VERSION,
+    providers: [
+      makeMemoryProvider(options.invoker),
+      makeFilesProvider(options.invoker),
+    ],
+    actions: [
+      makeSearchAction(options.invoker),
+      makePinAction(options.invoker),
+      makeDispatchAction(options.invoker, options.defaultRunnerId, options.defaultWorkspace),
+      makeDraftCapsuleAction(options.invoker, options.defaultTargetApp),
+    ],
+  }
+}

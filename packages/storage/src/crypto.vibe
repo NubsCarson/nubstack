@@ -1,0 +1,149 @@
+import { SecretVaultError } from "./errors.vibe"
+
+module node {
+  import * as crypto from "node:crypto"
+
+  export interface AesGcmBox {
+    readonly ivHex: string
+    readonly tagHex: string
+    readonly ciphertext: Uint8Array
+  }
+
+  /** @throws {never} */
+  export function sha256Hex(bytes: Uint8Array): string {
+    return crypto.createHash("sha256").update(bytes).digest("hex")
+  }
+
+  /** @throws {never} */
+  export function sha256Text(text: string): string {
+    return crypto.createHash("sha256").update(text, "utf8").digest("hex")
+  }
+
+  /** @throws {never} */
+  export function randomMasterKeyHex(): string {
+    return crypto.randomBytes(32).toString("hex")
+  }
+
+  /** @throws {Error} */
+  export function deriveAesKey(masterKeyHex: string, purpose: string): Uint8Array {
+    if (!/^[0-9a-fA-F]{64}$/.test(masterKeyHex)) {
+      throw new Error("Master key must be a 64-character hex string (256 bits)")
+    }
+    const ikm = Buffer.from(masterKeyHex, "hex")
+    const salt = Buffer.from("nubstack-storage-v1", "utf8")
+    const info = Buffer.from(purpose, "utf8")
+    return new Uint8Array(crypto.hkdfSync("sha256", ikm, salt, info, 32))
+  }
+
+  /** @throws {Error} */
+  export function aes256GcmEncrypt(plaintext: Uint8Array, keyBytes: Uint8Array, aad: string): AesGcmBox {
+    const iv = crypto.randomBytes(12)
+    const cipher = crypto.createCipheriv("aes-256-gcm", keyBytes, iv)
+    cipher.setAAD(Buffer.from(aad, "utf8"))
+    const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()])
+    const tag = cipher.getAuthTag()
+    return {
+      ivHex: iv.toString("hex"),
+      tagHex: tag.toString("hex"),
+      ciphertext: new Uint8Array(encrypted),
+    }
+  }
+
+  /** @throws {Error} */
+  export function aes256GcmDecrypt(
+    ciphertext: Uint8Array,
+    keyBytes: Uint8Array,
+    ivHex: string,
+    tagHex: string,
+    aad: string,
+  ): Uint8Array {
+    const iv = Buffer.from(ivHex, "hex")
+    const tag = Buffer.from(tagHex, "hex")
+    const decipher = crypto.createDecipheriv("aes-256-gcm", keyBytes, iv)
+    decipher.setAAD(Buffer.from(aad, "utf8"))
+    decipher.setAuthTag(tag)
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()])
+    return new Uint8Array(decrypted)
+  }
+
+  /** @throws {never} */
+  export function utf8Encode(text: string): Uint8Array {
+    return new Uint8Array(Buffer.from(text, "utf8"))
+  }
+
+  /** @throws {never} */
+  export function utf8Decode(bytes: Uint8Array): string {
+    return Buffer.from(bytes).toString("utf8")
+  }
+
+  /** @throws {never} */
+  export function base64Encode(bytes: Uint8Array): string {
+    return Buffer.from(bytes).toString("base64")
+  }
+
+  /** @throws {never} */
+  export function base64Decode(b64: string): Uint8Array {
+    return new Uint8Array(Buffer.from(b64, "base64"))
+  }
+}
+
+import {
+  type AesGcmBox,
+  aes256GcmDecrypt,
+  aes256GcmEncrypt,
+  base64Decode,
+  base64Encode,
+  deriveAesKey,
+  randomMasterKeyHex,
+  sha256Hex,
+  sha256Text,
+  utf8Decode,
+  utf8Encode,
+} from node
+
+export type { AesGcmBox }
+export { base64Decode, base64Encode, randomMasterKeyHex, sha256Hex, sha256Text, utf8Decode, utf8Encode }
+
+export effect function encryptWithMasterKey(
+  plaintext: Uint8Array,
+  masterKeyHex: string,
+  purpose: string,
+  aad: string,
+): AesGcmBox!SecretVaultError {
+  return try Effect.try({
+    try: () => {
+      const key = deriveAesKey(masterKeyHex, purpose)
+      return aes256GcmEncrypt(plaintext, key, aad)
+    },
+    catch: (cause) =>
+      new SecretVaultError({
+        operation: "encrypt",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+}
+
+export effect function decryptWithMasterKey(
+  ciphertext: Uint8Array,
+  masterKeyHex: string,
+  purpose: string,
+  ivHex: string,
+  tagHex: string,
+  aad: string,
+): Uint8Array!SecretVaultError {
+  return try Effect.try({
+    try: () => {
+      const key = deriveAesKey(masterKeyHex, purpose)
+      return aes256GcmDecrypt(ciphertext, key, ivHex, tagHex, aad)
+    },
+    catch: (cause) =>
+      new SecretVaultError({
+        operation: "decrypt",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+}
+
+export effect function generateMasterKey(): string!! {
+  return try sync(() => randomMasterKeyHex())
+}

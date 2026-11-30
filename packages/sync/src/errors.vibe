@@ -1,0 +1,20 @@
+export error CryptoError {
+  operation: string
+  detail: string
+}
+
+export error UcanError {
+  reason: string
+  detail: string
+}
+
+export error CapsuleError {
+  reason: string
+  detail: string
+}
+
+export error TransportError {
+  transport: string
+  detail: string
+  statusCode?: number
+}

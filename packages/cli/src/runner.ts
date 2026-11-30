@@ -99,6 +99,35 @@ function extractFlags<F extends FlagSpecs>(
   return parsed as FlagValues<F>;
 }
 
+function formatCaughtError(error: unknown): string {
+  if (error instanceof Error) {
+    if (error.message.trim().length > 0) {
+      return error.message;
+    }
+    const tagged = error as Error & { readonly _tag?: unknown; readonly detail?: unknown; readonly operation?: unknown; readonly cause?: unknown };
+    const tag = typeof tagged._tag === "string" && tagged._tag.length > 0 ? tagged._tag : error.name;
+    if (typeof tagged.detail === "string" && tagged.detail.trim().length > 0) {
+      const op = typeof tagged.operation === "string" && tagged.operation.length > 0 ? ` (${tagged.operation})` : "";
+      return `${tag}${op}: ${tagged.detail}`;
+    }
+    if (tagged.cause instanceof Error && tagged.cause.message.trim().length > 0) {
+      return `${tag}: ${tagged.cause.message}`;
+    }
+    return tag || "Unknown error";
+  }
+  if (typeof error === "object" && error !== null) {
+    const obj = error as { readonly _tag?: unknown; readonly message?: unknown; readonly detail?: unknown };
+    if (typeof obj.message === "string" && obj.message.trim().length > 0) {
+      return obj.message;
+    }
+    if (typeof obj.detail === "string" && obj.detail.trim().length > 0) {
+      const tag = typeof obj._tag === "string" ? `${obj._tag}: ` : "";
+      return `${tag}${obj.detail}`;
+    }
+  }
+  return String(error);
+}
+
 export function defineCommand<const F extends FlagSpecs = Record<never, never>>(
   spec: CommandSpec<F>,
 ): RegisteredCommand {
@@ -123,8 +152,7 @@ export function defineCommand<const F extends FlagSpecs = Record<never, never>>(
           strict: true,
         });
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, message, exitCode: 2 };
+        return { ok: false, message: formatCaughtError(error), exitCode: 2 };
       }
       try {
         return await spec.run(
@@ -135,8 +163,7 @@ export function defineCommand<const F extends FlagSpecs = Record<never, never>>(
           ctx,
         );
       } catch (error: unknown) {
-        const message = error instanceof Error ? error.message : String(error);
-        return { ok: false, message, exitCode: 1 };
+        return { ok: false, message: formatCaughtError(error), exitCode: 1 };
       }
     },
   };

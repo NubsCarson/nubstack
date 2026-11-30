@@ -1,0 +1,23 @@
+export error StorageError {
+  operation: string
+  detail: string
+}
+
+export error LeaseHeldError {
+  lockPath: string
+  owner: string
+}
+
+export error SecretVaultError {
+  operation: string
+  detail: string
+}
+
+export error BlobNotFoundError {
+  sha256: string
+}
+
+export error EmbeddingError {
+  operation: string
+  detail: string
+}

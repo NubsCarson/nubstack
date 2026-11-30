@@ -1,19 +1,184 @@
-import { NUBSTACK_VERSION } from "@nubstack/core"
+// spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
+import {
+  antigravityConnector,
+  antigravityConnectorManifest,
+} from "./antigravity.vibe"
+import {
+  claudeCodeConnector,
+  claudeCodeConnectorManifest,
+} from "./claude-code.vibe"
+import {
+  codexConnector,
+  codexConnectorManifest,
+} from "./codex.vibe"
+import {
+  discordConnector,
+  discordConnectorManifest,
+  emailConnector,
+  emailConnectorManifest,
+  telegramConnector,
+  telegramConnectorManifest,
+} from "./comms.vibe"
+import {
+  filesConnector,
+  filesConnectorManifest,
+} from "./files.vibe"
+import {
+  imessageConnector,
+  imessageConnectorManifest,
+} from "./imessage.vibe"
+import {
+  createConnectorRegistry,
+  renderKnowledgeMarkdown,
+  type ConnectorKnowledgeEntry,
+  type ConnectorManifest,
+  type ConnectorRegistry,
+  type OutboundCapabilityForbidden,
+  type ReadOnlyConnector,
+} from "./registry.vibe"
 
-export schema ConnectorKind = "filesystem" | "imessage" | "email" | "notes" | "git"
+export {
+  DEFAULT_SELF_DISPLAY_NAME,
+  DEFAULT_SELF_PERSON_ID,
+  READ_ONLY_CAPABILITIES,
+  ConnectorIoError,
+  ConnectorItemKind,
+  ConnectorKind,
+  ConnectorKnowledge,
+  ConnectorManifest,
+  ConnectorNotFound,
+  ConnectorPlatform,
+  ConnectorVaultSpace,
+  CursorRegressionError,
+  NormalizedBlob,
+  NormalizedIdentity,
+  NormalizedIngestBatch,
+  NormalizedItem,
+  NormalizedPerson,
+  OutboundCapabilityForbidden,
+  ReadOnlyCapability,
+  RedactionResult,
+  VaultValidationError,
+  assertReadOnlyCapabilities,
+  createConnectorManifest,
+  createConnectorRegistry,
+  decodeBlobBase64,
+  emptySkippedBatch,
+  encodeBlobBase64,
+  extractHeaderDisplayName,
+  getHomeDirectory,
+  getHostPlatform,
+  getVaultCursor,
+  ingestBatchIntoVaultMachine,
+  normalizeDiscordHandle,
+  normalizeEmailHandle,
+  normalizeHandle,
+  normalizeImessageHandle,
+  normalizePhoneHandle,
+  normalizeTelegramHandle,
+  renderKnowledgeMarkdown,
+  resolvePersonIdentity,
+  scrubSecrets,
+  sha256Hex,
+  slugifyPersonId,
+  validateAndApplyBatch,
+  validateConnectorManifest,
+  type ConnectorError,
+  type ConnectorKnowledgeEntry,
+  type ConnectorRegistry,
+  type IngestContext,
+  type ReadOnlyConnector,
+} from "./registry.vibe"
 
-export schema ReadOnlyConnectorDescriptor {
-  readonly id: string
-  readonly kind: ConnectorKind
-  readonly readOnly: true
-  readonly version: string
+export {
+  filesConnector,
+  filesConnectorManifest,
+  ingestLocalFiles,
+  type FilesConnectorConfig,
+} from "./files.vibe"
+
+export {
+  antigravityConnector,
+  antigravityConnectorManifest,
+  defaultAntigravityBrainDir,
+  ingestAntigravity,
+  type AntigravityConnectorConfig,
+} from "./antigravity.vibe"
+
+export {
+  codexConnector,
+  codexConnectorManifest,
+  defaultCodexSessionsDir,
+  ingestCodex,
+  type CodexConnectorConfig,
+} from "./codex.vibe"
+
+export {
+  claudeCodeConnector,
+  claudeCodeConnectorManifest,
+  defaultClaudeProjectsDir,
+  ingestClaudeCode,
+  type ClaudeCodeConnectorConfig,
+} from "./claude-code.vibe"
+
+export {
+  COCOA_EPOCH_MS,
+  cocoaDateToUnixMs,
+  defaultImessageDbPath,
+  imessageConnector,
+  imessageConnectorManifest,
+  ingestImessage,
+  type ImessageConnectorConfig,
+} from "./imessage.vibe"
+
+export {
+  discordConnector,
+  discordConnectorManifest,
+  emailConnector,
+  emailConnectorManifest,
+  ingestDiscord,
+  ingestEmail,
+  ingestTelegram,
+  parseEmlMessage,
+  parseMboxMessages,
+  telegramConnector,
+  telegramConnectorManifest,
+  type DiscordConnectorConfig,
+  type EmailConnectorConfig,
+  type ParsedEmailMessage,
+  type TelegramConnectorConfig,
+} from "./comms.vibe"
+
+export const ALL_CONNECTOR_MANIFESTS: readonly ConnectorManifest[] = [
+  filesConnectorManifest,
+  antigravityConnectorManifest,
+  codexConnectorManifest,
+  claudeCodeConnectorManifest,
+  imessageConnectorManifest,
+  discordConnectorManifest,
+  telegramConnectorManifest,
+  emailConnectorManifest,
+]
+
+export effect function createDefaultConnectorRegistry(): ConnectorRegistry!OutboundCapabilityForbidden {
+  const connectors: readonly ReadOnlyConnector[] = [
+    filesConnector as ReadOnlyConnector,
+    antigravityConnector as ReadOnlyConnector,
+    codexConnector as ReadOnlyConnector,
+    claudeCodeConnector as ReadOnlyConnector,
+    imessageConnector as ReadOnlyConnector,
+    discordConnector as ReadOnlyConnector,
+    telegramConnector as ReadOnlyConnector,
+    emailConnector as ReadOnlyConnector,
+  ]
+  return try createConnectorRegistry(connectors)
 }
 
-export effect function describeConnector(id: string, kind: ConnectorKind): ReadOnlyConnectorDescriptor!! {
-  return {
-    id,
-    kind,
-    readOnly: true,
-    version: NUBSTACK_VERSION,
-  }
+export function describeAllConnectors(): readonly ConnectorKnowledgeEntry[] {
+  return ALL_CONNECTOR_MANIFESTS.map((manifest) => ({
+    id: manifest.id,
+    kind: manifest.kind,
+    manifest,
+    knowledgeMarkdown: renderKnowledgeMarkdown(manifest),
+  }))
 }

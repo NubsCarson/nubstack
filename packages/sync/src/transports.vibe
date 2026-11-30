@@ -1,0 +1,895 @@
+// spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
+import { NUBSTACK_VERSION } from "@nubstack/core"
+import { type SealedCapsuleEnvelope, parseSealedCapsuleEnvelope } from "./capsule.vibe"
+import { TransportError } from "./errors.vibe"
+import { type UcanCapability } from "./ucan.vibe"
+
+export schema SyncTransportKind =
+  | "local-lan"
+  | "blind-relay"
+  | "tailscale"
+  | "filesystem"
+  | "s3-blind"
+  | "blossom"
+  | "tinycloud"
+
+export schema SyncEngineDescriptor {
+  readonly transport: SyncTransportKind
+  readonly endToEndEncrypted: true
+  readonly version: string
+}
+
+export effect function describeSyncEngine(transport: SyncTransportKind): SyncEngineDescriptor!! {
+  return {
+    transport,
+    endToEndEncrypted: true,
+    version: NUBSTACK_VERSION,
+  }
+}
+
+export interface PutCapsuleResult {
+  readonly sha256: string
+  readonly acked: boolean
+}
+
+export interface SyncTransport {
+  readonly relayId: string
+  readonly kind: SyncTransportKind
+  putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError
+  getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError
+  listCapsuleHashes(): readonly string[]!TransportError
+  hasCapsule(sha256: string): boolean!TransportError
+}
+
+export interface BlindRelayOptions {
+  readonly relayId?: string
+  readonly host?: string
+  readonly port?: number
+  readonly requireAudienceDid?: string
+  readonly requiredCapability?: UcanCapability
+  readonly revokedDids?: readonly string[]
+  readonly revokedNonces?: readonly string[]
+}
+
+export interface BlindRelayHandlerHandle {
+  readonly relayId: string
+  readonly handler: (req: unknown, res: unknown) => void
+  getStoredRawMap(): ReadonlyMap<string, string>
+  getCapsuleCount(): number
+}
+
+export interface BlindRelayServerHandle {
+  readonly relayId: string
+  readonly url: string
+  readonly port: number
+  getStoredRawMap(): ReadonlyMap<string, string>
+  getCapsuleCount(): number
+  close(): void!!
+}
+
+export interface HttpBlindRelayTransportConfig {
+  readonly relayId: string
+  readonly baseUrl: string
+  readonly kind?: SyncTransportKind
+  readonly authToken?: string
+}
+
+export interface AwsSigV4Input {
+  readonly method: string
+  readonly url: string
+  readonly region: string
+  readonly service: string
+  readonly accessKeyId: string
+  readonly secretAccessKey: string
+  readonly payload: Uint8Array | string
+  readonly isoDate?: string
+  readonly extraHeaders?: Record<string, string>
+}
+
+export interface S3BlindTransportConfig {
+  readonly relayId: string
+  readonly endpoint: string
+  readonly bucket: string
+  readonly region: string
+  readonly accessKeyId: string
+  readonly secretAccessKey: string
+  readonly prefix?: string
+  readonly pathStyle?: boolean
+}
+
+export interface BlossomTransportConfig {
+  readonly relayId: string
+  readonly baseUrl: string
+  readonly pubkeyHex: string
+  readonly authorizationHeader?: string
+}
+
+export interface TinyCloudBlobClient {
+  put(key: string, body: string): Promise<void>
+  get(key: string): Promise<string | undefined>
+  list(prefix: string): Promise<readonly string[]>
+}
+
+export interface TinyCloudSyncAdapterConfig {
+  readonly relayId: string
+  readonly prefix?: string
+  readonly client: TinyCloudBlobClient
+}
+
+module node {
+  import * as crypto from "node:crypto"
+  import * as http from "node:http"
+  import { type AddressInfo } from "node:net"
+  import { Effect } from "effect"
+  import { computeEnvelopeSha256, parseSealedCapsuleEnvelope } from "./capsule.vibe"
+  import { type AwsSigV4Input, type BlindRelayOptions } from "./transports.vibe"
+  import { verifyUcan } from "./ucan.vibe"
+
+  function hmacSha256(key: Buffer | string, data: string): Buffer {
+    return crypto.createHmac("sha256", key).update(data, "utf8").digest()
+  }
+
+  function sha256Hex(data: Uint8Array | string): string {
+    return crypto.createHash("sha256").update(data).digest("hex")
+  }
+
+  /** @throws {Error} */
+  export function signAwsSigV4Node(input: AwsSigV4Input): Record<string, string> {
+    const parsedUrl = new URL(input.url)
+    const now = input.isoDate !== undefined ? new Date(input.isoDate) : new Date()
+    const amzDate = now.toISOString().replace(/[:-]|\.\d{3}/g, "")
+    const dateStamp = amzDate.slice(0, 8)
+    const payloadHash = sha256Hex(input.payload)
+
+    const lowerHeaders: Record<string, string> = {
+      host: parsedUrl.host,
+      "x-amz-content-sha256": payloadHash,
+      "x-amz-date": amzDate,
+    }
+    if (input.extraHeaders !== undefined) {
+      for (const [k, v] of Object.entries(input.extraHeaders)) {
+        lowerHeaders[k.toLowerCase()] = v.trim()
+      }
+    }
+
+    const sortedKeys = Object.keys(lowerHeaders).sort()
+    const canonicalHeaders = sortedKeys.map((k) => `${k}:${lowerHeaders[k]}\n`).join("")
+    const signedHeaders = sortedKeys.join(";")
+    const sortedParams = [...parsedUrl.searchParams.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`)
+      .join("&")
+
+    const canonicalRequest = [
+      input.method.toUpperCase(),
+      parsedUrl.pathname || "/",
+      sortedParams,
+      canonicalHeaders,
+      signedHeaders,
+      payloadHash,
+    ].join("\n")
+
+    const credentialScope = `${dateStamp}/${input.region}/${input.service}/aws4_request`
+    const stringToSign = ["AWS4-HMAC-SHA256", amzDate, credentialScope, sha256Hex(canonicalRequest)].join("\n")
+
+    const kDate = hmacSha256(`AWS4${input.secretAccessKey}`, dateStamp)
+    const kRegion = hmacSha256(kDate, input.region)
+    const kService = hmacSha256(kRegion, input.service)
+    const kSigning = hmacSha256(kService, "aws4_request")
+    const signature = crypto.createHmac("sha256", kSigning).update(stringToSign, "utf8").digest("hex")
+
+    return {
+      ...lowerHeaders,
+      authorization: `AWS4-HMAC-SHA256 Credential=${input.accessKeyId}/${credentialScope}, SignedHeaders=${signedHeaders}, Signature=${signature}`,
+    }
+  }
+
+  /** @throws {never} */
+  export function extractXmlTagValues(xml: string, tagName: string): readonly string[] {
+    const pattern = new RegExp(`<${tagName}>([^<]+)</${tagName}>`, "g")
+    const values: string[] = []
+    let match = pattern.exec(xml)
+    while (match !== null) {
+      const val = match[1]
+      if (val !== undefined) values.push(val.trim())
+      match = pattern.exec(xml)
+    }
+    return values
+  }
+
+  function readRequestBody(req: http.IncomingMessage): Promise<string> {
+    return new Promise((resolve, reject) => {
+      const chunks: Buffer[] = []
+      req.on("data", (chunk: Buffer | string) => {
+        chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk)
+      })
+      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
+      req.on("error", reject)
+    })
+  }
+
+  function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+    const text = JSON.stringify(body)
+    res.statusCode = status
+    res.setHeader("content-type", "application/json; charset=utf-8")
+    res.setHeader("content-length", Buffer.byteLength(text))
+    res.end(text)
+  }
+
+  /** @throws {never} */
+  export function makeBlindRelayHandlerNode(options?: BlindRelayOptions): {
+    readonly relayId: string
+    readonly handler: (req: http.IncomingMessage, res: http.ServerResponse) => void
+    readonly store: Map<string, string>
+  } {
+    const relayId = options?.relayId ?? "blind-relay"
+    const store = new Map<string, string>()
+
+    const handleAsync = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
+      const method = (req.method ?? "GET").toUpperCase()
+      const parsedUrl = new URL(req.url ?? "/", "http://localhost")
+      const pathname = parsedUrl.pathname
+
+      if (method === "GET" && pathname === "/health") {
+        sendJson(res, 200, { ok: true, relayId, capsuleCount: store.size })
+        return
+      }
+
+      if (options?.requireAudienceDid !== undefined) {
+        const authHeader = req.headers.authorization ?? ""
+        if (!authHeader.startsWith("Bearer ")) {
+          sendJson(res, 401, { error: "Missing Bearer UCAN token" })
+          return
+        }
+        const token = authHeader.slice("Bearer ".length).trim()
+        try {
+          await Effect.runPromise(
+            verifyUcan(token, {
+              nowSec: Math.floor(Date.now() / 1000),
+              expectedAudienceDid: options.requireAudienceDid,
+              requiredCapability: options.requiredCapability,
+              revokedDids: options.revokedDids,
+              revokedNonces: options.revokedNonces,
+            }),
+          )
+        } catch (err) {
+          sendJson(res, 403, { error: err instanceof Error ? err.message : "Invalid UCAN" })
+          return
+        }
+      }
+
+      if (method === "GET" && pathname === "/capsules") {
+        sendJson(res, 200, { relayId, hashes: [...store.keys()].sort() })
+        return
+      }
+
+      if (pathname.startsWith("/capsules/")) {
+        let sha256: string
+        try {
+          sha256 = decodeURIComponent(pathname.slice("/capsules/".length))
+        } catch {
+          sendJson(res, 400, { error: "Invalid URL encoding" })
+          return
+        }
+        if (!/^[0-9a-f]{64}$/.test(sha256)) {
+          sendJson(res, 400, { error: "Invalid SHA-256 digest" })
+          return
+        }
+        if (method === "HEAD") {
+          res.statusCode = store.has(sha256) ? 200 : 404
+          res.end()
+          return
+        }
+        if (method === "GET") {
+          const found = store.get(sha256)
+          if (found === undefined) {
+            sendJson(res, 404, { error: "Capsule not found" })
+            return
+          }
+          res.statusCode = 200
+          res.setHeader("content-type", "application/json; charset=utf-8")
+          res.end(found)
+          return
+        }
+        if (method === "PUT") {
+          const rawBody = await readRequestBody(req)
+          let parsed: unknown
+          try {
+            parsed = JSON.parse(rawBody) as unknown
+          } catch {
+            sendJson(res, 400, { error: "Invalid JSON body" })
+            return
+          }
+          try {
+            const envelope = await Effect.runPromise(parseSealedCapsuleEnvelope(parsed))
+            if (envelope.sha256 !== sha256 || computeEnvelopeSha256(envelope) !== sha256) {
+              sendJson(res, 400, { error: "Capsule SHA-256 mismatch" })
+              return
+            }
+            const canonicalStored = JSON.stringify(envelope)
+            if (!store.has(sha256)) {
+              store.set(sha256, canonicalStored)
+            }
+            sendJson(res, 200, { sha256, acked: true, relayId })
+          } catch (err) {
+            sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid capsule envelope" })
+          }
+          return
+        }
+      }
+
+      sendJson(res, 404, { error: "Not found" })
+    }
+
+    const handler = (req: http.IncomingMessage, res: http.ServerResponse): void => {
+      void handleAsync(req, res).catch(() => {
+        if (!res.headersSent) {
+          sendJson(res, 500, { error: "Internal relay error" })
+        }
+      })
+    }
+
+    return { relayId, handler, store }
+  }
+
+  /** @throws {Error} */
+  export function startBlindRelayServerNode(options?: BlindRelayOptions): Promise<{
+    readonly relayId: string
+    readonly url: string
+    readonly port: number
+    readonly store: Map<string, string>
+    readonly closeServer: () => Promise<void>
+  }> {
+    const built = makeBlindRelayHandlerNode(options)
+    const host = options?.host ?? "127.0.0.1"
+    const port = options?.port ?? 0
+    return new Promise((resolve, reject) => {
+      const server = http.createServer(built.handler)
+      server.on("error", reject)
+      server.listen(port, host, () => {
+        const addr = server.address() as AddressInfo
+        resolve({
+          relayId: built.relayId,
+          url: `http://${host}:${addr.port}`,
+          port: addr.port,
+          store: built.store,
+          closeServer: () =>
+            new Promise<void>((resClose) => {
+              server.close(() => resClose())
+            }),
+        })
+      })
+    })
+  }
+
+  /** @throws {Error} */
+  export async function httpRequestNode(
+    url: string,
+    init: { readonly method: string; readonly headers?: Record<string, string>; readonly body?: string },
+  ): Promise<{ readonly status: number; readonly text: string }> {
+    const response = await fetch(url, {
+      method: init.method,
+      headers: init.headers,
+      body: init.body,
+    })
+    const text = init.method === "HEAD" ? "" : await response.text()
+    return { status: response.status, text }
+  }
+}
+
+import {
+  extractXmlTagValues,
+  httpRequestNode,
+  makeBlindRelayHandlerNode,
+  signAwsSigV4Node,
+  startBlindRelayServerNode,
+} from node
+
+export effect function signAwsSigV4Request(input: AwsSigV4Input): Record<string, string>!TransportError {
+  return try Effect.try({
+    try: () => signAwsSigV4Node(input),
+    catch: (cause) =>
+      new TransportError({
+        transport: "s3-blind",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+}
+
+export function createBlindRelayHandler(options?: BlindRelayOptions): BlindRelayHandlerHandle {
+  const built = makeBlindRelayHandlerNode(options)
+  return {
+    relayId: built.relayId,
+    handler: built.handler as (req: unknown, res: unknown) => void,
+    getStoredRawMap: () => built.store,
+    getCapsuleCount: () => built.store.size,
+  }
+}
+
+export effect function startBlindRelayServer(options?: BlindRelayOptions): BlindRelayServerHandle!TransportError {
+  const started = try tryPromise({
+    try: () => startBlindRelayServerNode(options),
+    catch: (cause) =>
+      new TransportError({
+        transport: "blind-relay",
+        detail: cause instanceof Error ? cause.message : String(cause),
+      }),
+  })
+  return {
+    relayId: started.relayId,
+    url: started.url,
+    port: started.port,
+    getStoredRawMap: () => started.store,
+    getCapsuleCount: () => started.store.size,
+    effect close(): void!! {
+      try promise(() => started.closeServer())
+    },
+  }
+}
+
+effect function parseEnvelopeJson(raw: string, transport: string): SealedCapsuleEnvelope!TransportError {
+  const parsed = try Effect.try({
+    try: () => JSON.parse(raw) as unknown,
+    catch: () => new TransportError({ transport, detail: "Invalid JSON envelope returned by transport" }),
+  })
+  return parseSealedCapsuleEnvelope(parsed) catch effect (err) => {
+    throw new TransportError({ transport, detail: err.detail })
+  }
+}
+
+export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportConfig): SyncTransport {
+  const baseUrl = config.baseUrl.replace(/\/+$/, "")
+  const kind = config.kind ?? "blind-relay"
+  const authHeaders = (): Record<string, string> =>
+    config.authToken !== undefined && config.authToken !== ""
+      ? { authorization: `Bearer ${config.authToken}` }
+      : {}
+
+  return {
+    relayId: config.relayId,
+    kind,
+
+    effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/capsules/${encodeURIComponent(envelope.sha256)}`, {
+            method: "PUT",
+            headers: { "content-type": "application/json", ...authHeaders() },
+            body: JSON.stringify(envelope),
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `PUT capsule failed with HTTP ${res.status}: ${res.text.slice(0, 160)}`,
+          statusCode: res.status,
+        })
+      }
+      return { sha256: envelope.sha256, acked: true }
+    },
+
+    effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
+            method: "GET",
+            headers: authHeaders(),
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status === 404) return undefined
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `GET capsule failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      return try parseEnvelopeJson(res.text, config.relayId)
+    },
+
+    effect hasCapsule(sha256: string): boolean!TransportError {
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
+            method: "HEAD",
+            headers: authHeaders(),
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status === 200) return true
+      if (res.status === 404) return false
+      throw new TransportError({
+        transport: config.relayId,
+        detail: `HEAD capsule failed with HTTP ${res.status}`,
+        statusCode: res.status,
+      })
+    },
+
+    effect listCapsuleHashes(): readonly string[]!TransportError {
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/capsules`, {
+            method: "GET",
+            headers: authHeaders(),
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `LIST capsules failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      const parsed = try Effect.try({
+        try: () => JSON.parse(res.text) as { readonly hashes?: unknown },
+        catch: () => new TransportError({ transport: config.relayId, detail: "Invalid JSON list response" }),
+      })
+      if (!Array.isArray(parsed.hashes) || !parsed.hashes.every((h) => typeof h === "string")) {
+        throw new TransportError({ transport: config.relayId, detail: "Relay response missing hashes array" })
+      }
+      return parsed.hashes
+    },
+  }
+}
+
+export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTransport {
+  const endpoint = config.endpoint.replace(/\/+$/, "")
+  const prefix = (config.prefix ?? "capsules/").replace(/^\/+/, "")
+  const pathStyle = config.pathStyle ?? true
+
+  function objectUrl(key: string): string {
+    return pathStyle ? `${endpoint}/${config.bucket}/${key}` : `${endpoint}/${key}`
+  }
+
+  function listUrl(): string {
+    const base = pathStyle ? `${endpoint}/${config.bucket}` : endpoint
+    return `${base}?list-type=2&prefix=${encodeURIComponent(prefix)}`
+  }
+
+  return {
+    relayId: config.relayId,
+    kind: "s3-blind",
+
+    effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
+      const body = JSON.stringify(envelope)
+      const url = objectUrl(`${prefix}${envelope.sha256}.json`)
+      const headers = try signAwsSigV4Request({
+        method: "PUT",
+        url,
+        region: config.region,
+        service: "s3",
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+        payload: body,
+        extraHeaders: { "content-type": "application/json" },
+      })
+      const res = try tryPromise({
+        try: () => httpRequestNode(url, { method: "PUT", headers, body }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `S3 PUT failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      return { sha256: envelope.sha256, acked: true }
+    },
+
+    effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
+      const url = objectUrl(`${prefix}${sha256}.json`)
+      const headers = try signAwsSigV4Request({
+        method: "GET",
+        url,
+        region: config.region,
+        service: "s3",
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+        payload: "",
+      })
+      const res = try tryPromise({
+        try: () => httpRequestNode(url, { method: "GET", headers }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status === 404) return undefined
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `S3 GET failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      return try parseEnvelopeJson(res.text, config.relayId)
+    },
+
+    effect hasCapsule(sha256: string): boolean!TransportError {
+      const url = objectUrl(`${prefix}${sha256}.json`)
+      const headers = try signAwsSigV4Request({
+        method: "HEAD",
+        url,
+        region: config.region,
+        service: "s3",
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+        payload: "",
+      })
+      const res = try tryPromise({
+        try: () => httpRequestNode(url, { method: "HEAD", headers }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status === 200) return true
+      if (res.status === 404) return false
+      throw new TransportError({
+        transport: config.relayId,
+        detail: `S3 HEAD failed with HTTP ${res.status}`,
+        statusCode: res.status,
+      })
+    },
+
+    effect listCapsuleHashes(): readonly string[]!TransportError {
+      const url = listUrl()
+      const headers = try signAwsSigV4Request({
+        method: "GET",
+        url,
+        region: config.region,
+        service: "s3",
+        accessKeyId: config.accessKeyId,
+        secretAccessKey: config.secretAccessKey,
+        payload: "",
+      })
+      const res = try tryPromise({
+        try: () => httpRequestNode(url, { method: "GET", headers }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `S3 LIST failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      const keys = extractXmlTagValues(res.text, "Key")
+      const hashes: string[] = []
+      for (const key of keys) {
+        const trimmed = key.startsWith(prefix) ? key.slice(prefix.length) : key
+        if (trimmed.endsWith(".json")) {
+          const sha = trimmed.slice(0, -".json".length)
+          if (/^[0-9a-f]{64}$/.test(sha)) hashes.push(sha)
+        }
+      }
+      return hashes.sort()
+    },
+  }
+}
+
+export function createBlossomTransport(config: BlossomTransportConfig): SyncTransport {
+  const baseUrl = config.baseUrl.replace(/\/+$/, "")
+  const authHeaders = (): Record<string, string> =>
+    config.authorizationHeader !== undefined && config.authorizationHeader !== ""
+      ? { authorization: config.authorizationHeader }
+      : {}
+
+  return {
+    relayId: config.relayId,
+    kind: "blossom",
+
+    effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
+      const body = JSON.stringify(envelope)
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/upload`, {
+            method: "PUT",
+            headers: {
+              "content-type": "application/json",
+              "x-sha-256": envelope.sha256,
+              ...authHeaders(),
+            },
+            body,
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `Blossom upload failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      return { sha256: envelope.sha256, acked: true }
+    },
+
+    effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/${encodeURIComponent(sha256)}`, {
+            method: "GET",
+            headers: authHeaders(),
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status === 404) return undefined
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `Blossom GET failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      return try parseEnvelopeJson(res.text, config.relayId)
+    },
+
+    effect hasCapsule(sha256: string): boolean!TransportError {
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/${encodeURIComponent(sha256)}`, {
+            method: "HEAD",
+            headers: authHeaders(),
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status === 200) return true
+      if (res.status === 404) return false
+      throw new TransportError({
+        transport: config.relayId,
+        detail: `Blossom HEAD failed with HTTP ${res.status}`,
+        statusCode: res.status,
+      })
+    },
+
+    effect listCapsuleHashes(): readonly string[]!TransportError {
+      const res = try tryPromise({
+        try: () =>
+          httpRequestNode(`${baseUrl}/list/${encodeURIComponent(config.pubkeyHex)}`, {
+            method: "GET",
+            headers: authHeaders(),
+          }),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (res.status < 200 || res.status >= 300) {
+        throw new TransportError({
+          transport: config.relayId,
+          detail: `Blossom list failed with HTTP ${res.status}`,
+          statusCode: res.status,
+        })
+      }
+      const parsed = try Effect.try({
+        try: () => JSON.parse(res.text) as unknown,
+        catch: () => new TransportError({ transport: config.relayId, detail: "Invalid Blossom JSON list" }),
+      })
+      if (!Array.isArray(parsed)) {
+        throw new TransportError({ transport: config.relayId, detail: "Blossom list response must be an array" })
+      }
+      const hashes: string[] = []
+      for (const desc of parsed) {
+        if (typeof desc === "object" && desc !== null && typeof (desc as { sha256?: unknown }).sha256 === "string") {
+          hashes.push((desc as { sha256: string }).sha256)
+        }
+      }
+      return hashes.sort()
+    },
+  }
+}
+
+export function createTinyCloudSyncTransport(config: TinyCloudSyncAdapterConfig): SyncTransport {
+  const prefix = config.prefix ?? "nubstack/capsules/"
+  const keyFor = (sha256: string) => `${prefix}${sha256}.json`
+
+  return {
+    relayId: config.relayId,
+    kind: "tinycloud",
+
+    effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
+      try tryPromise({
+        try: () => config.client.put(keyFor(envelope.sha256), JSON.stringify(envelope)),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      return { sha256: envelope.sha256, acked: true }
+    },
+
+    effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
+      const raw = try tryPromise({
+        try: () => config.client.get(keyFor(sha256)),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      if (raw === undefined) return undefined
+      return try parseEnvelopeJson(raw, config.relayId)
+    },
+
+    effect hasCapsule(sha256: string): boolean!TransportError {
+      const raw = try tryPromise({
+        try: () => config.client.get(keyFor(sha256)),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      return raw !== undefined
+    },
+
+    effect listCapsuleHashes(): readonly string[]!TransportError {
+      const keys = try tryPromise({
+        try: () => config.client.list(prefix),
+        catch: (cause) =>
+          new TransportError({
+            transport: config.relayId,
+            detail: cause instanceof Error ? cause.message : String(cause),
+          }),
+      })
+      const hashes: string[] = []
+      for (const key of keys) {
+        const trimmed = key.startsWith(prefix) ? key.slice(prefix.length) : key
+        if (trimmed.endsWith(".json")) {
+          const sha = trimmed.slice(0, -".json".length)
+          if (/^[0-9a-f]{64}$/.test(sha)) hashes.push(sha)
+        }
+      }
+      return hashes.sort()
+    },
+  }
+}
+
+export const HttpBlindRelayTransport = createHttpBlindRelayTransport
+export const S3BlindTransport = createS3BlindTransport
+export const BlossomTransport = createBlossomTransport
+export const TinyCloudSyncAdapter = createTinyCloudSyncTransport
