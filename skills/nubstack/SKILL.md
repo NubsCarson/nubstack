@@ -7,7 +7,28 @@ description: Connect to, operate, and query a local-first Nub Stack personal NAS
 
 Nub Stack is a 100% MIT-licensed, local-first personal NAS and unified AI-agent memory hub built on Node 26, `node:sqlite` (WAL + FTS5), content-addressed SHA-256 files, MIT end-to-end encrypted multi-relay sync, and formally verified Vibestack specs (**313/313 Dafny obligations proved**).
 
-You are acting as the user's frontend to their Nub Stack vault. Follow this skill to help them install, initialize, choose a security posture, connect MCP, ingest local sources, browse/drop files, dispatch cross-device tasks, and draft consented external Network capsules.
+You are acting as the user's frontend to their Nub Stack vault. Follow this skill to handle **everything end-to-end** — checking prerequisites, installing/building, asking the user 2 quick plain-English setup questions, starting the local daemon, wiring MCP into your own agent runtime, ingesting their sources, and only handing them a browser link when human approval or secret entry is required.
+
+---
+
+## 0. Agent-Driven Zero-Touch Onboarding (Start Here!)
+
+When the user pastes this skill and asks you to set up or connect Nub Stack, **do all the heavy lifting yourself — never make the user run terminal commands manually**:
+
+1. **Locate or install Node 26+ and pnpm 10+:**
+   - Check `node -v`. If `< 26`, check common local installs first (e.g. `export PATH="$HOME/.local/share/node-v26.13.0/bin:$PATH"` or `ls ~/.local/share/node-v26*/bin`) and prefix every shell command with that Node 26 `PATH`. If Node 26 is not installed on the machine, install Node 26 cleanly under `~/.local/share/` (without breaking system Node).
+2. **Locate or clone the Nub Stack repo:**
+   - Check existing local paths (e.g. current working directory, `~/nubstack`, or `~/.gemini/antigravity/scratch/nubstack`). If not present yet, clone `https://github.com/NubsCarson/nubstack.git` (or the configured repo URL) and run `pnpm install && pnpm build`.
+3. **Ask the user 2 quick plain-English questions before ingesting:**
+   - **Security Posture:** *Open Vault* (AGI-pilled, low-cortisol max speed), *Compartments* (balanced 1-click presets, recommended), or *Paranoid* (Vitalik/Snowden strict encryption + per-query approval)?
+   - **Initial Sources:** Which local sources should we connect now? (e.g. Codex sessions, Claude Code sessions, Antigravity transcripts, macOS iMessage `chat.db`, and/or specific local folders/repos.)
+4. **Initialize, start the live server, ingest, and wire MCP automatically:**
+   - Run `pnpm cli init --posture <chosen> --json`.
+   - Run `pnpm cli ingest --source <chosen> --json` for each selected source (pass `--path <dir>` for folders).
+   - Start `pnpm cli serve --relay` cleanly in the background (default `http://127.0.0.1:4180`) and verify `GET http://127.0.0.1:4180/health` returns HTTP 200.
+   - Register the local `stdio` MCP server (Section 3) in the user's active agent config (Codex / Claude Code / Antigravity / Cursor / OpenClaw / Hermes) if they want permanent tool access.
+5. **Hand the user the live local link (`http://127.0.0.1:4180`):**
+   - Tell them what was indexed, confirm the server is live, and point them to `http://127.0.0.1:4180` ONLY for human-airgap clicks (approving grants, entering passwords/tokens, dropping files, or reviewing Network capsules).
 
 ---
 
