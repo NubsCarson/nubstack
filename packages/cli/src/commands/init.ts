@@ -1,13 +1,12 @@
-import { ALL_STANDARD_SOURCES } from "@nubstack/mcp";
+import { ALL_STANDARD_SOURCES, CoreSpec, slugify } from "@nubstack/core";
 import { generateMasterKey } from "@nubstack/storage";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import {
   ensureNodeIdentity,
   mapCliPlatform,
-  mapPostureToDispatch,
   parseVaultPosture,
   resolveDataDir,
-  runEffect,
   withVaultStore,
   writeNodeMetadata,
   writePersistedMasterKey,
@@ -37,33 +36,36 @@ export const initCommand = defineCommand({
     }
     const platform = mapCliPlatform(flags.platform);
     const meta = await ensureNodeIdentity(dataDir, platform, flags["device-name"], flags["vault-id"]);
-    const masterKeyHex = flags["master-key"] ?? (requestedPosture === "Paranoid" ? await runEffect(generateMasterKey()) : undefined);
+    const masterKeyHex =
+      flags["master-key"] ?? (requestedPosture === "Paranoid" ? await Effect.runPromise(generateMasterKey()) : undefined);
 
     const summary = await withVaultStore(
       dataDir,
       async (store) => {
         let masterKeyConfigured = false;
         if (masterKeyHex !== undefined) {
-          const keyId = `mk-${meta.deviceName.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "local"}`;
-          const configured = await runEffect(store.configureMasterKey(keyId, masterKeyHex));
+          const keyId = `mk-${slugify(meta.deviceName)}`;
+          const configured = await Effect.runPromise(store.configureMasterKey(keyId, masterKeyHex));
           writePersistedMasterKey(dataDir, configured.masterKeyHex);
           writeNodeMetadata(dataDir, { ...meta, masterKeyId: keyId });
           masterKeyConfigured = true;
         }
 
-        const currentPolicy = await runEffect(store.policyMachine.get());
+        const currentPolicy = await Effect.runPromise(store.policyMachine.get());
         if (currentPolicy.posture !== requestedPosture) {
-          await runEffect(store.policyMachine.send({ type: "setPosture", nextPosture: requestedPosture }));
+          await Effect.runPromise(store.policyMachine.send({ type: "setPosture", nextPosture: requestedPosture }));
         }
-        const targetDispatchPosture = mapPostureToDispatch(requestedPosture);
-        const currentDispatch = await runEffect(store.dispatchMachine.get());
+        const targetDispatchPosture = CoreSpec.dispatchPostureOf(requestedPosture);
+        const currentDispatch = await Effect.runPromise(store.dispatchMachine.get());
         if (currentDispatch.posture !== targetDispatchPosture) {
-          await runEffect(store.dispatchMachine.send({ type: "setDispatchPosture", nextPosture: targetDispatchPosture }));
+          await Effect.runPromise(
+            store.dispatchMachine.send({ type: "setDispatchPosture", nextPosture: targetDispatchPosture }),
+          );
         }
 
-        const syncState = await runEffect(store.syncMachine.get());
+        const syncState = await Effect.runPromise(store.syncMachine.get());
         if (!syncState.deviceDids.includes(meta.identity.did)) {
-          await runEffect(
+          await Effect.runPromise(
             store.syncMachine.send({
               type: "authorizeDevice",
               deviceDid: meta.identity.did,
@@ -72,9 +74,9 @@ export const initCommand = defineCommand({
           );
         }
 
-        const policyAfter = await runEffect(store.policyMachine.get());
+        const policyAfter = await Effect.runPromise(store.policyMachine.get());
         if (!policyAfter.grantIds.includes("grant-local-owner")) {
-          await runEffect(
+          await Effect.runPromise(
             store.policyMachine.send({
               type: "requestGrant",
               grantId: "grant-local-owner",
@@ -87,13 +89,13 @@ export const initCommand = defineCommand({
               expiresAt: policyAfter.clock + 86400 * 365,
             }),
           );
-          await runEffect(store.policyMachine.send({ type: "approveGrant", grantId: "grant-local-owner" }));
-          await runEffect(store.policyMachine.send({ type: "activateGrant", grantId: "grant-local-owner" }));
+          await Effect.runPromise(store.policyMachine.send({ type: "approveGrant", grantId: "grant-local-owner" }));
+          await Effect.runPromise(store.policyMachine.send({ type: "activateGrant", grantId: "grant-local-owner" }));
         }
 
-        const dispatchAfter = await runEffect(store.dispatchMachine.get());
+        const dispatchAfter = await Effect.runPromise(store.dispatchMachine.get());
         if (!dispatchAfter.grantIds.includes("grant-local-owner")) {
-          await runEffect(
+          await Effect.runPromise(
             store.dispatchMachine.send({
               type: "registerDispatchGrant",
               grantId: "grant-local-owner",
@@ -104,8 +106,8 @@ export const initCommand = defineCommand({
           );
         }
 
-        const mirrorEntries = await runEffect(store.syncMarkdownMirror());
-        const stats = await runEffect(store.stats());
+        const mirrorEntries = await Effect.runPromise(store.syncMarkdownMirror());
+        const stats = await Effect.runPromise(store.stats());
         return {
           dataDir,
           vaultId: meta.vaultId,

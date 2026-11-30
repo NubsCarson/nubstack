@@ -6,7 +6,7 @@ import {
 } from "@nubstack/mcp";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 export const mcpCommand = defineCommand({
   name: "mcp",
@@ -21,7 +21,7 @@ export const mcpCommand = defineCommand({
   },
   run: async ({ flags }, ctx) => {
     if (flags.describe) {
-      const descriptor = await runEffect(describeMcpServer("stdio"));
+      const descriptor = await Effect.runPromise(describeMcpServer("stdio"));
       const tools = MCP_TOOL_DEFINITIONS.map((t) => ({ name: t.name, description: t.description }));
       return {
         ok: true,
@@ -39,7 +39,7 @@ export const mcpCommand = defineCommand({
 
     await withVaultStore(dataDir, async (store) => {
       const layer = makeVaultStoreMcpLayer(store);
-      const closeStdio = await runEffect(
+      const closeStdio = await Effect.runPromise(
         Effect.provide(
           startStdioMcpServer({
             grantId,

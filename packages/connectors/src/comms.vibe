@@ -1,17 +1,17 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
+import { base64Decode, scrubSecrets, sha256Hex, utf8Decode } from "@nubstack/core"
 import {
   DEFAULT_SELF_DISPLAY_NAME,
   DEFAULT_SELF_PERSON_ID,
+  collectFilesByExtension,
   createConnectorManifest,
   emptySkippedBatch,
   extractHeaderDisplayName,
-  normalizeDiscordHandle,
   normalizeEmailHandle,
-  normalizeTelegramHandle,
+  normalizeSocialHandle,
+  parseJsonLine,
+  parseTimestampMs,
   resolvePersonIdentity,
-  scrubSecrets,
-  sha256Hex,
-  type ConnectorError,
   type ConnectorManifest,
   type IngestContext,
   type NormalizedIdentity,
@@ -21,133 +21,12 @@ import {
   type ReadOnlyConnector,
 } from "./registry.vibe"
 
-module node {
-  import * as fs from "node:fs"
-  import * as path from "node:path"
-
-  export interface ReadTextEntry {
-    readonly filePath: string
-    readonly logicalPath: string
-    readonly extension: string
-    readonly content: string
-    readonly mtimeMs: number
-  }
-
-  /** @throws {never} */
-  export function collectConfiguredFiles(
-    inputPaths: readonly string[],
-    allowedExtensions: readonly string[],
-  ): {
-    readonly existingPaths: number
-    readonly entries: readonly ReadTextEntry[]
-  } {
-    const extSet = new Set(allowedExtensions.map((e) => e.toLowerCase()))
-    const entries: ReadTextEntry[] = []
-    let existingPaths = 0
-
-    const pushFile = (baseDir: string, filePath: string): void => {
-      const ext = path.extname(filePath).toLowerCase()
-      if (extSet.size > 0 && !extSet.has(ext)) return
-      try {
-        const stat = fs.statSync(filePath)
-        const content = fs.readFileSync(filePath, "utf8")
-        const rel =
-          baseDir === filePath
-            ? path.basename(filePath)
-            : path.relative(baseDir, filePath).split(path.sep).join("/")
-        entries.push({
-          filePath,
-          logicalPath: rel,
-          extension: ext,
-          content,
-          mtimeMs: Math.max(1, Math.floor(stat.mtimeMs)),
-        })
-      } catch {
-        return
-      }
-    }
-
-    const walk = (baseDir: string, currentDir: string): void => {
-      let dirEntries: fs.Dirent[]
-      try {
-        dirEntries = fs.readdirSync(currentDir, { withFileTypes: true })
-      } catch {
-        return
-      }
-      dirEntries.sort((a, b) => a.name.localeCompare(b.name))
-      for (const entry of dirEntries) {
-        const fullPath = path.join(currentDir, entry.name)
-        if (entry.isDirectory()) {
-          walk(baseDir, fullPath)
-        } else if (entry.isFile()) {
-          pushFile(baseDir, fullPath)
-        }
-      }
-    }
-
-    for (const rawPath of inputPaths) {
-      const resolved = path.resolve(rawPath)
-      if (!fs.existsSync(resolved)) continue
-      let stat: fs.Stats
-      try {
-        stat = fs.statSync(resolved)
-      } catch {
-        continue
-      }
-      existingPaths += 1
-      if (stat.isDirectory()) {
-        walk(resolved, resolved)
-      } else if (stat.isFile()) {
-        pushFile(resolved, resolved)
-      }
-    }
-
-    return { existingPaths, entries }
-  }
-
-  /** @throws {never} */
-  export function parseJsonSafe(raw: string): unknown {
-    try {
-      return JSON.parse(raw) as unknown
-    } catch {
-      return undefined
-    }
-  }
-
-  /** @throws {never} */
-  export function decodeBase64Utf8(raw: string): string {
-    try {
-      return Buffer.from(raw.replace(/\s+/g, ""), "base64").toString("utf8")
-    } catch {
-      return raw
-    }
-  }
-
-  /** @throws {never} */
-  export function decodeQuotedPrintableUtf8(raw: string): string {
-    const softUnwrapped = raw.replace(/=\r?\n/g, "")
-    const bytes: number[] = []
-    for (let i = 0; i < softUnwrapped.length; i++) {
-      const ch = softUnwrapped[i]
-      if (ch === "=" && i + 2 < softUnwrapped.length) {
-        const hex = softUnwrapped.slice(i + 1, i + 3)
-        if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-          bytes.push(Number.parseInt(hex, 16))
-          i += 2
-          continue
-        }
-      }
-      bytes.push(softUnwrapped.charCodeAt(i) & 0xff)
-    }
-    return Buffer.from(bytes).toString("utf8")
-  }
-
+module pure {
   /** @throws {never} */
   export function discordSnowflakeToMs(id: string): number {
     if (!/^\d{15,22}$/.test(id)) return 0
     try {
-      const snowflake = BigInt(id)
-      const ms = Number((snowflake >> 22n) + 1420070400000n)
+      const ms = Number((BigInt(id) >> 22n) + 1420070400000n)
       return Number.isSafeInteger(ms) && ms > 0 ? ms : 0
     } catch {
       return 0
@@ -155,13 +34,24 @@ module node {
   }
 }
 
-import {
-  collectConfiguredFiles,
-  parseJsonSafe,
-  decodeBase64Utf8,
-  decodeQuotedPrintableUtf8,
-  discordSnowflakeToMs,
-} from node
+import { discordSnowflakeToMs } from pure
+
+function decodeQuotedPrintableUtf8(raw: string): string {
+  const softUnwrapped = raw.replace(/=\r?\n/g, "")
+  const bytes: number[] = []
+  for (let i = 0; i < softUnwrapped.length; i++) {
+    if (softUnwrapped[i] === "=" && i + 2 < softUnwrapped.length) {
+      const hex = softUnwrapped.slice(i + 1, i + 3)
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        bytes.push(Number.parseInt(hex, 16))
+        i += 2
+        continue
+      }
+    }
+    bytes.push(softUnwrapped.charCodeAt(i) & 0xff)
+  }
+  return utf8Decode(new Uint8Array(bytes))
+}
 
 export interface ParsedEmailMessage {
   readonly messageId: string
@@ -199,9 +89,8 @@ export function parseEmlMessage(rawEml: string, fallbackTimestampMs = 1): Parsed
     const colon = line.indexOf(":")
     if (colon <= 0) continue
     const key = line.slice(0, colon).trim().toLowerCase()
-    const value = line.slice(colon + 1).trim()
     currentKey = key
-    headers[key] = value
+    headers[key] = line.slice(colon + 1).trim()
   }
 
   const fromRaw = headers["from"] ?? ""
@@ -212,15 +101,12 @@ export function parseEmlMessage(rawEml: string, fallbackTimestampMs = 1): Parsed
   const rawMessageId = (headers["message-id"] ?? "").replace(/^<|>$/g, "").trim()
   const references = headers["references"] ?? headers["in-reply-to"] ?? ""
   const firstRefMatch = /<([^<>]+)>/.exec(references)
-  const rawDate = headers["date"] ?? ""
-  const parsedDate = rawDate.length > 0 ? Date.parse(rawDate) : Number.NaN
-  const timestampMs =
-    Number.isFinite(parsedDate) && parsedDate > 0 ? Math.floor(parsedDate) : fallbackTimestampMs
+  const timestampMs = parseTimestampMs(headers["date"], fallbackTimestampMs)
 
   const encoding = (headers["content-transfer-encoding"] ?? "").trim().toLowerCase()
   const body =
     encoding === "base64"
-      ? decodeBase64Utf8(rawBody).trim()
+      ? utf8Decode(base64Decode(rawBody)).trim()
       : encoding === "quoted-printable"
         ? decodeQuotedPrintableUtf8(rawBody).trim()
         : rawBody.trim()
@@ -249,34 +135,20 @@ export function parseEmlMessage(rawEml: string, fallbackTimestampMs = 1): Parsed
   }
 }
 
-export function parseMboxMessages(rawMbox: string, fallbackTimestampMs = 1): readonly ParsedEmailMessage[] {
-  const normalized = rawMbox.replace(/\r\n/g, "\n")
-  const chunks = normalized.split(/^From [^\n]*\n/m)
+export function parseMboxMessages(
+  rawMbox: string,
+  fallbackTimestampMs = 1,
+): readonly ParsedEmailMessage[] {
+  const chunks = rawMbox.replace(/\r\n/g, "\n").split(/^From [^\n]*\n/m)
   const results: ParsedEmailMessage[] = []
   let index = 0
   for (const chunk of chunks) {
     const trimmed = chunk.trim()
     if (trimmed.length === 0) continue
-    const unescaped = trimmed.replace(/^>From /gm, "From ")
-    results.push(parseEmlMessage(unescaped, fallbackTimestampMs + index))
+    results.push(parseEmlMessage(trimmed.replace(/^>From /gm, "From "), fallbackTimestampMs + index))
     index += 1
   }
   return results
-}
-
-function parseIsoTimestampMs(raw: unknown, fallbackMs: number): number {
-  if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
-    return raw > 1e12 ? Math.floor(raw) : Math.floor(raw * 1000)
-  }
-  if (typeof raw === "string" && raw.trim().length > 0) {
-    const numeric = Number(raw)
-    if (Number.isFinite(numeric) && numeric > 0) {
-      return numeric > 1e12 ? Math.floor(numeric) : Math.floor(numeric * 1000)
-    }
-    const parsed = Date.parse(raw)
-    if (Number.isFinite(parsed) && parsed > 0) return Math.floor(parsed)
-  }
-  return fallbackMs
 }
 
 function extractTelegramText(raw: unknown): string {
@@ -330,36 +202,22 @@ export const discordConnectorManifest: ConnectorManifest = createConnectorManife
   },
 })
 
-interface RawDiscordMessage {
-  readonly id: string
-  readonly channelId: string
-  readonly channelName: string
-  readonly guildName: string
-  readonly authorHandle: string
-  readonly authorDisplayName: string
-  readonly content: string
-  readonly timestampMs: number
-  readonly logicalPath: string
-  readonly indexOffset: number
-}
-
 export effect function ingestDiscord(
   config: DiscordConnectorConfig = {},
   context?: IngestContext,
-): NormalizedIngestBatch!ConnectorError {
+): NormalizedIngestBatch!! {
   const sourceId = config.sourceId ?? discordConnectorManifest.id
   const previousCursor = context?.cursor ?? 0
   const shouldScrub = context?.scrubSecrets ?? true
   const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
   const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
-  const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeDiscordHandle(h)))
+  const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeSocialHandle(h)))
   const mergedContacts: Record<string, string> = {
     ...(context?.contactNames ?? {}),
     ...(config.contactNames ?? {}),
   }
 
-  const paths = config.exportPaths ?? []
-  const collected = collectConfiguredFiles(paths, [".json"])
+  const collected = collectFilesByExtension(config.exportPaths ?? [], [".json"])
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
       discordConnectorManifest.id,
@@ -370,9 +228,21 @@ export effect function ingestDiscord(
     )
   }
 
-  const rawMessages: RawDiscordMessage[] = []
+  const ordered: {
+    readonly seq: number
+    readonly id: string
+    readonly channelId: string
+    readonly channelName: string
+    readonly guildName: string
+    readonly authorHandle: string
+    readonly authorDisplayName: string
+    readonly content: string
+    readonly timestampMs: number
+    readonly logicalPath: string
+  }[] = []
+
   for (const file of collected.entries) {
-    const parsed = parseJsonSafe(file.content)
+    const parsed = parseJsonLine(file.content)
     if (!parsed) continue
     let guildName = ""
     let channelId = sha256Hex(file.logicalPath).slice(0, 12)
@@ -432,11 +302,12 @@ export effect function ingestDiscord(
               ? author["global_name"]
               : ""
       const snowflakeMs = discordSnowflakeToMs(id)
-      const timestampMs = parseIsoTimestampMs(
+      const timestampMs = parseTimestampMs(
         msg["timestamp"],
         snowflakeMs > 0 ? snowflakeMs : file.mtimeMs + i,
       )
-      rawMessages.push({
+      ordered.push({
+        seq: Math.max(1, timestampMs * 1000 + ((i + 1) % 1000)),
         id,
         channelId: msgChannelId,
         channelName,
@@ -446,29 +317,22 @@ export effect function ingestDiscord(
         content,
         timestampMs,
         logicalPath: `discord/${file.logicalPath}`,
-        indexOffset: i + 1,
       })
     }
   }
 
-  const ordered = rawMessages
-    .map((m) => ({
-      seq: Math.max(1, m.timestampMs * 1000 + (m.indexOffset % 1000)),
-      msg: m,
-    }))
-    .sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.msg.id.localeCompare(b.msg.id)))
+  ordered.sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.id.localeCompare(b.id)))
 
   const peopleById = new Map<string, NormalizedPerson>()
   const identityByKey = new Map<string, NormalizedIdentity>()
   const items: NormalizedItem[] = []
   let maxSeq = previousCursor
 
-  for (const entry of ordered) {
-    if (entry.seq <= previousCursor) continue
-    const sourceSeq = entry.seq > maxSeq ? entry.seq : maxSeq + 1
+  for (const msg of ordered) {
+    if (msg.seq <= previousCursor) continue
+    const sourceSeq = msg.seq > maxSeq ? msg.seq : maxSeq + 1
     maxSeq = sourceSeq
-    const msg = entry.msg
-    const normalizedHandle = normalizeDiscordHandle(msg.authorHandle)
+    const normalizedHandle = normalizeSocialHandle(msg.authorHandle)
     const isFromMe = selfSet.has(normalizedHandle)
     let authorPersonId = selfPersonId
     if (isFromMe) {
@@ -578,35 +442,22 @@ export const telegramConnectorManifest: ConnectorManifest = createConnectorManif
   },
 })
 
-interface RawTelegramMessage {
-  readonly id: string
-  readonly chatId: string
-  readonly chatName: string
-  readonly authorHandle: string
-  readonly authorDisplayName: string
-  readonly text: string
-  readonly timestampMs: number
-  readonly seq: number
-  readonly logicalPath: string
-}
-
 export effect function ingestTelegram(
   config: TelegramConnectorConfig = {},
   context?: IngestContext,
-): NormalizedIngestBatch!ConnectorError {
+): NormalizedIngestBatch!! {
   const sourceId = config.sourceId ?? telegramConnectorManifest.id
   const previousCursor = context?.cursor ?? 0
   const shouldScrub = context?.scrubSecrets ?? true
   const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
   const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
-  const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeTelegramHandle(h)))
+  const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeSocialHandle(h)))
   const mergedContacts: Record<string, string> = {
     ...(context?.contactNames ?? {}),
     ...(config.contactNames ?? {}),
   }
 
-  const paths = config.exportPaths ?? []
-  const collected = collectConfiguredFiles(paths, [".json"])
+  const collected = collectFilesByExtension(config.exportPaths ?? [], [".json"])
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
       telegramConnectorManifest.id,
@@ -617,7 +468,17 @@ export effect function ingestTelegram(
     )
   }
 
-  const rawMessages: RawTelegramMessage[] = []
+  const rawMessages: {
+    readonly id: string
+    readonly chatId: string
+    readonly chatName: string
+    readonly authorHandle: string
+    readonly authorDisplayName: string
+    readonly text: string
+    readonly timestampMs: number
+    readonly seq: number
+    readonly logicalPath: string
+  }[] = []
 
   const appendDesktopChat = (
     chatObj: Record<string, unknown>,
@@ -634,7 +495,7 @@ export effect function ingestTelegram(
       const text = extractTelegramText(msg["text"]).trim()
       if (text.length === 0) continue
       const msgIdNum = typeof msg["id"] === "number" ? msg["id"] : i + 1
-      const timestampMs = parseIsoTimestampMs(
+      const timestampMs = parseTimestampMs(
         msg["date_unixtime"] ?? msg["date"],
         fallbackMs + i,
       )
@@ -660,13 +521,12 @@ export effect function ingestTelegram(
   }
 
   for (const file of collected.entries) {
-    const parsed = parseJsonSafe(file.content)
+    const parsed = parseJsonLine(file.content)
     if (typeof parsed !== "object" || parsed === null) continue
     const rec = parsed as Record<string, unknown>
 
     if (Array.isArray(rec["result"])) {
-      const updates = rec["result"] as unknown[]
-      for (const upd of updates) {
+      for (const upd of rec["result"] as unknown[]) {
         if (typeof upd !== "object" || upd === null) continue
         const updRec = upd as Record<string, unknown>
         const updateId = Number(updRec["update_id"] ?? 0)
@@ -694,7 +554,7 @@ export effect function ingestTelegram(
             : from?.["id"] !== undefined
               ? `user${String(from["id"])}`
               : displayName || "unknown"
-        const timestampMs = parseIsoTimestampMs(msg["date"], file.mtimeMs)
+        const timestampMs = parseTimestampMs(msg["date"], file.mtimeMs)
         const seq =
           Number.isSafeInteger(updateId) && updateId > 0
             ? updateId
@@ -730,9 +590,7 @@ export effect function ingestTelegram(
     }
   }
 
-  rawMessages.sort((a, b) =>
-    a.seq !== b.seq ? a.seq - b.seq : a.id.localeCompare(b.id),
-  )
+  rawMessages.sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.id.localeCompare(b.id)))
 
   const peopleById = new Map<string, NormalizedPerson>()
   const identityByKey = new Map<string, NormalizedIdentity>()
@@ -743,7 +601,7 @@ export effect function ingestTelegram(
     if (msg.seq <= previousCursor) continue
     const sourceSeq = msg.seq > maxSeq ? msg.seq : maxSeq + 1
     maxSeq = sourceSeq
-    const normalizedHandle = normalizeTelegramHandle(msg.authorHandle)
+    const normalizedHandle = normalizeSocialHandle(msg.authorHandle)
     const isFromMe = selfSet.has(normalizedHandle)
     let authorPersonId = selfPersonId
     if (isFromMe) {
@@ -852,16 +710,10 @@ export const emailConnectorManifest: ConnectorManifest = createConnectorManifest
   },
 })
 
-interface EmailCandidate {
-  readonly seq: number
-  readonly msg: ParsedEmailMessage
-  readonly logicalPath: string
-}
-
 export effect function ingestEmail(
   config: EmailConnectorConfig = {},
   context?: IngestContext,
-): NormalizedIngestBatch!ConnectorError {
+): NormalizedIngestBatch!! {
   const sourceId = config.sourceId ?? emailConnectorManifest.id
   const previousCursor = context?.cursor ?? 0
   const shouldScrub = context?.scrubSecrets ?? true
@@ -873,8 +725,7 @@ export effect function ingestEmail(
     ...(config.contactNames ?? {}),
   }
 
-  const paths = config.paths ?? []
-  const collected = collectConfiguredFiles(paths, [".eml", ".mbox", ".json"])
+  const collected = collectFilesByExtension(config.paths ?? [], [".eml", ".mbox", ".json"])
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
       emailConnectorManifest.id,
@@ -885,7 +736,11 @@ export effect function ingestEmail(
     )
   }
 
-  const candidates: EmailCandidate[] = []
+  const candidates: {
+    readonly seq: number
+    readonly msg: ParsedEmailMessage
+    readonly logicalPath: string
+  }[] = []
 
   for (const file of collected.entries) {
     if (file.extension === ".eml") {
@@ -911,7 +766,7 @@ export effect function ingestEmail(
       continue
     }
     if (file.extension === ".json") {
-      const parsed = parseJsonSafe(file.content)
+      const parsed = parseJsonLine(file.content)
       if (typeof parsed !== "object" || parsed === null) continue
       const rec = parsed as Record<string, unknown>
       const messages = Array.isArray(rec["messages"])
@@ -932,8 +787,9 @@ export effect function ingestEmail(
         const subject = typeof msg["subject"] === "string" ? msg["subject"] : "(no subject)"
         const body = typeof msg["body"] === "string" ? msg["body"].trim() : ""
         if (body.length === 0) continue
-        const timestampMs = parseIsoTimestampMs(msg["date"], file.mtimeMs + i)
-        const uid = typeof msg["uid"] === "number" && Number.isSafeInteger(msg["uid"]) ? msg["uid"] : 0
+        const timestampMs = parseTimestampMs(msg["date"], file.mtimeMs + i)
+        const uid =
+          typeof msg["uid"] === "number" && Number.isSafeInteger(msg["uid"]) ? msg["uid"] : 0
         const messageId =
           typeof msg["messageId"] === "string" && msg["messageId"].length > 0
             ? msg["messageId"]

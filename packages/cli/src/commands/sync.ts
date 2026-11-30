@@ -6,6 +6,7 @@ import {
   type DeltaOperation,
   type PublicDeviceKey,
 } from "@nubstack/sync";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import {
   appendStoredEnvelope,
@@ -13,7 +14,6 @@ import {
   mapCliPlatform,
   readStoredEnvelopes,
   resolveDataDir,
-  runEffect,
   withVaultStore,
   writeNodeMetadata,
 } from "../vault-context.ts";
@@ -60,10 +60,10 @@ export const syncCommand = defineCommand({
       const parsedPort = flags.port !== undefined ? Number.parseInt(flags.port, 10) : 4190;
       const port = Number.isNaN(parsedPort) ? 4190 : parsedPort;
       const relayId = flags["relay-id"] ?? "nubstack-blind-relay";
-      const handle = await runEffect(startBlindRelayServer({ relayId, host, port }));
+      const handle = await Effect.runPromise(startBlindRelayServer({ relayId, host, port }));
       if (flags.smoke) {
         const res = await fetch(`${handle.url}/capsules`);
-        await runEffect(handle.close());
+        await Effect.runPromise(handle.close());
         if (!res.ok) {
           return { ok: false, message: `Relay smoke check returned HTTP ${String(res.status)}` };
         }
@@ -83,12 +83,12 @@ export const syncCommand = defineCommand({
         process.on("SIGINT", onSignal);
         process.on("SIGTERM", onSignal);
       });
-      await runEffect(handle.close());
+      await Effect.runPromise(handle.close());
       return { ok: true, data: { relayId: handle.relayId, stopped: true } };
     }
 
     return withVaultStore(dataDir, async (store) => {
-      const node = await runEffect(
+      const node = await Effect.runPromise(
         createSyncNode({
           vaultId: meta.vaultId,
           identity: meta.identity,
@@ -99,7 +99,7 @@ export const syncCommand = defineCommand({
 
       switch (action) {
         case "status": {
-          const state = await runEffect(node.getState());
+          const state = await Effect.runPromise(node.getState());
           const envelopes = readStoredEnvelopes(dataDir);
           return {
             ok: true,
@@ -119,7 +119,7 @@ export const syncCommand = defineCommand({
         case "authorize-device": {
           if (flags["public-key"]) {
             const peer = JSON.parse(flags["public-key"]) as PublicDeviceKey;
-            const state = await runEffect(node.authorizePeer(peer));
+            const state = await Effect.runPromise(node.authorizePeer(peer));
             const nextPeers = [...meta.knownPeers.filter((p) => p.did !== peer.did), peer];
             writeNodeMetadata(dataDir, { ...meta, knownPeers: nextPeers });
             return {
@@ -133,7 +133,7 @@ export const syncCommand = defineCommand({
             return { ok: false, message: "Provide --public-key <json> or --did <did>", exitCode: 2 };
           }
           const platform = mapCliPlatform(flags.platform);
-          const state = await runEffect(store.syncMachine.send({ type: "authorizeDevice", deviceDid, platform }));
+          const state = await Effect.runPromise(store.syncMachine.send({ type: "authorizeDevice", deviceDid, platform }));
           return {
             ok: true,
             data: { authorizedDid: deviceDid, devices: state.devices },
@@ -145,7 +145,7 @@ export const syncCommand = defineCommand({
           if (!deviceDid) {
             return { ok: false, message: "Provide --did <deviceDid>", exitCode: 2 };
           }
-          const state = await runEffect(node.revokePeer(deviceDid));
+          const state = await Effect.runPromise(node.revokePeer(deviceDid));
           return {
             ok: true,
             data: { revokedDid: deviceDid, devices: state.devices },
@@ -156,7 +156,7 @@ export const syncCommand = defineCommand({
           const key = flags["note-key"] ?? `sync-${String(Date.now())}`;
           const value = flags["note-value"] ?? `Vault checkpoint at ${new Date().toISOString()}`;
           const ops: readonly DeltaOperation[] = [{ op: "note", key, value }];
-          const sealed = await runEffect(node.stageAndSealDelta(ops));
+          const sealed = await Effect.runPromise(node.stageAndSealDelta(ops));
           appendStoredEnvelope(dataDir, sealed.envelope);
           return {
             ok: true,
@@ -183,16 +183,16 @@ export const syncCommand = defineCommand({
             const envelopes = readStoredEnvelopes(dataDir);
             const pushed: string[] = [];
             for (const env of envelopes) {
-              const res = await runEffect(transport.putCapsule(env));
-              const state = await runEffect(store.syncMachine.get());
+              const res = await Effect.runPromise(transport.putCapsule(env));
+              const state = await Effect.runPromise(store.syncMachine.get());
               const cap = state.capsules.find((c) => c.sha256 === env.sha256);
               if (cap && !cap.relaysPushed.includes(relayId)) {
-                await runEffect(store.syncMachine.send({ type: "pushCapsuleToRelay", sha256: env.sha256, relayId }));
+                await Effect.runPromise(store.syncMachine.send({ type: "pushCapsuleToRelay", sha256: env.sha256, relayId }));
               }
-              const afterPush = await runEffect(store.syncMachine.get());
+              const afterPush = await Effect.runPromise(store.syncMachine.get());
               const capAfter = afterPush.capsules.find((c) => c.sha256 === env.sha256);
               if (res.acked && capAfter && !capAfter.relaysAcked.includes(relayId)) {
-                await runEffect(store.syncMachine.send({ type: "ackCapsuleFromRelay", sha256: env.sha256, relayId }));
+                await Effect.runPromise(store.syncMachine.send({ type: "ackCapsuleFromRelay", sha256: env.sha256, relayId }));
               }
               pushed.push(env.sha256);
             }
@@ -203,8 +203,8 @@ export const syncCommand = defineCommand({
                 lines: [`Pushed ${String(pushed.length)} encrypted capsule(s) to ${relayUrl}`],
               };
             }
-            const pulled = await runEffect(node.pullFromRelay(transport));
-            const snapshot = await runEffect(node.getMergedSnapshot());
+            const pulled = await Effect.runPromise(node.pullFromRelay(transport));
+            const snapshot = await Effect.runPromise(node.getMergedSnapshot());
             return {
               ok: true,
               data: {
@@ -221,8 +221,8 @@ export const syncCommand = defineCommand({
             };
           }
 
-          const pulled = await runEffect(node.pullFromRelay(transport));
-          const snapshot = await runEffect(node.getMergedSnapshot());
+          const pulled = await Effect.runPromise(node.pullFromRelay(transport));
+          const snapshot = await Effect.runPromise(node.getMergedSnapshot());
           return {
             ok: true,
             data: {

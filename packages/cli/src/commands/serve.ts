@@ -8,8 +8,9 @@ import {
 } from "@nubstack/mcp";
 import { createBlindRelayHandler } from "@nubstack/sync";
 import { Effect } from "effect";
+import { createLiveConsoleApiHandler } from "../console-api.ts";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 function contentTypeForPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -56,7 +57,7 @@ function tryServeStatic(consoleDir: string | undefined, pathname: string): HttpR
 
 export const serveCommand = defineCommand({
   name: "serve",
-  summary: "Start the Nub Stack local daemon (OAuth 2.1 Streamable HTTP /mcp, /SKILL.md, optional Console & blind E2EE relay)",
+  summary: "Start the Nub Stack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay)",
   usage: "pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--console-dir <dir>] [--smoke] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
@@ -65,7 +66,7 @@ export const serveCommand = defineCommand({
     issuer: { kind: "string", description: "Public OAuth issuer URL (e.g. Tailscale/Cloudflare Tunnel URL)" },
     relay: { kind: "boolean", description: "Also mount a blind E2EE capsule relay on /capsules/*" },
     "console-dir": { kind: "string", description: "Static directory for built apps/console/dist" },
-    smoke: { kind: "boolean", description: "Start server, verify /health and /SKILL.md, then shut down cleanly" },
+    smoke: { kind: "boolean", description: "Start server, verify /health, /SKILL.md, OAuth, and Live Console API, then shut down cleanly" },
   },
   run: async ({ flags }, ctx) => {
     const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
@@ -78,7 +79,8 @@ export const serveCommand = defineCommand({
 
     return withVaultStore(dataDir, async (store) => {
       const layer = makeVaultStoreMcpLayer(store);
-      const running = await runEffect(
+      const consoleApiHandler = createLiveConsoleApiHandler(store, dataDir);
+      const running = await Effect.runPromise(
         Effect.provide(
           startHttpMcpServer({
             host,
@@ -96,7 +98,13 @@ export const serveCommand = defineCommand({
                   },
                 }
               : {}),
-            extraHandler: (request: RawHttpRequest) => Promise.resolve(tryServeStatic(consoleDir, request.pathname)),
+            extraHandler: async (request: RawHttpRequest) => {
+              const apiResponse = await consoleApiHandler(request);
+              if (apiResponse !== undefined) {
+                return apiResponse;
+              }
+              return tryServeStatic(consoleDir, request.pathname);
+            },
           }),
           layer,
         ),
@@ -106,17 +114,23 @@ export const serveCommand = defineCommand({
         const healthRes = await fetch(`${running.url}/health`);
         const skillRes = await fetch(`${running.url}/SKILL.md`);
         const oauthRes = await fetch(`${running.url}/.well-known/oauth-authorization-server`);
+        const snapshotRes = await fetch(`${running.url}/api/console/snapshot`, {
+          headers: { accept: "application/json" },
+        });
         const healthJson = (await healthRes.json()) as Record<string, unknown>;
+        const snapshotJson = snapshotRes.ok ? ((await snapshotRes.json()) as Record<string, unknown>) : {};
         await running.close();
+        const consoleSnapshotLive = snapshotRes.ok && snapshotJson.mode === "live";
         const smokeData = {
           url: running.url,
           port: running.port,
           health: healthJson,
           skillServed: skillRes.ok,
           oauthDiscoveryServed: oauthRes.ok,
+          consoleSnapshotLive,
           relayEnabled: flags.relay,
         };
-        if (!healthRes.ok || !skillRes.ok || !oauthRes.ok) {
+        if (!healthRes.ok || !skillRes.ok || !oauthRes.ok || !consoleSnapshotLive) {
           return {
             ok: false,
             message: "Serve smoke check failed",
@@ -128,13 +142,14 @@ export const serveCommand = defineCommand({
           data: smokeData,
           lines: [
             `Verified Nub Stack server at ${running.url}`,
-            `  /health=${String(healthRes.status)} /SKILL.md=${String(skillRes.status)} /.well-known/oauth-authorization-server=${String(oauthRes.status)}`,
+            `  /health=${String(healthRes.status)} /SKILL.md=${String(skillRes.status)} /.well-known/oauth-authorization-server=${String(oauthRes.status)} /api/console/snapshot=${String(snapshotRes.status)}`,
           ],
         };
       }
 
       ctx.io.writeOut(`Nub Stack server listening on ${running.url}\n`);
       ctx.io.writeOut(`  MCP endpoint: ${running.url}/mcp (OAuth 2.1 PKCE S256)\n`);
+      ctx.io.writeOut(`  Console API:  ${running.url}/api/console/snapshot\n`);
       ctx.io.writeOut(`  Agent skill:  ${running.url}/SKILL.md\n`);
       if (flags.relay) {
         ctx.io.writeOut(`  Blind relay:  ${running.url}/capsules\n`);

@@ -1,4 +1,4 @@
-export interface RemoteMcpCallResult {
+export interface NubStackBridgeInvocationResult {
   readonly ok: boolean
   readonly data?: unknown
   readonly error?: string
@@ -9,7 +9,7 @@ export async function callRemoteMcpEndpoint(
   bearerToken: string,
   toolName: string,
   args: Record<string, unknown>,
-): Promise<RemoteMcpCallResult> {
+): Promise<NubStackBridgeInvocationResult> {
   const response = await fetch(endpointUrl, {
     method: "POST",
     signal: AbortSignal.timeout(30_000),
@@ -68,8 +68,4 @@ export async function callRemoteMcpEndpoint(
     return { ok: false, error: errMsg, data: payload }
   }
   return { ok: true, data: payload }
-}
-
-export function extractJsonString(value: unknown): string {
-  return JSON.stringify(value, null, 2)
 }

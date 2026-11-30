@@ -201,11 +201,6 @@ module node {
     return new Uint8Array(crypto.randomBytes(length))
   }
 
-  /** @throws {never} */
-  export function sha256HexNode(input: Uint8Array | string): string {
-    return crypto.createHash("sha256").update(input).digest("hex")
-  }
-
   /** @throws {Error} */
   export function aesGcmSealNode(
     plaintext: Uint8Array,
@@ -247,16 +242,6 @@ module node {
   export function fromBase64UrlNode(input: string): string {
     return Buffer.from(input, "base64url").toString("utf8")
   }
-
-  /** @throws {never} */
-  export function utf8BytesNode(input: string): Uint8Array {
-    return new Uint8Array(Buffer.from(input, "utf8"))
-  }
-
-  /** @throws {never} */
-  export function utf8StringNode(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("utf8")
-  }
 }
 
 import {
@@ -267,12 +252,9 @@ import {
   fromBase64UrlNode,
   generateKeypairNode,
   randomBytesNode,
-  sha256HexNode,
   signEd25519Node,
   toBase64UrlNode,
   unwrapKeyForX25519Recipient,
-  utf8BytesNode,
-  utf8StringNode,
   verifyDidSignatureNode,
   wrapKeyForX25519Recipient,
 } from node
@@ -283,11 +265,8 @@ export {
   didKeyFromEd25519Raw,
   fromBase64UrlNode,
   randomBytesNode,
-  sha256HexNode,
   toBase64UrlNode,
   unwrapKeyForX25519Recipient,
-  utf8BytesNode,
-  utf8StringNode,
   wrapKeyForX25519Recipient,
 }
 

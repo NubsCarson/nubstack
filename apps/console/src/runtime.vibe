@@ -1,69 +1,99 @@
-import { Dispatch, NUBSTACK_VERSION, Policy, Projection, Vault } from "@nubstack/core"
-import { sha256Bytes, sha256Text } from "./sha256.vibe"
+import {
+  ALL_STANDARD_SOURCES,
+  attestProjectionText,
+  CoreSpec,
+  DEV_AND_FILE_SOURCES,
+  Dispatch,
+  NUBSTACK_VERSION,
+  Policy,
+  Projection,
+  readVaultCursor,
+  sha256Bytes,
+  sha256Hex,
+  Vault,
+} from "@nubstack/core"
 
 export type GrantPresetId = "full-personal" | "dev-only" | "custom"
 
-export interface VaultItemMeta {
-  readonly itemId: string
-  readonly title: string
-  readonly snippet: string
-  readonly fileName: string
-  readonly createdAt: string
-  readonly sensitivity: Policy.Sensitivity
-}
-
-export interface PersonProfile {
-  readonly personId: string
-  readonly displayName: string
-  readonly role: string
-}
-
-export interface RunnerMeta {
-  readonly runnerId: string
-  readonly label: string
-  readonly host: string
-}
-
-export interface TaskMeta {
-  readonly taskId: string
-  readonly title: string
-  readonly callerLabel: string
-  readonly promptPreview: string
-}
-
-export interface CapsulePreview {
-  readonly capsuleId: string
-  readonly title: string
-  readonly payloadJson: string
-}
-
-export interface CredentialMeta {
-  readonly credId: string
-  readonly provider: string
-  readonly storedAt: string
-}
-
-export interface ConsoleAuditEntry {
-  readonly id: string
-  readonly category: "policy" | "vault" | "dispatch" | "projection"
-  readonly summary: string
-  readonly actor: string
-  readonly timestamp: string
-}
-
 export interface ConsoleMetadata {
-  readonly items: Readonly<Record<string, VaultItemMeta>>
-  readonly people: Readonly<Record<string, PersonProfile>>
-  readonly runners: Readonly<Record<string, RunnerMeta>>
-  readonly tasks: Readonly<Record<string, TaskMeta>>
-  readonly capsules: Readonly<Record<string, CapsulePreview>>
-  readonly credentials: Readonly<Record<string, CredentialMeta>>
-  readonly auditEvents: readonly ConsoleAuditEntry[]
+  readonly items: Readonly<
+    Record<
+      string,
+      {
+        readonly itemId: string
+        readonly title: string
+        readonly snippet: string
+        readonly fileName: string
+        readonly createdAt: string
+        readonly sensitivity: Policy.Sensitivity
+      }
+    >
+  >
+  readonly people: Readonly<
+    Record<
+      string,
+      {
+        readonly personId: string
+        readonly displayName: string
+        readonly role: string
+      }
+    >
+  >
+  readonly runners: Readonly<
+    Record<
+      string,
+      {
+        readonly runnerId: string
+        readonly label: string
+        readonly host: string
+      }
+    >
+  >
+  readonly tasks: Readonly<
+    Record<
+      string,
+      {
+        readonly taskId: string
+        readonly title: string
+        readonly callerLabel: string
+        readonly promptPreview: string
+      }
+    >
+  >
+  readonly capsules: Readonly<
+    Record<
+      string,
+      {
+        readonly capsuleId: string
+        readonly title: string
+        readonly payloadJson: string
+      }
+    >
+  >
+  readonly credentials: Readonly<
+    Record<
+      string,
+      {
+        readonly credId: string
+        readonly provider: string
+        readonly storedAt: string
+      }
+    >
+  >
+  readonly auditEvents: readonly {
+    readonly id: string
+    readonly category: "policy" | "vault" | "dispatch" | "projection"
+    readonly summary: string
+    readonly actor: string
+    readonly timestamp: string
+  }[]
   readonly lastNotice: string
   readonly counter: number
 }
 
 export interface ConsoleSnapshot {
+  readonly mode: "live" | "sandbox"
+  readonly dataDir?: string
   readonly version: string
   readonly policy: Policy.PolicyState
   readonly vault: Vault.VaultState
@@ -100,17 +130,41 @@ export interface EnqueueTaskInput {
   readonly promptPreview: string
 }
 
-export const ALL_VAULT_SOURCES: readonly string[] = [
-  "files",
-  "notes",
-  "imessage",
-  "discord",
-  "telegram",
-  "email",
-  "antigravity",
-  "codex",
-  "claude-code",
-]
+export type ConsoleActionRequest =
+  | { readonly action: "setPosture"; readonly payload: { readonly nextPosture: Policy.VaultPosture } }
+  | { readonly action: "approveGrant"; readonly payload: { readonly grantId: string; readonly preset: GrantPresetId } }
+  | { readonly action: "issueGrant"; readonly payload: CustomGrantSpec }
+  | { readonly action: "revokeGrant"; readonly payload: { readonly grantId: string } }
+  | { readonly action: "killSwitch"; readonly payload?: Readonly<Record<string, never>> }
+  | {
+      readonly action: "storeCredential"
+      readonly payload: { readonly credId: string; readonly provider: string; readonly secretToken: string }
+    }
+  | { readonly action: "configureMasterKey"; readonly payload: { readonly keyId: string; readonly secretKey: string } }
+  | {
+      readonly action: "runQuery"
+      readonly payload: { readonly grantId: string; readonly queryText: string; readonly humanConfirmed: boolean }
+    }
+  | { readonly action: "dropFile"; readonly payload: DropFileInput }
+  | {
+      readonly action: "mergePerson"
+      readonly payload: { readonly sourcePersonId: string; readonly targetPersonId: string }
+    }
+  | {
+      readonly action: "linkIdentity"
+      readonly payload: { readonly personId: string; readonly namespace: string; readonly handle: string }
+    }
+  | { readonly action: "setRunnerEnabled"; readonly payload: { readonly runnerId: string; readonly isEnabled: boolean } }
+  | { readonly action: "enqueueTask"; readonly payload: EnqueueTaskInput }
+  | { readonly action: "approveTask"; readonly payload: { readonly taskId: string } }
+  | { readonly action: "advanceTask"; readonly payload: { readonly taskId: string } }
+  | { readonly action: "cancelTask"; readonly payload: { readonly taskId: string } }
+  | {
+      readonly action: "editCapsule"
+      readonly payload: { readonly capsuleId: string; readonly nextPayloadJson: string }
+    }
+  | { readonly action: "approveAndDispatch"; readonly payload: { readonly capsuleId: string } }
+  | { readonly action: "revokeCapsule"; readonly payload: { readonly capsuleId: string } }
 
 export const ALL_POLICY_SPACES: readonly Policy.PolicySpace[] = [
   "SpacePersonalComms",
@@ -119,24 +173,6 @@ export const ALL_POLICY_SPACES: readonly Policy.PolicySpace[] = [
   "SpaceNotes",
   "SpaceRestricted",
 ]
-
-export function vaultSpaceToPolicySpace(space: Vault.VaultSpace): Policy.PolicySpace {
-  return match (space) {
-    when "PersonalComms": "SpacePersonalComms";
-    when "Dev": "SpaceDev";
-    when "Files": "SpaceFiles";
-    when "Notes": "SpaceNotes";
-    when "Restricted": "SpaceRestricted";
-  }
-}
-
-export function postureToDispatchPosture(posture: Policy.VaultPosture): Dispatch.DispatchPosture {
-  return match (posture) {
-    when "OpenVault": "DispatchOpenVault";
-    when "Compartments": "DispatchCompartments";
-    when "Paranoid": "DispatchParanoid";
-  }
-}
 
 function seedPolicyState(): Policy.PolicyState {
   let state = Policy.initial
@@ -166,7 +202,7 @@ function seedPolicyState(): Policy.PolicyState {
     actorId: "Claude Code · MacBook Pro",
     trustedAgent: true,
     allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes"],
-    allowedSources: ["files", "notes", "antigravity", "codex", "claude-code"],
+    allowedSources: [...DEV_AND_FILE_SOURCES],
     maxSensitivity: "StandardLevel",
     restrictedElevated: false,
     expiresAt: 1000,
@@ -180,7 +216,7 @@ function seedPolicyState(): Policy.PolicyState {
     actorId: "Antigravity · MacBook Pro",
     trustedAgent: true,
     allowedSpaces: ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"],
-    allowedSources: ALL_VAULT_SOURCES.slice(),
+    allowedSources: [...ALL_STANDARD_SOURCES],
     maxSensitivity: "PersonalLevel",
     restrictedElevated: false,
     expiresAt: 1000,
@@ -205,7 +241,7 @@ function seedPolicyState(): Policy.PolicyState {
     actorId: "ChatGPT · iPhone",
     trustedAgent: false,
     allowedSpaces: ["SpaceDev", "SpaceFiles"],
-    allowedSources: ["files", "notes", "codex", "claude-code"],
+    allowedSources: [...DEV_AND_FILE_SOURCES],
     maxSensitivity: "StandardLevel",
     restrictedElevated: false,
     expiresAt: 1000,
@@ -214,7 +250,7 @@ function seedPolicyState(): Policy.PolicyState {
   state = Policy.step(state, {
     type: "executeQuery",
     grantId: "grant-antigravity-mac",
-    queryHash: sha256Text("boot-sync:shaw"),
+    queryHash: sha256Hex("boot-sync:shaw"),
     candidates: [
       { itemId: "item-imessage-01", space: "SpacePersonalComms", sourceId: "imessage", sensitivity: "PersonalLevel" },
       { itemId: "item-note-01", space: "SpaceNotes", sourceId: "notes", sensitivity: "StandardLevel" },
@@ -224,7 +260,11 @@ function seedPolicyState(): Policy.PolicyState {
   return state
 }
 
-function seedVaultAndMeta(): { readonly vault: Vault.VaultState; readonly items: Record<string, VaultItemMeta>; readonly people: Record<string, PersonProfile> } {
+function seedVaultAndMeta(): {
+  readonly vault: Vault.VaultState
+  readonly items: ConsoleMetadata["items"]
+  readonly people: ConsoleMetadata["people"]
+} {
   let state = Vault.initial
   state = Vault.step(state, { type: "addPerson", personId: "person-nubs" })
   state = Vault.step(state, { type: "addPerson", personId: "person-shaw" })
@@ -410,9 +450,9 @@ function seedVaultAndMeta(): { readonly vault: Vault.VaultState; readonly items:
     },
   ]
 
-  const items: Record<string, VaultItemMeta> = {}
+  const items: Record<string, ConsoleMetadata["items"][string]> = {}
   for (const doc of seedDocs) {
-    const digest = sha256Text(doc.body)
+    const digest = sha256Hex(doc.body)
     state = Vault.step(state, {
       type: "putBlob",
       sha256: digest,
@@ -440,14 +480,16 @@ function seedVaultAndMeta(): { readonly vault: Vault.VaultState; readonly items:
     }
   }
 
-  const people: Record<string, PersonProfile> = {
-    "person-nubs": { personId: "person-nubs", displayName: "Nubs", role: "Vault Owner" },
-    "person-shaw": { personId: "person-shaw", displayName: "Shaw", role: "Core Collaborator" },
-    "person-shaw-tg": { personId: "person-shaw-tg", displayName: "Shaw (Telegram)", role: "Unmerged Handle" },
-    "person-eliza": { personId: "person-eliza", displayName: "Eliza Core", role: "Local Agent Identity" },
+  return {
+    vault: state,
+    items,
+    people: {
+      "person-nubs": { personId: "person-nubs", displayName: "Nubs", role: "Vault Owner" },
+      "person-shaw": { personId: "person-shaw", displayName: "Shaw", role: "Core Collaborator" },
+      "person-shaw-tg": { personId: "person-shaw-tg", displayName: "Shaw (Telegram)", role: "Unmerged Handle" },
+      "person-eliza": { personId: "person-eliza", displayName: "Eliza Core", role: "Local Agent Identity" },
+    },
   }
-
-  return { vault: state, items, people }
 }
 
 function seedDispatchState(): Dispatch.DispatchState {
@@ -527,7 +569,10 @@ function seedDispatchState(): Dispatch.DispatchState {
   return state
 }
 
-function seedProjectionAndMeta(): { readonly projection: Projection.ProjectionState; readonly capsules: Record<string, CapsulePreview> } {
+function seedProjectionAndMeta(): {
+  readonly projection: Projection.ProjectionState
+  readonly capsules: ConsoleMetadata["capsules"]
+} {
   const cleanScrub: Projection.ScrubAttestation = {
     containsRawMessages: false,
     containsThirdPartyHandles: false,
@@ -567,9 +612,9 @@ function seedProjectionAndMeta(): { readonly projection: Projection.ProjectionSt
     2,
   )
 
-  const matchHash = sha256Text(matchPayload)
-  const availHash = sha256Text(availabilityPayload)
-  const redHash = sha256Text(redLinesPayload)
+  const matchHash = sha256Hex(matchPayload)
+  const availHash = sha256Hex(availabilityPayload)
+  const redHash = sha256Hex(redLinesPayload)
 
   let state = Projection.initial
   state = Projection.step(state, {
@@ -617,9 +662,9 @@ function seedProjectionAndMeta(): { readonly projection: Projection.ProjectionSt
 }
 
 function seedMetadata(
-  vaultItems: Record<string, VaultItemMeta>,
-  people: Record<string, PersonProfile>,
-  capsules: Record<string, CapsulePreview>,
+  vaultItems: ConsoleMetadata["items"],
+  people: ConsoleMetadata["people"],
+  capsules: ConsoleMetadata["capsules"],
 ): ConsoleMetadata {
   return {
     items: vaultItems,
@@ -698,6 +743,7 @@ export effect function readSnapshot(): ConsoleSnapshot!!(
   const projectionMachine = try Projection.Machine
   const metaStore = try ConsoleMetaStore
   return {
+    mode: "sandbox",
     version: NUBSTACK_VERSION,
     policy: try policyMachine.get(),
     vault: try vaultMachine.get(),
@@ -708,7 +754,7 @@ export effect function readSnapshot(): ConsoleSnapshot!!(
 }
 
 effect function appendConsoleAudit(
-  category: ConsoleAuditEntry["category"],
+  category: "policy" | "vault" | "dispatch" | "projection",
   summary: string,
   actor: string,
   notice: string,
@@ -716,16 +762,12 @@ effect function appendConsoleAudit(
   const metaStore = try ConsoleMetaStore
   return try SubscriptionRef.modify(metaStore.ref, (current) => {
     const nextCounter = current.counter + 1
-    const entry: ConsoleAuditEntry = {
-      id: `evt-${nextCounter}`,
-      category,
-      summary,
-      actor,
-      timestamp: `T+${nextCounter}`,
-    }
     const nextMeta: ConsoleMetadata = {
       ...current,
-      auditEvents: [entry, ...current.auditEvents],
+      auditEvents: [
+        { id: `evt-${nextCounter}`, category, summary, actor, timestamp: `T+${nextCounter}` },
+        ...current.auditEvents,
+      ],
       lastNotice: notice,
       counter: nextCounter,
     }
@@ -733,46 +775,32 @@ effect function appendConsoleAudit(
   })
 }
 
-effect function sendPolicy(event: Policy.Event): Policy.PolicyState!!Policy.Machine {
-  const m = try Policy.Machine
-  const cur = try m.get()
-  if (!Policy.enabled(cur, event)) return cur
-  return m.send(event) catch () => cur
-}
-
-effect function sendVault(event: Vault.Event): Vault.VaultState!!Vault.Machine {
-  const m = try Vault.Machine
-  const cur = try m.get()
-  if (!Vault.enabled(cur, event)) return cur
-  return m.send(event) catch () => cur
-}
-
-effect function sendDispatch(event: Dispatch.Event): Dispatch.DispatchState!!Dispatch.Machine {
-  const m = try Dispatch.Machine
-  const cur = try m.get()
-  if (!Dispatch.enabled(cur, event)) return cur
-  return m.send(event) catch () => cur
-}
-
-effect function sendProjection(event: Projection.Event): Projection.ProjectionState!!Projection.Machine {
-  const m = try Projection.Machine
-  const cur = try m.get()
-  if (!Projection.enabled(cur, event)) return cur
-  return m.send(event) catch () => cur
+effect function sendIfEnabled<S, Ev, Err>(
+  machine: { readonly get: () => S!!; readonly send: (event: Ev) => S!Err },
+  isEnabled: (state: S, event: Ev) => boolean,
+  event: Ev,
+): S!! {
+  const cur = try machine.get()
+  if (!isEnabled(cur, event)) return cur
+  return machine.send(event) catch () => cur
 }
 
 export effect function switchVaultPosture(nextPosture: Policy.VaultPosture) {
   const policyMachine = try Policy.Machine
+  const dispatchMachine = try Dispatch.Machine
   const currentPolicy = try policyMachine.get()
   if (nextPosture === "Paranoid" && (!currentPolicy.encryptionAtRest || currentPolicy.masterKeyId === "")) {
-    try sendPolicy({
+    try sendIfEnabled(policyMachine, Policy.enabled, {
       type: "configureMasterKey",
       keyId: "mk-mac-enclave-01",
       secretKey: "sealed-local-hardware-enclave-key",
     })
   }
-  try sendPolicy({ type: "setPosture", nextPosture })
-  try sendDispatch({ type: "setDispatchPosture", nextPosture: postureToDispatchPosture(nextPosture) })
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "setPosture", nextPosture })
+  try sendIfEnabled(dispatchMachine, Dispatch.enabled, {
+    type: "setDispatchPosture",
+    nextPosture: CoreSpec.dispatchPostureOf(nextPosture),
+  })
   try appendConsoleAudit("policy", `Security posture set to ${nextPosture}`, "Operator", `Posture switched to ${nextPosture}`)
   return try readSnapshot()
 }
@@ -786,8 +814,8 @@ export effect function approveGrantWithPreset(grantId: string, preset: GrantPres
     return try readSnapshot()
   }
   if (preset === "custom") {
-    try sendPolicy({ type: "approveGrant", grantId })
-    try sendPolicy({ type: "activateGrant", grantId })
+    try sendIfEnabled(policyMachine, Policy.enabled, { type: "approveGrant", grantId })
+    try sendIfEnabled(policyMachine, Policy.enabled, { type: "activateGrant", grantId })
     try appendConsoleAudit(
       "policy",
       `Approved ${existing.actorId} with requested custom scope`,
@@ -803,13 +831,11 @@ export effect function approveGrantWithPreset(grantId: string, preset: GrantPres
   const allowedSpaces: Policy.PolicySpace[] = isFullPersonal
     ? ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"]
     : ["SpaceDev", "SpaceFiles"]
-  const allowedSources: string[] = isFullPersonal
-    ? ALL_VAULT_SOURCES.slice()
-    : ["files", "notes", "antigravity", "codex", "claude-code"]
+  const allowedSources: string[] = isFullPersonal ? [...ALL_STANDARD_SOURCES] : [...DEV_AND_FILE_SOURCES]
   const maxSensitivity: Policy.Sensitivity = isFullPersonal ? "PersonalLevel" : "StandardLevel"
 
-  try sendPolicy({ type: "revokeGrant", grantId })
-  try sendPolicy({
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "revokeGrant", grantId })
+  try sendIfEnabled(policyMachine, Policy.enabled, {
     type: "requestGrant",
     grantId: newGrantId,
     actorId: existing.actorId,
@@ -820,8 +846,8 @@ export effect function approveGrantWithPreset(grantId: string, preset: GrantPres
     restrictedElevated: false,
     expiresAt: current.clock + 1000,
   })
-  try sendPolicy({ type: "approveGrant", grantId: newGrantId })
-  try sendPolicy({ type: "activateGrant", grantId: newGrantId })
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "approveGrant", grantId: newGrantId })
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "activateGrant", grantId: newGrantId })
   try appendConsoleAudit(
     "policy",
     `Approved ${existing.actorId} with ${isFullPersonal ? "Full Personal" : "Dev Only"} preset`,
@@ -841,8 +867,8 @@ export effect function issueCustomGrant(spec: CustomGrantSpec) {
   const current = try policyMachine.get()
   const nextCounter = try SubscriptionRef.modify(metaStore.ref, (m) => [m.counter + 1, { ...m, counter: m.counter + 1 }] as const)
   const grantId = `grant-custom-${nextCounter}`
-  const sources = spec.allowedSources.length > 0 ? spec.allowedSources.slice() : ALL_VAULT_SOURCES.slice()
-  try sendPolicy({
+  const sources = spec.allowedSources.length > 0 ? spec.allowedSources.slice() : [...ALL_STANDARD_SOURCES]
+  try sendIfEnabled(policyMachine, Policy.enabled, {
     type: "requestGrant",
     grantId,
     actorId,
@@ -853,18 +879,19 @@ export effect function issueCustomGrant(spec: CustomGrantSpec) {
     restrictedElevated: spec.restrictedElevated,
     expiresAt: current.clock + 1000,
   })
-  try sendPolicy({ type: "approveGrant", grantId })
-  try sendPolicy({ type: "activateGrant", grantId })
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "approveGrant", grantId })
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "activateGrant", grantId })
   try appendConsoleAudit("policy", `Issued active grant ${grantId} for ${actorId}`, "Operator", `Grant issued for ${actorId}`)
   return try readSnapshot()
 }
 
 export effect function revokeSingleGrant(grantId: string) {
   const policyMachine = try Policy.Machine
+  const dispatchMachine = try Dispatch.Machine
   const currentPolicy = try policyMachine.get()
   const target = Policy.findGrant(currentPolicy.grants, grantId)
-  try sendPolicy({ type: "revokeGrant", grantId })
-  try sendDispatch({ type: "revokeDispatchGrant", grantId })
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "revokeGrant", grantId })
+  try sendIfEnabled(dispatchMachine, Dispatch.enabled, { type: "revokeDispatchGrant", grantId })
   try appendConsoleAudit(
     "policy",
     `Revoked grant ${grantId}${target.actorId !== "" ? ` (${target.actorId})` : ""}`,
@@ -881,16 +908,16 @@ export effect function triggerKillSwitch() {
   let revokedCount = 0
   for (const grant of currentPolicy.grants) {
     if (Policy.enabled(try policyMachine.get(), { type: "revokeGrant", grantId: grant.grantId })) {
-      try sendPolicy({ type: "revokeGrant", grantId: grant.grantId })
+      try sendIfEnabled(policyMachine, Policy.enabled, { type: "revokeGrant", grantId: grant.grantId })
       revokedCount++
     }
   }
   const currentDispatch = try dispatchMachine.get()
   for (const dGrant of currentDispatch.grants) {
-    try sendDispatch({ type: "revokeDispatchGrant", grantId: dGrant.grantId })
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, { type: "revokeDispatchGrant", grantId: dGrant.grantId })
   }
   for (const task of currentDispatch.tasks) {
-    try sendDispatch({ type: "cancelTask", taskId: task.taskId })
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, { type: "cancelTask", taskId: task.taskId })
   }
   try appendConsoleAudit(
     "policy",
@@ -913,7 +940,7 @@ export effect function storeIsolatedCredential(credIdRaw: string, providerRaw: s
   if (!Policy.enabled(current, { type: "storeCredential", credId, secretToken })) {
     return try readSnapshot()
   }
-  try sendPolicy({ type: "storeCredential", credId, secretToken })
+  try sendIfEnabled(policyMachine, Policy.enabled, { type: "storeCredential", credId, secretToken })
   try SubscriptionRef.update(metaStore.ref, (m) => ({
     ...m,
     credentials: {
@@ -942,7 +969,7 @@ export effect function configureLocalMasterKey(keyIdRaw: string, secretKey: stri
   const policyMachine = try Policy.Machine
   const current = try policyMachine.get()
   if (Policy.enabled(current, { type: "configureMasterKey", keyId, secretKey })) {
-    try sendPolicy({ type: "configureMasterKey", keyId, secretKey })
+    try sendIfEnabled(policyMachine, Policy.enabled, { type: "configureMasterKey", keyId, secretKey })
     try appendConsoleAudit(
       "policy",
       `Rotated at-rest encryption master key to ${keyId}`,
@@ -979,13 +1006,19 @@ export effect function runAuditedVaultQuery(grantId: string, queryText: string, 
   })
   const candidates: Policy.QueryCandidate[] = matched.map((item) => ({
     itemId: item.itemId,
-    space: vaultSpaceToPolicySpace(item.space),
+    space: CoreSpec.policySpaceOf(item.space),
     sourceId: item.sourceId,
     sensitivity: meta.items[item.itemId]?.sensitivity ?? "StandardLevel",
   }))
-  const queryHash = sha256Text(`${grantId}:${queryText.trim() || "*"}:${currentPolicy.auditLog.length + 1}`)
+  const queryHash = sha256Hex(`${grantId}:${queryText.trim() || "*"}:${currentPolicy.auditLog.length + 1}`)
   if (Policy.enabled(currentPolicy, { type: "executeQuery", grantId, queryHash, candidates, humanConfirmed })) {
-    const nextPolicy = try sendPolicy({ type: "executeQuery", grantId, queryHash, candidates, humanConfirmed })
+    const nextPolicy = try sendIfEnabled(policyMachine, Policy.enabled, {
+      type: "executeQuery",
+      grantId,
+      queryHash,
+      candidates,
+      humanConfirmed,
+    })
     try appendConsoleAudit(
       "policy",
       `Audited query (${queryText.trim() || "*"}) under ${grantId}: ${nextPolicy.lastDeliveredItemIds.length}/${candidates.length} permitted`,
@@ -1007,12 +1040,11 @@ export effect function dropFileToVault(input: DropFileInput) {
   const digest = sha256Bytes(input.bytes)
   const existed = currentVault.blobHashes.includes(digest)
   const mimeKind = input.mimeKind.trim() !== "" ? input.mimeKind.trim() : "application/octet-stream"
-  try sendVault({ type: "putBlob", sha256: digest, byteSize: input.bytes.length, mimeKind })
+  try sendIfEnabled(vaultMachine, Vault.enabled, { type: "putBlob", sha256: digest, byteSize: input.bytes.length, mimeKind })
   const nextCounter = try SubscriptionRef.modify(metaStore.ref, (m) => [m.counter + 1, { ...m, counter: m.counter + 1 }] as const)
   const sourceId = input.kind === "NoteItem" ? "notes" : "files"
   const afterBlob = try vaultMachine.get()
-  const prevSeq = afterBlob.cursors[`$${sourceId}`] ?? 0
-  const nextSeq = prevSeq + 1
+  const nextSeq = readVaultCursor(afterBlob.cursors, sourceId) + 1
   const itemId = `item-drop-${nextCounter}`
   const threadId = `thread-drop-${sourceId}`
   const ingestEvent: Vault.Event = {
@@ -1027,7 +1059,7 @@ export effect function dropFileToVault(input: DropFileInput) {
     authorPersonId: "person-nubs",
   }
   if (Vault.enabled(afterBlob, ingestEvent)) {
-    try sendVault(ingestEvent)
+    try sendIfEnabled(vaultMachine, Vault.enabled, ingestEvent)
     try SubscriptionRef.update(metaStore.ref, (m) => ({
       ...m,
       items: {
@@ -1059,7 +1091,7 @@ export effect function mergeDuplicatePerson(sourcePersonId: string, targetPerson
   if (!Vault.enabled(current, { type: "mergePerson", sourcePersonId, targetPersonId })) {
     return try readSnapshot()
   }
-  try sendVault({ type: "mergePerson", sourcePersonId, targetPersonId })
+  try sendIfEnabled(vaultMachine, Vault.enabled, { type: "mergePerson", sourcePersonId, targetPersonId })
   const meta = try SubscriptionRef.get(metaStore.ref)
   const sourceName = meta.people[sourcePersonId]?.displayName ?? sourcePersonId
   const targetName = meta.people[targetPersonId]?.displayName ?? targetPersonId
@@ -1081,13 +1113,8 @@ export effect function linkPersonIdentity(personId: string, namespaceRaw: string
   const vaultMachine = try Vault.Machine
   const current = try vaultMachine.get()
   if (Vault.enabled(current, { type: "linkIdentity", namespace, handle, personId })) {
-    try sendVault({ type: "linkIdentity", namespace, handle, personId })
-    try appendConsoleAudit(
-      "vault",
-      `Linked ${namespace}:${handle} to ${personId}`,
-      "People Graph",
-      `Linked ${namespace}:${handle}`,
-    )
+    try sendIfEnabled(vaultMachine, Vault.enabled, { type: "linkIdentity", namespace, handle, personId })
+    try appendConsoleAudit("vault", `Linked ${namespace}:${handle} to ${personId}`, "People Graph", `Linked ${namespace}:${handle}`)
   }
   return try readSnapshot()
 }
@@ -1096,7 +1123,7 @@ export effect function toggleDispatchRunner(runnerId: string, isEnabled: boolean
   const dispatchMachine = try Dispatch.Machine
   const current = try dispatchMachine.get()
   if (Dispatch.enabled(current, { type: "setRunnerEnabled", runnerId, isEnabled })) {
-    try sendDispatch({ type: "setRunnerEnabled", runnerId, isEnabled })
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, { type: "setRunnerEnabled", runnerId, isEnabled })
     try appendConsoleAudit(
       "dispatch",
       `Runner ${runnerId} ${isEnabled ? "enabled" : "paused"}`,
@@ -1127,7 +1154,7 @@ export effect function enqueueDispatchTask(input: EnqueueTaskInput) {
     idempotencyKey,
   }
   if (Dispatch.enabled(current, enqueueEvent)) {
-    try sendDispatch(enqueueEvent)
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, enqueueEvent)
     try SubscriptionRef.update(metaStore.ref, (m) => ({
       ...m,
       tasks: {
@@ -1154,7 +1181,7 @@ export effect function approveDispatchTask(taskId: string) {
   const dispatchMachine = try Dispatch.Machine
   const current = try dispatchMachine.get()
   if (Dispatch.enabled(current, { type: "approveTask", taskId })) {
-    try sendDispatch({ type: "approveTask", taskId })
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, { type: "approveTask", taskId })
     try appendConsoleAudit("dispatch", `Human approved dispatch task ${taskId}`, "Operator", `Approved task ${taskId}`)
   }
   return try readSnapshot()
@@ -1165,13 +1192,18 @@ export effect function advanceDispatchTask(taskId: string) {
   const current = try dispatchMachine.get()
   const task = Dispatch.findTask(current.tasks, taskId)
   if (task.status === "Queued" && Dispatch.enabled(current, { type: "claimTask", taskId, runnerId: task.targetRunnerId })) {
-    try sendDispatch({ type: "claimTask", taskId, runnerId: task.targetRunnerId })
-    try appendConsoleAudit("dispatch", `Runner ${task.targetRunnerId} claimed ${taskId}`, task.targetRunnerId, `${task.targetRunnerId} claimed ${taskId}`)
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, { type: "claimTask", taskId, runnerId: task.targetRunnerId })
+    try appendConsoleAudit(
+      "dispatch",
+      `Runner ${task.targetRunnerId} claimed ${taskId}`,
+      task.targetRunnerId,
+      `${task.targetRunnerId} claimed ${taskId}`,
+    )
   } else if (
     task.status === "Claimed" &&
     Dispatch.enabled(current, { type: "startTask", taskId, runnerId: task.activeClaimant, generation: task.claimGeneration })
   ) {
-    try sendDispatch({
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, {
       type: "startTask",
       taskId,
       runnerId: task.activeClaimant,
@@ -1182,7 +1214,7 @@ export effect function advanceDispatchTask(taskId: string) {
     task.status === "Running" &&
     Dispatch.enabled(current, { type: "completeTask", taskId, runnerId: task.activeClaimant, generation: task.claimGeneration })
   ) {
-    try sendDispatch({
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, {
       type: "completeTask",
       taskId,
       runnerId: task.activeClaimant,
@@ -1197,30 +1229,10 @@ export effect function cancelDispatchTask(taskId: string) {
   const dispatchMachine = try Dispatch.Machine
   const current = try dispatchMachine.get()
   if (Dispatch.enabled(current, { type: "cancelTask", taskId })) {
-    try sendDispatch({ type: "cancelTask", taskId })
+    try sendIfEnabled(dispatchMachine, Dispatch.enabled, { type: "cancelTask", taskId })
     try appendConsoleAudit("dispatch", `Cancelled dispatch task ${taskId}`, "Operator", `Cancelled ${taskId}`)
   }
   return try readSnapshot()
-}
-
-export function attestCapsuleScrub(payloadText: string): Projection.ScrubAttestation {
-  const containsRawMessages =
-    /(?:^|\n)\s*>\s+\S|\b(?:iMessage|Discord\s+#|Telegram\s*·|chat\.db|rawMessage|rawTranscript|private-vault-context)\b|(?:^|\n)\s*(?:From|To|Subject):\s+/i.test(
-      payloadText,
-    )
-  const containsThirdPartyHandles =
-    /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:^|[^A-Za-z0-9._%+-])@[A-Za-z0-9_]{2,}|(?:\+?\d[\d\s-]{8,}\d)/.test(
-      payloadText,
-    )
-  const containsSecrets =
-    /\b(?:sk-[A-Za-z0-9_-]{6,}|ghp_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{10,}|xox[baprs]-[A-Za-z0-9-]{6,}|AKIA[0-9A-Z]{12,}|Bearer\s+[A-Za-z0-9._-]{8,}|sealed-[a-z0-9-]+)\b|BEGIN\s+[A-Z ]*PRIVATE\s+KEY|"(?:api[_-]?key|password|secret[_-]?token|access[_-]?token)"\s*:/i.test(
-      payloadText,
-    )
-  return {
-    containsRawMessages,
-    containsThirdPartyHandles,
-    containsSecrets,
-  }
 }
 
 export effect function editProjectionCapsule(capsuleId: string, nextPayloadJson: string) {
@@ -1231,8 +1243,8 @@ export effect function editProjectionCapsule(capsuleId: string, nextPayloadJson:
   const projectionMachine = try Projection.Machine
   const metaStore = try ConsoleMetaStore
   const current = try projectionMachine.get()
-  const newHash = sha256Text(trimmed)
-  const scrub = attestCapsuleScrub(trimmed)
+  const newHash = sha256Hex(trimmed)
+  const scrub = attestProjectionText(trimmed)
   if (!Projection.scrubIsClean(scrub)) {
     const reasons: string[] = []
     if (scrub.containsRawMessages) reasons.push("raw messages")
@@ -1243,7 +1255,7 @@ export effect function editProjectionCapsule(capsuleId: string, nextPayloadJson:
     return try readSnapshot()
   }
   if (Projection.enabled(current, { type: "editDraft", capsuleId, newContentHash: newHash, scrub })) {
-    try sendProjection({ type: "editDraft", capsuleId, newContentHash: newHash, scrub })
+    try sendIfEnabled(projectionMachine, Projection.enabled, { type: "editDraft", capsuleId, newContentHash: newHash, scrub })
     try SubscriptionRef.update(metaStore.ref, (m) => {
       const existing = m.capsules[capsuleId]
       return {
@@ -1276,10 +1288,14 @@ export effect function approveAndDispatchCapsule(capsuleId: string) {
     return try readSnapshot()
   }
   if (capsule.status === "Drafted") {
-    current = try sendProjection({ type: "approveCapsule", capsuleId, previewedHash: capsule.contentHash })
+    current = try sendIfEnabled(projectionMachine, Projection.enabled, {
+      type: "approveCapsule",
+      capsuleId,
+      previewedHash: capsule.contentHash,
+    })
   }
   if (Projection.enabled(current, { type: "dispatchCapsule", capsuleId })) {
-    try sendProjection({ type: "dispatchCapsule", capsuleId })
+    try sendIfEnabled(projectionMachine, Projection.enabled, { type: "dispatchCapsule", capsuleId })
     try appendConsoleAudit(
       "projection",
       `Approved exact hash ${capsule.contentHash.slice(0, 12)} and dispatched ${capsuleId} to ${capsule.targetApp}`,
@@ -1294,7 +1310,7 @@ export effect function revokeProjectionCapsule(capsuleId: string) {
   const projectionMachine = try Projection.Machine
   const current = try projectionMachine.get()
   if (Projection.enabled(current, { type: "revokeCapsule", capsuleId })) {
-    try sendProjection({ type: "revokeCapsule", capsuleId })
+    try sendIfEnabled(projectionMachine, Projection.enabled, { type: "revokeCapsule", capsuleId })
     try appendConsoleAudit(
       "projection",
       `Permanently revoked projection capsule ${capsuleId}`,
@@ -1303,6 +1319,57 @@ export effect function revokeProjectionCapsule(capsuleId: string) {
     )
   }
   return try readSnapshot()
+}
+
+export effect function dispatchConsoleAction(request: ConsoleActionRequest) {
+  switch (request.action) {
+    case "setPosture":
+      return try switchVaultPosture(request.payload.nextPosture)
+    case "approveGrant":
+      return try approveGrantWithPreset(request.payload.grantId, request.payload.preset)
+    case "issueGrant":
+      return try issueCustomGrant(request.payload)
+    case "revokeGrant":
+      return try revokeSingleGrant(request.payload.grantId)
+    case "killSwitch":
+      return try triggerKillSwitch()
+    case "storeCredential":
+      return try storeIsolatedCredential(
+        request.payload.credId,
+        request.payload.provider,
+        request.payload.secretToken,
+      )
+    case "configureMasterKey":
+      return try configureLocalMasterKey(request.payload.keyId, request.payload.secretKey)
+    case "runQuery":
+      return try runAuditedVaultQuery(
+        request.payload.grantId,
+        request.payload.queryText,
+        request.payload.humanConfirmed,
+      )
+    case "dropFile":
+      return try dropFileToVault(request.payload)
+    case "mergePerson":
+      return try mergeDuplicatePerson(request.payload.sourcePersonId, request.payload.targetPersonId)
+    case "linkIdentity":
+      return try linkPersonIdentity(request.payload.personId, request.payload.namespace, request.payload.handle)
+    case "setRunnerEnabled":
+      return try toggleDispatchRunner(request.payload.runnerId, request.payload.isEnabled)
+    case "enqueueTask":
+      return try enqueueDispatchTask(request.payload)
+    case "approveTask":
+      return try approveDispatchTask(request.payload.taskId)
+    case "advanceTask":
+      return try advanceDispatchTask(request.payload.taskId)
+    case "cancelTask":
+      return try cancelDispatchTask(request.payload.taskId)
+    case "editCapsule":
+      return try editProjectionCapsule(request.payload.capsuleId, request.payload.nextPayloadJson)
+    case "approveAndDispatch":
+      return try approveAndDispatchCapsule(request.payload.capsuleId)
+    case "revokeCapsule":
+      return try revokeProjectionCapsule(request.payload.capsuleId)
+  }
 }
 
 export function makeConsoleLayer() {

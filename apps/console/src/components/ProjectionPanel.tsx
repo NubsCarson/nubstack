@@ -1,7 +1,7 @@
-import { Projection } from "@nubstack/core";
+import { attestProjectionText, Projection } from "@nubstack/core";
 import { Alert, Button, Card, CardTitle, Label, Textarea, cn } from "@repo/ui";
 import { useState } from "react";
-import { attestCapsuleScrub, type ConsoleSnapshot } from "../runtime.vibe";
+import type { ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
 
 function capsuleStatusTone(status: Projection.CapsuleStatus): string {
@@ -37,7 +37,7 @@ export function ProjectionPanel({ snapshot, actions }: ProjectionPanelProps) {
 
   const canEdit = activeCapsule.status === "Drafted" || activeCapsule.status === "Approved";
   const isDirty = editorValue.trim() !== (storedPreview?.payloadJson ?? "").trim();
-  const effectiveScrub = isDirty ? attestCapsuleScrub(editorValue) : activeCapsule.scrub;
+  const effectiveScrub = isDirty ? attestProjectionText(editorValue) : activeCapsule.scrub;
   const isClean = Projection.scrubIsClean(effectiveScrub);
   const canApproveAndDispatch =
     !isDirty &&
@@ -58,7 +58,7 @@ export function ProjectionPanel({ snapshot, actions }: ProjectionPanelProps) {
   const handleSaveEdit = () => {
     if (!canEdit || !isDirty) return;
     actions.editCapsule(activeCapsule.capsuleId, editorValue);
-    if (Projection.scrubIsClean(attestCapsuleScrub(editorValue))) {
+    if (Projection.scrubIsClean(attestProjectionText(editorValue))) {
       setDraftEdits((prev) => {
         const copy = { ...prev };
         delete copy[activeCapsule.capsuleId];

@@ -1,4 +1,5 @@
 export { commands } from "./commands/index.ts";
+export { createLiveConsoleApiHandler, type LiveConsoleSnapshot } from "./console-api.ts";
 export {
   defineCommand,
   runCli,

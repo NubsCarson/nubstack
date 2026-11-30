@@ -1,4 +1,5 @@
 // spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
+import { sha256Hex, utf8Decode, utf8Encode } from "@nubstack/core"
 import { type HlcStamp } from "../gen/sync.effect.vibe"
 import { CapsuleError, CryptoError } from "./errors.vibe"
 import {
@@ -7,11 +8,8 @@ import {
   aesGcmOpenNode,
   aesGcmSealNode,
   randomBytesNode,
-  sha256HexNode,
   signDidBytes,
   unwrapKeyForX25519Recipient,
-  utf8BytesNode,
-  utf8StringNode,
   verifyDidSignature,
   wrapKeyForX25519Recipient,
 } from "./identity.vibe"
@@ -126,7 +124,7 @@ export function computeEnvelopeSha256(envelope: {
   readonly ciphertextB64: string
   readonly recipients: readonly RecipientKeyWrap[]
 }): string {
-  return sha256HexNode(canonicalEnvelopeDigestInput(envelope))
+  return sha256Hex(canonicalEnvelopeDigestInput(envelope))
 }
 
 export effect function parseSealedCapsuleEnvelope(raw: unknown): SealedCapsuleEnvelope!CapsuleError {
@@ -224,7 +222,7 @@ export effect function sealDeltaCapsule(
   const cek = randomBytesNode(32)
   const aad = `${author.did}:${plaintext.hlc.wallTime}:${plaintext.hlc.logical}`
   const sealed = try Effect.try({
-    try: () => aesGcmSealNode(utf8BytesNode(JSON.stringify(plaintext)), cek, aad),
+    try: () => aesGcmSealNode(utf8Encode(JSON.stringify(plaintext)), cek, aad),
     catch: (cause) =>
       new CryptoError({
         operation: "sealDeltaCapsule",
@@ -253,7 +251,7 @@ export effect function sealDeltaCapsule(
     recipients: wrappedRecipients,
   }
   const sha256 = computeEnvelopeSha256(unsigned)
-  const signatureB64Url = try signDidBytes(author, utf8BytesNode(sha256))
+  const signatureB64Url = try signDidBytes(author, utf8Encode(sha256))
   return {
     ...unsigned,
     sha256,
@@ -281,7 +279,7 @@ export effect function openDeltaCapsule(
   }
   const validSig = try verifyDidSignature(
     envelope.authorDid,
-    utf8BytesNode(envelope.sha256),
+    utf8Encode(envelope.sha256),
     envelope.signatureB64Url,
   )
   if (!validSig) {
@@ -323,7 +321,7 @@ export effect function openDeltaCapsule(
       }),
   })
   const parsed = try Effect.try({
-    try: () => JSON.parse(utf8StringNode(plainBytes)) as CapsulePlaintext,
+    try: () => JSON.parse(utf8Decode(plainBytes)) as CapsulePlaintext,
     catch: () => new CapsuleError({ reason: "corrupt_plaintext", detail: "Decrypted capsule JSON is malformed" }),
   })
   if (parsed.authorDid !== envelope.authorDid) {

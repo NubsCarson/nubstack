@@ -1,13 +1,16 @@
-import { Dispatch, NUBSTACK_VERSION, Policy, Projection, Vault } from "@nubstack/core"
+import { NUBSTACK_VERSION, type Dispatch, type Policy, type Projection, type Vault } from "@nubstack/core"
 import {
-  HumanConfirmationStore,
-  McpVaultBackend,
+  captureMcpLayer,
   executeMcpTool,
+  type HumanConfirmationStore,
   type McpCallContext,
   type McpToolName,
+  type McpVaultBackend,
   type ProjectionPayload,
 } from "@nubstack/mcp"
-import { callRemoteMcpEndpoint, extractJsonString } from "./transport.ts"
+import { callRemoteMcpEndpoint, type NubStackBridgeInvocationResult } from "./transport.ts"
+
+export type { NubStackBridgeInvocationResult }
 
 export interface ElizaMemoryLike {
   readonly id?: string
@@ -79,12 +82,6 @@ export interface ElizaPlugin {
   readonly actions: readonly ElizaAction[]
 }
 
-export interface NubStackBridgeInvocationResult {
-  readonly ok: boolean
-  readonly data?: unknown
-  readonly error?: string
-}
-
 export interface NubStackBridgeInvoker {
   readonly invoke: (
     toolName: McpToolName,
@@ -102,21 +99,7 @@ export interface NubStackElizaPluginOptions {
 export effect function createLocalBridgeInvoker(ctx: McpCallContext): NubStackBridgeInvoker!!(
   Vault.Machine | Policy.Machine | Projection.Machine | Dispatch.Machine | McpVaultBackend | HumanConfirmationStore
 ) {
-  const vault = try Vault.Machine
-  const policy = try Policy.Machine
-  const projection = try Projection.Machine
-  const dispatch = try Dispatch.Machine
-  const backend = try McpVaultBackend
-  const confirmations = try HumanConfirmationStore
-
-  const layer = Layer.mergeAll(
-    Layer.succeed(Vault.Machine, vault),
-    Layer.succeed(Policy.Machine, policy),
-    Layer.succeed(Projection.Machine, projection),
-    Layer.succeed(Dispatch.Machine, dispatch),
-    Layer.succeed(McpVaultBackend, backend),
-    Layer.succeed(HumanConfirmationStore, confirmations),
-  )
+  const layer = try captureMcpLayer()
 
   return {
     invoke: (toolName, args) => {
@@ -263,7 +246,7 @@ function makeSearchAction(invoker: NubStackBridgeInvoker): ElizaAction {
         if (!timelineRes.ok) {
           return { success: false, text: timelineRes.error ?? "Timeline lookup failed", error: timelineRes.error }
         }
-        return { success: true, text: extractJsonString(timelineRes.data), data: timelineRes.data }
+        return { success: true, text: JSON.stringify(timelineRes.data, null, 2), data: timelineRes.data }
       }
       const query = readParamString(options, data, "query") ?? (message.content.text ?? "").trim()
       const spaces = readParamStringArray(options, data, "spaces")
@@ -277,7 +260,7 @@ function makeSearchAction(invoker: NubStackBridgeInvoker): ElizaAction {
       if (!res.ok) {
         return { success: false, text: res.error ?? "Vault search failed", error: res.error }
       }
-      return { success: true, text: extractJsonString(res.data), data: res.data }
+      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
     },
   }
 }
@@ -304,7 +287,7 @@ function makePinAction(invoker: NubStackBridgeInvoker): ElizaAction {
         if (!res.ok) {
           return { success: false, text: res.error ?? "File upload failed", error: res.error }
         }
-        return { success: true, text: extractJsonString(res.data), data: res.data }
+        return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
       }
       const title = readParamString(options, data, "title") ?? "Pinned Decision"
       const decision = readParamString(options, data, "decision") ?? (message.content.text ?? "").trim()
@@ -319,7 +302,7 @@ function makePinAction(invoker: NubStackBridgeInvoker): ElizaAction {
       if (!res.ok) {
         return { success: false, text: res.error ?? "Pin decision failed", error: res.error }
       }
-      return { success: true, text: extractJsonString(res.data), data: res.data }
+      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
     },
   }
 }
@@ -358,7 +341,7 @@ function makeDispatchAction(
       if (!res.ok) {
         return { success: false, text: res.error ?? "Peer dispatch rejected", error: res.error }
       }
-      return { success: true, text: extractJsonString(res.data), data: res.data }
+      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
     },
   }
 }
@@ -399,7 +382,7 @@ function makeDraftCapsuleAction(
       if (!res.ok) {
         return { success: false, text: res.error ?? "Projection draft rejected", error: res.error }
       }
-      return { success: true, text: extractJsonString(res.data), data: res.data }
+      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
     },
   }
 }

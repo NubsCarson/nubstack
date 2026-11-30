@@ -4,15 +4,13 @@ import { useState, type FormEvent } from "react";
 import { ALL_POLICY_SPACES, type ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
 
-interface PostureOption {
+const POSTURE_OPTIONS: readonly {
   readonly id: Policy.VaultPosture;
   readonly title: string;
   readonly badge: string;
   readonly tone: string;
   readonly indicator: string;
-}
-
-const POSTURE_OPTIONS: readonly PostureOption[] = [
+}[] = [
   {
     id: "OpenVault",
     title: "Open Vault",

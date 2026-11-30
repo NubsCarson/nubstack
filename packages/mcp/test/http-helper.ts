@@ -54,3 +54,24 @@ export function parseJsonObject(raw: string): Record<string, unknown> {
   }
   return parsed as Record<string, unknown>
 }
+
+export function extractConsentCsrfToken(html: string): string {
+  const match = /name="csrf_token"\s+value="([^"]+)"/i.exec(html)
+  return match?.[1] ?? ""
+}
+
+export function inspectPersistedFile(
+  dir: string,
+  fileName: string,
+): { readonly exists: boolean; readonly mode: number; readonly text: string } {
+  const fullPath = path.join(dir, fileName)
+  if (!fs.existsSync(fullPath)) {
+    return { exists: false, mode: 0, text: "" }
+  }
+  const stat = fs.statSync(fullPath)
+  return {
+    exists: true,
+    mode: stat.mode & 0o777,
+    text: fs.readFileSync(fullPath, "utf8"),
+  }
+}

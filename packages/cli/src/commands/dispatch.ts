@@ -2,7 +2,7 @@ import { Dispatch } from "@nubstack/core";
 import { executeMcpTool, makeVaultStoreMcpLayer } from "@nubstack/mcp";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 export const dispatchCommand = defineCommand({
   name: "dispatch",
@@ -27,7 +27,7 @@ export const dispatchCommand = defineCommand({
 
       switch (action) {
         case "list": {
-          const state = await runEffect(store.dispatchMachine.get());
+          const state = await Effect.runPromise(store.dispatchMachine.get());
           return {
             ok: true,
             data: { posture: state.posture, tasks: state.tasks },
@@ -48,7 +48,7 @@ export const dispatchCommand = defineCommand({
               exitCode: 2,
             };
           }
-          const result = await runEffect(
+          const result = await Effect.runPromise(
             Effect.provide(
               executeMcpTool(
                 { grantId, actorId: "local-cli", humanConfirmed: true },
@@ -76,7 +76,7 @@ export const dispatchCommand = defineCommand({
           if (!taskId) {
             return { ok: false, message: "Provide --task <taskId>", exitCode: 2 };
           }
-          const next = await runEffect(store.dispatchMachine.send({ type: "approveTask", taskId }));
+          const next = await Effect.runPromise(store.dispatchMachine.send({ type: "approveTask", taskId }));
           const task = Dispatch.findTask(next.tasks, taskId);
           return {
             ok: true,
@@ -89,7 +89,7 @@ export const dispatchCommand = defineCommand({
           if (!taskId) {
             return { ok: false, message: "Provide --task <taskId>", exitCode: 2 };
           }
-          const result = await runEffect(
+          const result = await Effect.runPromise(
             Effect.provide(
               executeMcpTool(
                 { grantId, actorId: "local-cli", humanConfirmed: true },
@@ -114,7 +114,7 @@ export const dispatchCommand = defineCommand({
           if (!taskId) {
             return { ok: false, message: "Provide --task <taskId>", exitCode: 2 };
           }
-          const result = await runEffect(
+          const result = await Effect.runPromise(
             Effect.provide(
               executeMcpTool(
                 { grantId, actorId: "local-cli", humanConfirmed: true },

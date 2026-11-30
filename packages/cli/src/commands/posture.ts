@@ -1,12 +1,11 @@
-import { Policy } from "@nubstack/core";
+import { CoreSpec, Policy } from "@nubstack/core";
 import { generateMasterKey } from "@nubstack/storage";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import {
-  mapPostureToDispatch,
   parseVaultPosture,
   readNodeMetadata,
   resolveDataDir,
-  runEffect,
   withVaultStore,
   writeNodeMetadata,
   writePersistedMasterKey,
@@ -29,8 +28,8 @@ export const postureCommand = defineCommand({
     return withVaultStore(dataDir, async (store) => {
       switch (action) {
         case "get": {
-          const policy = await runEffect(store.policyMachine.get());
-          const dispatch = await runEffect(store.dispatchMachine.get());
+          const policy = await Effect.runPromise(store.policyMachine.get());
+          const dispatch = await Effect.runPromise(store.dispatchMachine.get());
           return {
             ok: true,
             data: {
@@ -46,8 +45,8 @@ export const postureCommand = defineCommand({
         }
         case "configure-key": {
           const keyId = flags["key-id"] ?? `mk-${String(Date.now())}`;
-          const masterKeyHex = flags["master-key"] ?? (await runEffect(generateMasterKey()));
-          const configured = await runEffect(store.configureMasterKey(keyId, masterKeyHex));
+          const masterKeyHex = flags["master-key"] ?? (await Effect.runPromise(generateMasterKey()));
+          const configured = await Effect.runPromise(store.configureMasterKey(keyId, masterKeyHex));
           writePersistedMasterKey(dataDir, configured.masterKeyHex);
           const meta = readNodeMetadata(dataDir);
           if (meta) {
@@ -72,7 +71,7 @@ export const postureCommand = defineCommand({
               exitCode: 2,
             };
           }
-          const currentPolicy = await runEffect(store.policyMachine.get());
+          const currentPolicy = await Effect.runPromise(store.policyMachine.get());
           if (!Policy.canSetPosture(currentPolicy, nextPosture)) {
             return {
               ok: false,
@@ -80,13 +79,15 @@ export const postureCommand = defineCommand({
               exitCode: 1,
             };
           }
-          const nextPolicyState = await runEffect(store.policyMachine.send({ type: "setPosture", nextPosture }));
-          const nextDispatchPosture = mapPostureToDispatch(nextPosture);
-          const currentDispatch = await runEffect(store.dispatchMachine.get());
+          const nextPolicyState = await Effect.runPromise(store.policyMachine.send({ type: "setPosture", nextPosture }));
+          const nextDispatchPosture = CoreSpec.dispatchPostureOf(nextPosture);
+          const currentDispatch = await Effect.runPromise(store.dispatchMachine.get());
           const nextDispatchState = currentDispatch.posture === nextDispatchPosture
             ? currentDispatch
-            : await runEffect(store.dispatchMachine.send({ type: "setDispatchPosture", nextPosture: nextDispatchPosture }));
-          await runEffect(
+            : await Effect.runPromise(
+                store.dispatchMachine.send({ type: "setDispatchPosture", nextPosture: nextDispatchPosture }),
+              );
+          await Effect.runPromise(
             store.appendAudit({
               category: "policy",
               actorId: "local-cli",

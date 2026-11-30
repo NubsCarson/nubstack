@@ -1,12 +1,11 @@
 // spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/policy/index.md, "Story: Manage capability grant lifecycle with immediate revocation and expiration"; spec/policy/index.md, "Story: Authorize every vault query and append an audit record"; spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Register runners and caller grants while keeping credentials airgapped"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"
 import { assert, describe, it } from "@effect/vitest"
+import { utf8Decode, utf8Encode } from "@nubstack/core"
 import {
   LATEST_SCHEMA_VERSION,
   VaultStore,
   VaultStoreLayer,
   openVaultStore,
-  utf8Decode,
-  utf8Encode,
 } from "../src/index.vibe"
 
 module node {

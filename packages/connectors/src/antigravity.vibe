@@ -1,14 +1,13 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
+import { base64Encode, scrubSecrets, sha256Hex } from "@nubstack/core"
 import {
   DEFAULT_SELF_DISPLAY_NAME,
   DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
   emptySkippedBatch,
-  encodeBlobBase64,
-  getHomeDirectory,
-  scrubSecrets,
-  sha256Hex,
-  type ConnectorError,
+  parseJsonLine,
+  parseTimestampMs,
+  resolveHomeSubpath,
   type ConnectorManifest,
   type IngestContext,
   type NormalizedBlob,
@@ -23,89 +22,55 @@ module node {
   import * as fs from "node:fs"
   import * as path from "node:path"
 
-  export interface AntigravityTranscriptTurn {
-    readonly conversationId: string
-    readonly lineIndex: number
-    readonly stepIndex: number
-    readonly role: string
-    readonly entryType: string
-    readonly timestampMs: number
-    readonly text: string
-    readonly logicalPath: string
-  }
-
-  export interface AntigravityArtifactFile {
-    readonly conversationId: string
-    readonly fileName: string
-    readonly logicalPath: string
-    readonly mtimeMs: number
-    readonly mtimeUs: number
-    readonly text: string
-    readonly bytes: Uint8Array
-  }
-
-  function extractTextValue(value: unknown): string {
-    if (typeof value === "string") return value
-    if (Array.isArray(value)) {
-      const parts: string[] = []
-      for (const item of value) {
-        const piece = extractTextValue(item)
-        if (piece.length > 0) parts.push(piece)
-      }
-      return parts.join("\n")
-    }
-    if (typeof value === "object" && value !== null) {
-      const rec = value as Record<string, unknown>
-      for (const key of ["text", "content", "message", "summary", "output", "prompt"]) {
-        if (key in rec) {
-          const piece = extractTextValue(rec[key])
-          if (piece.length > 0) return piece
-        }
-      }
-      if ("parts" in rec) return extractTextValue(rec["parts"])
-    }
-    return ""
-  }
-
-  function parseTimestampMs(raw: unknown, fallbackMs: number): number {
-    if (typeof raw === "number" && Number.isFinite(raw) && raw > 0) {
-      return raw > 1e12 ? Math.floor(raw) : Math.floor(raw * 1000)
-    }
-    if (typeof raw === "string" && raw.trim().length > 0) {
-      const parsed = Date.parse(raw)
-      if (Number.isFinite(parsed) && parsed > 0) return parsed
-    }
-    return fallbackMs
-  }
-
-  /** @throws {never} */
-  export function joinBrainPath(homeDir: string): string {
-    return path.join(homeDir, ".gemini", "antigravity", "brain")
-  }
-
   /** @throws {never} */
   export function scanAntigravityBrain(
     brainDir: string,
     includeArtifacts: boolean,
   ): {
     readonly exists: boolean
-    readonly turns: readonly AntigravityTranscriptTurn[]
-    readonly artifacts: readonly AntigravityArtifactFile[]
+    readonly transcripts: readonly {
+      readonly conversationId: string
+      readonly fallbackMs: number
+      readonly content: string
+      readonly logicalPath: string
+    }[]
+    readonly artifacts: readonly {
+      readonly conversationId: string
+      readonly fileName: string
+      readonly logicalPath: string
+      readonly mtimeMs: number
+      readonly mtimeUs: number
+      readonly text: string
+      readonly bytes: Uint8Array
+    }[]
   } {
     const resolved = path.resolve(brainDir)
     if (!fs.existsSync(resolved)) {
-      return { exists: false, turns: [], artifacts: [] }
+      return { exists: false, transcripts: [], artifacts: [] }
     }
     let dirEntries: fs.Dirent[]
     try {
       dirEntries = fs.readdirSync(resolved, { withFileTypes: true })
     } catch {
-      return { exists: false, turns: [], artifacts: [] }
+      return { exists: false, transcripts: [], artifacts: [] }
     }
     dirEntries.sort((a, b) => a.name.localeCompare(b.name))
 
-    const turns: AntigravityTranscriptTurn[] = []
-    const artifacts: AntigravityArtifactFile[] = []
+    const transcripts: {
+      readonly conversationId: string
+      readonly fallbackMs: number
+      readonly content: string
+      readonly logicalPath: string
+    }[] = []
+    const artifacts: {
+      readonly conversationId: string
+      readonly fileName: string
+      readonly logicalPath: string
+      readonly mtimeMs: number
+      readonly mtimeUs: number
+      readonly text: string
+      readonly bytes: Uint8Array
+    }[] = []
 
     for (const entry of dirEntries) {
       if (!entry.isDirectory() || entry.name.startsWith(".")) continue
@@ -122,47 +87,14 @@ module node {
       if (transcriptPath.length > 0) {
         try {
           const stat = fs.statSync(transcriptPath)
-          const fallbackMs = Math.max(1, Math.floor(stat.mtimeMs))
-          const lines = fs.readFileSync(transcriptPath, "utf8").split(/\r?\n/)
-          for (let index = 0; index < lines.length; index++) {
-            const trimmed = lines[index]?.trim() ?? ""
-            if (trimmed.length === 0) continue
-            let parsed: unknown
-            try {
-              parsed = JSON.parse(trimmed) as unknown
-            } catch {
-              continue
-            }
-            if (typeof parsed !== "object" || parsed === null) continue
-            const rec = parsed as Record<string, unknown>
-            const text = extractTextValue(rec["content"] ?? rec["text"] ?? rec["message"]).trim()
-            if (text.length === 0) continue
-            const rawRole =
-              typeof rec["role"] === "string"
-                ? rec["role"]
-                : typeof rec["source"] === "string"
-                  ? rec["source"]
-                  : typeof rec["type"] === "string"
-                    ? rec["type"]
-                    : "assistant"
-            const rawStep = typeof rec["step_index"] === "number" ? rec["step_index"] : index + 1
-            const timestampMs = parseTimestampMs(
-              rec["created_at"] ?? rec["timestamp"] ?? rec["time"],
-              fallbackMs + index,
-            )
-            turns.push({
-              conversationId,
-              lineIndex: index + 1,
-              stepIndex: rawStep,
-              role: rawRole.toLowerCase(),
-              entryType: typeof rec["type"] === "string" ? rec["type"] : "message",
-              timestampMs,
-              text,
-              logicalPath: `antigravity/${conversationId}/transcript.jsonl`,
-            })
-          }
+          transcripts.push({
+            conversationId,
+            fallbackMs: Math.max(1, Math.floor(stat.mtimeMs)),
+            content: fs.readFileSync(transcriptPath, "utf8"),
+            logicalPath: `antigravity/${conversationId}/transcript.jsonl`,
+          })
         } catch {
-          continue
+          void 0
         }
       }
 
@@ -196,11 +128,11 @@ module node {
       }
     }
 
-    return { exists: true, turns, artifacts }
+    return { exists: true, transcripts, artifacts }
   }
 }
 
-import { joinBrainPath, scanAntigravityBrain } from node
+import { scanAntigravityBrain } from node
 
 export interface AntigravityConnectorConfig {
   readonly brainDir?: string
@@ -209,7 +141,29 @@ export interface AntigravityConnectorConfig {
 }
 
 export function defaultAntigravityBrainDir(): string {
-  return joinBrainPath(getHomeDirectory())
+  return resolveHomeSubpath(".gemini", "antigravity", "brain")
+}
+
+function extractAntigravityText(value: unknown): string {
+  if (typeof value === "string") return value
+  if (Array.isArray(value)) {
+    const parts: string[] = []
+    for (const item of value) {
+      const piece = extractAntigravityText(item)
+      if (piece.length > 0) parts.push(piece)
+    }
+    return parts.join("\n")
+  }
+  if (typeof value === "object" && value !== null) {
+    const rec = value as Record<string, unknown>
+    for (const key of ["text", "content", "message", "summary", "output", "prompt", "parts"]) {
+      if (key in rec) {
+        const piece = extractAntigravityText(rec[key])
+        if (piece.length > 0) return piece
+      }
+    }
+  }
+  return ""
 }
 
 export const antigravityConnectorManifest: ConnectorManifest = createConnectorManifest({
@@ -242,16 +196,10 @@ export const antigravityConnectorManifest: ConnectorManifest = createConnectorMa
   },
 })
 
-interface CandidateRecord {
-  readonly seq: number
-  readonly item: NormalizedItem
-  readonly blob?: NormalizedBlob
-}
-
 export effect function ingestAntigravity(
   config: AntigravityConnectorConfig = {},
   context?: IngestContext,
-): NormalizedIngestBatch!ConnectorError {
+): NormalizedIngestBatch!! {
   const sourceId = config.sourceId ?? antigravityConnectorManifest.id
   const previousCursor = context?.cursor ?? 0
   const shouldScrub = context?.scrubSecrets ?? true
@@ -259,9 +207,8 @@ export effect function ingestAntigravity(
   const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
   const agentPersonId = "person:agent:antigravity"
   const brainDir = config.brainDir ?? defaultAntigravityBrainDir()
-  const includeArtifacts = config.includeArtifacts ?? true
 
-  const scanned = scanAntigravityBrain(brainDir, includeArtifacts)
+  const scanned = scanAntigravityBrain(brainDir, config.includeArtifacts ?? true)
   if (!scanned.exists) {
     return emptySkippedBatch(
       antigravityConnectorManifest.id,
@@ -272,43 +219,72 @@ export effect function ingestAntigravity(
     )
   }
 
-  const candidates: CandidateRecord[] = []
+  const candidates: {
+    readonly seq: number
+    readonly item: NormalizedItem
+    readonly blob?: NormalizedBlob
+  }[] = []
 
-  for (const turn of scanned.turns) {
-    const rawSeq = Math.max(1, turn.timestampMs * 1000 + (turn.lineIndex % 1000))
-    const isFromMe = turn.role === "user" || turn.role === "human"
-    const scrubbed = shouldScrub
-      ? scrubSecrets(turn.text)
-      : { text: turn.text, redactedCount: 0, kinds: [] }
-    const digest = sha256Hex(`${turn.conversationId}:${String(turn.lineIndex)}:${turn.text}`).slice(
-      0,
-      16,
-    )
-    candidates.push({
-      seq: rawSeq,
-      item: {
-        itemId: `antigravity:${turn.conversationId}:step:${String(turn.lineIndex)}:${digest}`,
-        threadId: `antigravity:${turn.conversationId}`,
-        space: "Dev",
-        kind: "CodingSessionItem",
-        sourceId,
-        sourceSeq: rawSeq,
-        blobSha256: "",
-        authorPersonId: isFromMe ? selfPersonId : agentPersonId,
-        title: `Antigravity ${turn.conversationId.slice(0, 8)} #${String(turn.stepIndex)}`,
-        body: scrubbed.text,
-        logicalPath: turn.logicalPath,
-        timestampMs: turn.timestampMs,
-        isFromMe,
-        redactionCount: scrubbed.redactedCount,
-        metadata: {
-          conversationId: turn.conversationId,
-          role: turn.role,
-          entryType: turn.entryType,
-          stepIndex: String(turn.stepIndex),
+  for (const transcript of scanned.transcripts) {
+    const lines = transcript.content.split(/\r?\n/)
+    for (let index = 0; index < lines.length; index++) {
+      const trimmed = lines[index]?.trim() ?? ""
+      if (trimmed.length === 0) continue
+      const parsed = parseJsonLine(trimmed)
+      if (typeof parsed !== "object" || parsed === null) continue
+      const rec = parsed as Record<string, unknown>
+      const text = extractAntigravityText(rec["content"] ?? rec["text"] ?? rec["message"]).trim()
+      if (text.length === 0) continue
+      const role = (
+        typeof rec["role"] === "string"
+          ? rec["role"]
+          : typeof rec["source"] === "string"
+            ? rec["source"]
+            : typeof rec["type"] === "string"
+              ? rec["type"]
+              : "assistant"
+      ).toLowerCase()
+      const stepIndex = typeof rec["step_index"] === "number" ? rec["step_index"] : index + 1
+      const timestampMs = parseTimestampMs(
+        rec["created_at"] ?? rec["timestamp"] ?? rec["time"],
+        transcript.fallbackMs + index,
+      )
+      const lineIndex = index + 1
+      const rawSeq = Math.max(1, timestampMs * 1000 + (lineIndex % 1000))
+      const isFromMe = role === "user" || role === "human"
+      const scrubbed = shouldScrub
+        ? scrubSecrets(text)
+        : { text, redactedCount: 0, kinds: [] }
+      const digest = sha256Hex(`${transcript.conversationId}:${String(lineIndex)}:${text}`).slice(
+        0,
+        16,
+      )
+      candidates.push({
+        seq: rawSeq,
+        item: {
+          itemId: `antigravity:${transcript.conversationId}:step:${String(lineIndex)}:${digest}`,
+          threadId: `antigravity:${transcript.conversationId}`,
+          space: "Dev",
+          kind: "CodingSessionItem",
+          sourceId,
+          sourceSeq: rawSeq,
+          blobSha256: "",
+          authorPersonId: isFromMe ? selfPersonId : agentPersonId,
+          title: `Antigravity ${transcript.conversationId.slice(0, 8)} #${String(stepIndex)}`,
+          body: scrubbed.text,
+          logicalPath: transcript.logicalPath,
+          timestampMs,
+          isFromMe,
+          redactionCount: scrubbed.redactedCount,
+          metadata: {
+            conversationId: transcript.conversationId,
+            role,
+            entryType: typeof rec["type"] === "string" ? rec["type"] : "message",
+            stepIndex: String(stepIndex),
+          },
         },
-      },
-    })
+      })
+    }
   }
 
   for (const artifact of scanned.artifacts) {
@@ -323,7 +299,7 @@ export effect function ingestAntigravity(
         byteSize: artifact.bytes.byteLength,
         mimeKind: "text/markdown",
         logicalPath: artifact.logicalPath,
-        contentBase64: encodeBlobBase64(artifact.bytes),
+        contentBase64: base64Encode(artifact.bytes),
       },
       item: {
         itemId: `antigravity:${artifact.conversationId}:artifact:${artifact.fileName}:${sha256.slice(0, 16)}`,

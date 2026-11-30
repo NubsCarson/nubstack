@@ -1,0 +1,78 @@
+// spec/core/index.md, "Story: Align vault spaces, postures, and platform targets across core subsystems"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items"
+import { assert, describe, it } from "@effect/vitest"
+import {
+  ALL_STANDARD_SOURCES,
+  CoreSpec,
+  DEV_AND_FILE_SOURCES,
+  PERSONAL_COMMS_SOURCES,
+  attestProjectionText,
+  base64Decode,
+  base64Encode,
+  containsSecretText,
+  readVaultCursor,
+  scrubSecrets,
+  sha256Bytes,
+  sha256Hex,
+  slugify,
+  utf8Decode,
+  utf8Encode,
+} from "../src/index.vibe"
+
+describe('Core shared pure primitives (spec/core/index.md, "Story: Align vault spaces, postures, and platform targets across core subsystems")', () => {
+  it("computes SHA-256, UTF-8, base64, slugs, and cursors deterministically", () => {
+    assert.strictEqual(
+      sha256Hex(""),
+      "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    )
+    assert.strictEqual(
+      sha256Hex("abc"),
+      "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+    )
+    assert.strictEqual(sha256Bytes([0x61, 0x62, 0x63]), sha256Hex("abc"))
+
+    const sampleText = "Nub Stack · 日本語 🚀"
+    const encoded = utf8Encode(sampleText)
+    assert.strictEqual(utf8Decode(encoded), sampleText)
+
+    const binary = new Uint8Array([0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, 0x42])
+    assert.deepStrictEqual(Array.from(base64Decode(base64Encode(binary))), Array.from(binary))
+
+    assert.strictEqual(slugify("  Shaw's Vault Notes!! "), "shaw-s-vault-notes")
+    assert.strictEqual(slugify("!!!", "unknown"), "unknown")
+    assert.strictEqual(slugify("abcdefghij", "item", 5), "abcde")
+
+    assert.strictEqual(readVaultCursor({ "$local-files": 9, "local-files": 2 }, "local-files"), 9)
+    assert.strictEqual(readVaultCursor({ imessage: 4 }, "imessage"), 4)
+    assert.strictEqual(readVaultCursor({}, "missing"), 0)
+
+    assert.strictEqual(CoreSpec.policySpaceOf("Restricted"), "SpaceRestricted")
+    assert.strictEqual(CoreSpec.dispatchPostureOf("Paranoid"), "DispatchParanoid")
+    assert.strictEqual(
+      ALL_STANDARD_SOURCES.length,
+      DEV_AND_FILE_SOURCES.length + PERSONAL_COMMS_SOURCES.length,
+    )
+  })
+
+  it('scrubs secrets and attests projection payloads cleanly (spec/projection/index.md, "Story: Draft PII-scrubbed projection capsules without exposing raw vault items")', () => {
+    const dirty = "token=ghp_1234567890abcdefghij1234567890 api_key=supersecret99999 https://nubs:mysecretpass@nas.local/dav"
+    const scrubbed = scrubSecrets(dirty)
+    assert.strictEqual(scrubbed.redactedCount, 3)
+    assert.strictEqual(scrubbed.text.includes("ghp_"), false)
+    assert.strictEqual(scrubbed.text.includes("supersecret99999"), false)
+    assert.strictEqual(scrubbed.text.includes("mysecretpass"), false)
+    assert.strictEqual(containsSecretText(dirty), true)
+    assert.strictEqual(containsSecretText("Enjoys local-first TypeScript systems and bouldering."), false)
+
+    assert.deepStrictEqual(
+      attestProjectionText("Enjoys distributed systems, hiking, and building personal NAS tools."),
+      {
+        containsRawMessages: false,
+        containsThirdPartyHandles: false,
+        containsSecrets: false,
+      },
+    )
+    assert.strictEqual(attestProjectionText("> Hey from iMessage yesterday").containsRawMessages, true)
+    assert.strictEqual(attestProjectionText("Reach out to @shaw or alice@example.com").containsThirdPartyHandles, true)
+    assert.strictEqual(attestProjectionText('{"api_key":"sk-live-abcdef123456"}').containsSecrets, true)
+  })
+})

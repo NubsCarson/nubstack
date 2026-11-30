@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Vault } from "@nubstack/core";
+import { slugify, type Vault } from "@nubstack/core";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 function guessMime(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -64,16 +65,16 @@ export const fileCommand = defineCommand({
           const mimeKind = flags.mime ?? guessMime(resolved);
           const logicalPath = flags["logical-path"] ?? path.basename(resolved);
           const space = (flags.space ?? "Files") as Vault.VaultSpace;
-          const blob = await runEffect(store.putBlob({ bytes: rawBytes, mimeKind, logicalPath }));
-          const owner = await runEffect(store.getPerson("local-owner"));
+          const blob = await Effect.runPromise(store.putBlob({ bytes: rawBytes, mimeKind, logicalPath }));
+          const owner = await Effect.runPromise(store.getPerson("local-owner"));
           if (!owner) {
-            await runEffect(store.addPerson({ personId: "local-owner", displayName: "Owner" }));
+            await Effect.runPromise(store.addPerson({ personId: "local-owner", displayName: "Owner" }));
           }
-          const cursor = (await runEffect(store.getCursor("file-drop"))) + 1;
+          const cursor = (await Effect.runPromise(store.getCursor("file-drop"))) + 1;
           const bodyText = mimeKind.startsWith("text/") || mimeKind === "application/json"
             ? Buffer.from(rawBytes).toString("utf8")
             : `[binary ${mimeKind} ${String(rawBytes.length)} bytes]`;
-          const item = await runEffect(
+          const item = await Effect.runPromise(
             store.ingestItem({
               itemId: `file-${blob.sha256.slice(0, 16)}`,
               threadId: `files:${logicalPath}`,
@@ -88,8 +89,8 @@ export const fileCommand = defineCommand({
               logicalPath,
             }),
           );
-          await runEffect(store.advanceCursor("file-drop", cursor));
-          await runEffect(store.syncMarkdownMirror());
+          await Effect.runPromise(store.advanceCursor("file-drop", cursor));
+          await Effect.runPromise(store.syncMarkdownMirror());
           return {
             ok: true,
             data: { blob, item },
@@ -101,7 +102,7 @@ export const fileCommand = defineCommand({
           if (!sha256) {
             return { ok: false, message: "Provide --sha256 <hash>", exitCode: 2 };
           }
-          const payload = await runEffect(store.getBlob(sha256));
+          const payload = await Effect.runPromise(store.getBlob(sha256));
           const textPreview = payload.record.mimeKind.startsWith("text/") || payload.record.mimeKind === "application/json"
             ? Buffer.from(payload.bytes).toString("utf8")
             : undefined;
@@ -117,7 +118,7 @@ export const fileCommand = defineCommand({
         }
         case "list": {
           const limit = flags.limit ? Number.parseInt(flags.limit, 10) || 50 : 50;
-          const blobs = await runEffect(store.listBlobs(limit));
+          const blobs = await Effect.runPromise(store.listBlobs(limit));
           return {
             ok: true,
             data: { blobs },
@@ -125,7 +126,7 @@ export const fileCommand = defineCommand({
           };
         }
         case "mirror": {
-          const entries = await runEffect(store.syncMarkdownMirror());
+          const entries = await Effect.runPromise(store.syncMarkdownMirror());
           return {
             ok: true,
             data: { mirrorDir: path.join(dataDir, "mirror"), entries },
@@ -139,8 +140,8 @@ export const fileCommand = defineCommand({
             return { ok: false, message: "Provide --title <title> --decision <text>", exitCode: 2 };
           }
           const body = flags.rationale ? `${decision}\n\nRationale: ${flags.rationale}` : decision;
-          const decisionId = `dec-${title.toLowerCase().replace(/[^a-z0-9]+/g, "-").slice(0, 24)}-${String(Date.now())}`;
-          const pinned = await runEffect(store.pinDecision({ decisionId, title, body }));
+          const decisionId = `dec-${slugify(title).slice(0, 24)}-${String(Date.now())}`;
+          const pinned = await Effect.runPromise(store.pinDecision({ decisionId, title, body }));
           return {
             ok: true,
             data: pinned,

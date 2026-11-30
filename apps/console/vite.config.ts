@@ -12,7 +12,7 @@ function readSkillMarkdown(): string {
   return fs.readFileSync(SKILL_FILE, "utf8");
 }
 
-function attachSkillMiddleware(middlewares: Connect.Server): void {
+function attachConsoleMiddleware(middlewares: Connect.Server): void {
   middlewares.use((req, res, next) => {
     const rawUrl = req.url ?? "";
     const pathname = rawUrl.split("?")[0] ?? "";
@@ -23,6 +23,13 @@ function attachSkillMiddleware(middlewares: Connect.Server): void {
       res.end(readSkillMarkdown());
       return;
     }
+    if (req.method === "GET" && pathname === "/api/console/snapshot") {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(JSON.stringify({ mode: "sandbox" }));
+      return;
+    }
     next();
   });
 }
@@ -31,10 +38,10 @@ function serveNubStackSkill(): Plugin {
   return {
     name: "nubstack-skill-endpoints",
     configureServer(server) {
-      attachSkillMiddleware(server.middlewares);
+      attachConsoleMiddleware(server.middlewares);
     },
     configurePreviewServer(server) {
-      attachSkillMiddleware(server.middlewares);
+      attachConsoleMiddleware(server.middlewares);
     },
     generateBundle() {
       const source = readSkillMarkdown();
@@ -46,4 +53,18 @@ function serveNubStackSkill(): Plugin {
 
 export default defineConfig({
   plugins: [serveNubStackSkill(), vibelang(), react(), tailwindcss()],
+  build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "vendor-react", test: /node_modules\/(?:react|react-dom|scheduler)\// },
+            { name: "vendor-effect", test: /node_modules\/(?:effect|vibelang-runtime)\// },
+            { name: "vendor-deeplinks", test: /node_modules\/agent-deeplinks\// },
+            { name: "vendor-ui", test: /node_modules\/@radix-ui\// },
+          ],
+        },
+      },
+    },
+  },
 });

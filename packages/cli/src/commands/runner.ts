@@ -14,7 +14,6 @@ import { defineCommand } from "../runner.ts";
 import {
   ensureNodeIdentity,
   resolveDataDir,
-  runEffect,
   splitCsv,
   withVaultStore,
 } from "../vault-context.ts";
@@ -74,7 +73,7 @@ export const runnerCommand = defineCommand({
       const layer = makeVaultStoreMcpLayer(store);
       switch (action) {
         case "list": {
-          const state = await runEffect(store.dispatchMachine.get());
+          const state = await Effect.runPromise(store.dispatchMachine.get());
           return {
             ok: true,
             data: { runners: state.runners },
@@ -100,7 +99,7 @@ export const runnerCommand = defineCommand({
             allowedWorkspaces: workspaces,
             ...(flags.command ? { command: flags.command } : {}),
           };
-          const runner = await runEffect(Effect.provide(registerLocalRunner(config), layer));
+          const runner = await Effect.runPromise(Effect.provide(registerLocalRunner(config), layer));
           return {
             ok: true,
             data: { runner },
@@ -114,7 +113,7 @@ export const runnerCommand = defineCommand({
             return { ok: false, message: "Provide --id <runnerId>", exitCode: 2 };
           }
           const isEnabled = action === "enable";
-          const next = await runEffect(store.dispatchMachine.send({ type: "setRunnerEnabled", runnerId, isEnabled }));
+          const next = await Effect.runPromise(store.dispatchMachine.send({ type: "setRunnerEnabled", runnerId, isEnabled }));
           return {
             ok: true,
             data: { runnerId, enabled: isEnabled, runners: next.runners },
@@ -127,7 +126,7 @@ export const runnerCommand = defineCommand({
           if (!runnerId) {
             return { ok: false, message: "Provide --id <runnerId>", exitCode: 2 };
           }
-          const state = await runEffect(store.dispatchMachine.get());
+          const state = await Effect.runPromise(store.dispatchMachine.get());
           const existing = state.runners.find((r) => r.runnerId === runnerId);
           if (!existing) {
             return { ok: false, message: `Runner "${runnerId}" is not registered`, exitCode: 1 };
@@ -147,8 +146,8 @@ export const runnerCommand = defineCommand({
             : createCommandRunnerExecutor(config);
 
           if (action === "run-once") {
-            const outcome = await runEffect(Effect.provide(pollAndExecuteOnce(config, executor), layer));
-            await runEffect(store.syncMarkdownMirror());
+            const outcome = await Effect.runPromise(Effect.provide(pollAndExecuteOnce(config, executor), layer));
+            await Effect.runPromise(store.syncMarkdownMirror());
             return {
               ok: true,
               data: outcome,
@@ -162,10 +161,10 @@ export const runnerCommand = defineCommand({
 
           const intervalMs = flags.interval ? Number.parseInt(flags.interval, 10) || 1000 : 1000;
           const maxIterations = flags["max-ticks"] ? Number.parseInt(flags["max-ticks"], 10) || 1 : 1;
-          const outcomes = await runEffect(
+          const outcomes = await Effect.runPromise(
             Effect.provide(runRunnerDaemonLoop(config, executor, { pollIntervalMs: intervalMs, maxIterations }), layer),
           );
-          await runEffect(store.syncMarkdownMirror());
+          await Effect.runPromise(store.syncMarkdownMirror());
           return {
             ok: true,
             data: { runnerId, processed: outcomes.length, outcomes },

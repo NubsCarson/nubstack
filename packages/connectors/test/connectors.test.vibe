@@ -1,6 +1,6 @@
 // spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
 import { assert, describe, it } from "@effect/vitest"
-import { Vault } from "@nubstack/core"
+import { Vault, scrubSecrets } from "@nubstack/core"
 import {
   ALL_CONNECTOR_MANIFESTS,
   COCOA_EPOCH_MS,
@@ -20,7 +20,6 @@ import {
   ingestLocalFiles,
   ingestTelegram,
   normalizeHandle,
-  scrubSecrets,
   validateAndApplyBatch,
 } from "../src/index.vibe"
 

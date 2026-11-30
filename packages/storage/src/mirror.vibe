@@ -1,9 +1,7 @@
-import { type Policy } from "@nubstack/core"
-import { sha256Text } from "./crypto.vibe"
+import { type Policy, sha256Hex, slugify } from "@nubstack/core"
 import { type StorageError } from "./errors.vibe"
 import {
   type SqliteHandle,
-  slugifyName,
   sqliteCountRows,
   sqliteDeleteMirrorMeta,
   sqliteGetPersonTimeline,
@@ -85,7 +83,7 @@ function renderMemoryMarkdown(
     lines.push("- None recorded yet.")
   } else {
     for (const dec of decisions.slice(0, 20)) {
-      const slug = slugifyName(dec.title !== "" ? dec.title : dec.itemId)
+      const slug = slugify(dec.title !== "" ? dec.title : dec.itemId)
       lines.push(`- [${dec.title !== "" ? dec.title : dec.itemId}](./decisions/${slug}.md)`)
     }
   }
@@ -103,7 +101,7 @@ function renderMemoryMarkdown(
     lines.push("- None recorded yet.")
   } else {
     for (const note of notes.slice(0, 50)) {
-      const slug = slugifyName(note.title !== "" ? note.title : note.itemId)
+      const slug = slugify(note.title !== "" ? note.title : note.itemId)
       lines.push(`- [${note.title !== "" ? note.title : note.itemId}](./notes/${slug}.md)`)
     }
   }
@@ -134,27 +132,27 @@ export effect function syncCuratedMarkdownMirror(
     const timeline = try sqliteGetPersonTimeline(handle, person.personId, 500)
     const md = renderPersonMarkdown(person, timeline.length)
     try sqliteWriteMirrorFile(handle, rel, md)
-    try sqliteRecordMirrorMeta(handle, rel, "person", person.displayName, sha256Text(md), now)
+    try sqliteRecordMirrorMeta(handle, rel, "person", person.displayName, sha256Hex(md), now)
     entries.push({ kind: "person", relativePath: rel, title: person.displayName, updatedAt: now })
   }
 
   const decisionItems = try sqliteListItemsByKindAndPathPrefix(handle, "NoteItem", "decisions/")
   for (const dec of decisionItems) {
-    const slug = slugifyName(dec.title !== "" ? dec.title : dec.itemId)
+    const slug = slugify(dec.title !== "" ? dec.title : dec.itemId)
     const rel = `decisions/${slug}.md`
     const md = renderItemMarkdown(dec, "Decision: ")
     try sqliteWriteMirrorFile(handle, rel, md)
-    try sqliteRecordMirrorMeta(handle, rel, "decision", dec.title !== "" ? dec.title : dec.itemId, sha256Text(md), now)
+    try sqliteRecordMirrorMeta(handle, rel, "decision", dec.title !== "" ? dec.title : dec.itemId, sha256Hex(md), now)
     entries.push({ kind: "decision", relativePath: rel, title: dec.title !== "" ? dec.title : dec.itemId, updatedAt: now })
   }
 
   const noteItems = try sqliteListItemsByKindAndPathPrefix(handle, "NoteItem", "notes/")
   for (const note of noteItems) {
-    const slug = slugifyName(note.title !== "" ? note.title : note.itemId)
+    const slug = slugify(note.title !== "" ? note.title : note.itemId)
     const rel = `notes/${slug}.md`
     const md = renderItemMarkdown(note, "")
     try sqliteWriteMirrorFile(handle, rel, md)
-    try sqliteRecordMirrorMeta(handle, rel, "note", note.title !== "" ? note.title : note.itemId, sha256Text(md), now)
+    try sqliteRecordMirrorMeta(handle, rel, "note", note.title !== "" ? note.title : note.itemId, sha256Hex(md), now)
     entries.push({ kind: "note", relativePath: rel, title: note.title !== "" ? note.title : note.itemId, updatedAt: now })
   }
 
@@ -165,7 +163,7 @@ export effect function syncCuratedMarkdownMirror(
   }
   const memoryMd = renderMemoryMarkdown(posture, encryptionAtRest, activePeople, decisionItems, noteItems, stats)
   try sqliteWriteMirrorFile(handle, "MEMORY.md", memoryMd)
-  try sqliteRecordMirrorMeta(handle, "MEMORY.md", "memory", "Nub Stack Memory Mirror", sha256Text(memoryMd), now)
+  try sqliteRecordMirrorMeta(handle, "MEMORY.md", "memory", "Nub Stack Memory Mirror", sha256Hex(memoryMd), now)
   entries.unshift({ kind: "memory", relativePath: "MEMORY.md", title: "Nub Stack Memory Mirror", updatedAt: now })
   return entries
 }

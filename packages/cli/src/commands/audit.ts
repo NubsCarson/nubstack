@@ -1,5 +1,6 @@
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 export const auditCommand = defineCommand({
   name: "audit",
@@ -16,9 +17,9 @@ export const auditCommand = defineCommand({
     const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
 
     return withVaultStore(dataDir, async (store) => {
-      const policyState = await runEffect(store.policyMachine.get());
-      const dispatchState = await runEffect(store.dispatchMachine.get());
-      const storageAudit = await runEffect(store.listAuditLog(limit));
+      const policyState = await Effect.runPromise(store.policyMachine.get());
+      const dispatchState = await Effect.runPromise(store.dispatchMachine.get());
+      const storageAudit = await Effect.runPromise(store.listAuditLog(limit));
 
       const policyAudit = policyState.auditLog.slice(-limit);
       const dispatchAudit = dispatchState.auditLog.slice(-limit);

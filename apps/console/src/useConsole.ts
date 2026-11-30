@@ -2,28 +2,11 @@ import { Effect, Stream, SubscriptionRef, type ManagedRuntime } from "effect";
 import { Dispatch, Policy, Projection, Vault } from "@nubstack/core";
 import { useMemo, useSyncExternalStore } from "react";
 import {
-  advanceDispatchTask,
-  approveAndDispatchCapsule,
-  approveDispatchTask,
-  approveGrantWithPreset,
-  cancelDispatchTask,
-  configureLocalMasterKey,
   ConsoleMetaStore,
   createConsoleRuntime,
-  dropFileToVault,
-  editProjectionCapsule,
-  enqueueDispatchTask,
-  issueCustomGrant,
-  linkPersonIdentity,
-  mergeDuplicatePerson,
+  dispatchConsoleAction,
   readSnapshot,
-  revokeProjectionCapsule,
-  revokeSingleGrant,
-  runAuditedVaultQuery,
-  storeIsolatedCredential,
-  switchVaultPosture,
-  toggleDispatchRunner,
-  triggerKillSwitch,
+  type ConsoleActionRequest,
   type ConsoleServices,
   type ConsoleSnapshot,
   type CustomGrantSpec,
@@ -36,8 +19,28 @@ type ConsoleRuntime = ManagedRuntime.ManagedRuntime<ConsoleServices, never>;
 
 interface ConsoleStore {
   readonly get: () => ConsoleSnapshot;
-  readonly publish: () => void;
+  readonly dispatch: (request: ConsoleActionRequest) => void;
   readonly subscribe: (listener: () => void) => () => void;
+}
+
+function isLiveConsoleSnapshot(value: unknown): value is ConsoleSnapshot {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    "mode" in value &&
+    value.mode === "live" &&
+    "policy" in value &&
+    "vault" in value &&
+    "dispatch" in value &&
+    "projection" in value &&
+    "metadata" in value &&
+    "version" in value
+  );
+}
+
+function canProbeLiveDaemon(): boolean {
+  if (typeof fetch !== "function" || typeof window === "undefined") return false;
+  const protocol = window.location?.protocol;
+  return protocol === "http:" || protocol === "https:";
 }
 
 const stores = new WeakMap<ConsoleRuntime, ConsoleStore>();
@@ -47,13 +50,15 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
   if (existing) return existing;
 
   let current = runtime.runSync(readSnapshot());
+  let liveMode = false;
   const listeners = new Set<() => void>();
   let active: object | undefined;
   let stop: (() => void) | undefined;
 
-  const publish = () => {
-    const next = runtime.runSync(readSnapshot());
+  const notify = (next: ConsoleSnapshot) => {
     if (
+      current.mode === next.mode &&
+      current.dataDir === next.dataDir &&
       Object.is(current.policy, next.policy) &&
       Object.is(current.vault, next.vault) &&
       Object.is(current.dispatch, next.dispatch) &&
@@ -68,15 +73,69 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
     }
   };
 
+  const publishLocal = () => {
+    if (!liveMode) {
+      notify(runtime.runSync(readSnapshot()));
+    }
+  };
+
+  const dispatch = (request: ConsoleActionRequest) => {
+    if (!liveMode) {
+      runtime.runSync(dispatchConsoleAction(request));
+      publishLocal();
+      return;
+    }
+    runtime.runFork(
+      Effect.tryPromise({
+        try: async () => {
+          const response = await fetch("/api/console/action", {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-nubstack-console": "1" },
+            body: JSON.stringify(request),
+          });
+          if (!response.ok) return null;
+          return (await response.json()) as unknown;
+        },
+        catch: () => null,
+      }).pipe(
+        Effect.tap((payload) =>
+          Effect.sync(() => {
+            if (isLiveConsoleSnapshot(payload)) {
+              notify(payload);
+            }
+          }),
+        ),
+        Effect.ignore,
+      ),
+    );
+  };
+
   const store: ConsoleStore = {
     get: () => current,
-    publish,
+    dispatch,
     subscribe: (listener) => {
       listeners.add(listener);
       if (!active) {
         const token = {};
         active = token;
         const watchProgram = Effect.gen(function* () {
+          if (canProbeLiveDaemon()) {
+            const probed = yield* Effect.tryPromise({
+              try: async () => {
+                const response = await fetch("/api/console/snapshot", {
+                  headers: { accept: "application/json" },
+                });
+                if (!response.ok) return null;
+                return (await response.json()) as unknown;
+              },
+              catch: () => null,
+            }).pipe(Effect.orElseSucceed(() => null));
+            if (active === token && isLiveConsoleSnapshot(probed)) {
+              liveMode = true;
+              notify(probed);
+              return;
+            }
+          }
           const policyMachine = yield* Policy.Machine;
           const vaultMachine = yield* Vault.Machine;
           const dispatchMachine = yield* Dispatch.Machine;
@@ -94,7 +153,7 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
           );
           yield* Stream.runForEach(merged, () =>
             Effect.sync(() => {
-              if (active === token) publish();
+              if (active === token) publishLocal();
             }),
           );
         });
@@ -149,38 +208,37 @@ export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
   const store = storeFor(runtime);
   const snapshot = useSyncExternalStore(store.subscribe, store.get, store.get);
 
-  const actions = useMemo<ConsoleActions>(() => {
-    const dispatchEffect = (program: Effect.Effect<ConsoleSnapshot, never, ConsoleServices>) => {
-      runtime.runSync(program);
-      store.publish();
-    };
-
-    return {
-      setPosture: (nextPosture) => dispatchEffect(switchVaultPosture(nextPosture)),
-      approveGrant: (grantId, preset) => dispatchEffect(approveGrantWithPreset(grantId, preset)),
-      issueGrant: (spec) => dispatchEffect(issueCustomGrant(spec)),
-      revokeGrant: (grantId) => dispatchEffect(revokeSingleGrant(grantId)),
-      killSwitch: () => dispatchEffect(triggerKillSwitch()),
+  const actions = useMemo<ConsoleActions>(
+    () => ({
+      setPosture: (nextPosture) => store.dispatch({ action: "setPosture", payload: { nextPosture } }),
+      approveGrant: (grantId, preset) => store.dispatch({ action: "approveGrant", payload: { grantId, preset } }),
+      issueGrant: (spec) => store.dispatch({ action: "issueGrant", payload: spec }),
+      revokeGrant: (grantId) => store.dispatch({ action: "revokeGrant", payload: { grantId } }),
+      killSwitch: () => store.dispatch({ action: "killSwitch" }),
       storeCredential: (credId, provider, secretToken) =>
-        dispatchEffect(storeIsolatedCredential(credId, provider, secretToken)),
-      configureMasterKey: (keyId, secretKey) => dispatchEffect(configureLocalMasterKey(keyId, secretKey)),
+        store.dispatch({ action: "storeCredential", payload: { credId, provider, secretToken } }),
+      configureMasterKey: (keyId, secretKey) =>
+        store.dispatch({ action: "configureMasterKey", payload: { keyId, secretKey } }),
       runQuery: (grantId, queryText, humanConfirmed) =>
-        dispatchEffect(runAuditedVaultQuery(grantId, queryText, humanConfirmed)),
-      dropFile: (input) => dispatchEffect(dropFileToVault(input)),
+        store.dispatch({ action: "runQuery", payload: { grantId, queryText, humanConfirmed } }),
+      dropFile: (input) => store.dispatch({ action: "dropFile", payload: input }),
       mergePerson: (sourcePersonId, targetPersonId) =>
-        dispatchEffect(mergeDuplicatePerson(sourcePersonId, targetPersonId)),
+        store.dispatch({ action: "mergePerson", payload: { sourcePersonId, targetPersonId } }),
       linkIdentity: (personId, namespace, handle) =>
-        dispatchEffect(linkPersonIdentity(personId, namespace, handle)),
-      setRunnerEnabled: (runnerId, isEnabled) => dispatchEffect(toggleDispatchRunner(runnerId, isEnabled)),
-      enqueueTask: (input) => dispatchEffect(enqueueDispatchTask(input)),
-      approveTask: (taskId) => dispatchEffect(approveDispatchTask(taskId)),
-      advanceTask: (taskId) => dispatchEffect(advanceDispatchTask(taskId)),
-      cancelTask: (taskId) => dispatchEffect(cancelDispatchTask(taskId)),
-      editCapsule: (capsuleId, nextPayloadJson) => dispatchEffect(editProjectionCapsule(capsuleId, nextPayloadJson)),
-      approveAndDispatch: (capsuleId) => dispatchEffect(approveAndDispatchCapsule(capsuleId)),
-      revokeCapsule: (capsuleId) => dispatchEffect(revokeProjectionCapsule(capsuleId)),
-    };
-  }, [runtime, store]);
+        store.dispatch({ action: "linkIdentity", payload: { personId, namespace, handle } }),
+      setRunnerEnabled: (runnerId, isEnabled) =>
+        store.dispatch({ action: "setRunnerEnabled", payload: { runnerId, isEnabled } }),
+      enqueueTask: (input) => store.dispatch({ action: "enqueueTask", payload: input }),
+      approveTask: (taskId) => store.dispatch({ action: "approveTask", payload: { taskId } }),
+      advanceTask: (taskId) => store.dispatch({ action: "advanceTask", payload: { taskId } }),
+      cancelTask: (taskId) => store.dispatch({ action: "cancelTask", payload: { taskId } }),
+      editCapsule: (capsuleId, nextPayloadJson) =>
+        store.dispatch({ action: "editCapsule", payload: { capsuleId, nextPayloadJson } }),
+      approveAndDispatch: (capsuleId) => store.dispatch({ action: "approveAndDispatch", payload: { capsuleId } }),
+      revokeCapsule: (capsuleId) => store.dispatch({ action: "revokeCapsule", payload: { capsuleId } }),
+    }),
+    [store],
+  );
 
   return { snapshot, actions };
 }

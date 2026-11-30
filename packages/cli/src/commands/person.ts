@@ -1,5 +1,6 @@
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 export const personCommand = defineCommand({
   name: "person",
@@ -22,7 +23,7 @@ export const personCommand = defineCommand({
     return withVaultStore(dataDir, async (store) => {
       switch (action) {
         case "list": {
-          const people = await runEffect(store.listPeople(false));
+          const people = await Effect.runPromise(store.listPeople(false));
           return {
             ok: true,
             data: { people },
@@ -37,8 +38,8 @@ export const personCommand = defineCommand({
           if (!personId || !displayName) {
             return { ok: false, message: "Provide --id <personId> [--name <displayName>]", exitCode: 2 };
           }
-          const person = await runEffect(store.addPerson({ personId, displayName }));
-          await runEffect(store.syncMarkdownMirror());
+          const person = await Effect.runPromise(store.addPerson({ personId, displayName }));
+          await Effect.runPromise(store.syncMarkdownMirror());
           return { ok: true, data: { person }, lines: [`Added person ${person.personId} (${person.displayName})`] };
         }
         case "link": {
@@ -48,8 +49,8 @@ export const personCommand = defineCommand({
           if (!personId || !namespace || !handle) {
             return { ok: false, message: "Provide --id <personId> --namespace <ns> --handle <handle>", exitCode: 2 };
           }
-          const person = await runEffect(store.linkIdentity({ personId, namespace, handle }));
-          await runEffect(store.syncMarkdownMirror());
+          const person = await Effect.runPromise(store.linkIdentity({ personId, namespace, handle }));
+          await Effect.runPromise(store.syncMarkdownMirror());
           return {
             ok: true,
             data: { person },
@@ -62,8 +63,8 @@ export const personCommand = defineCommand({
           if (!sourcePersonId || !targetPersonId) {
             return { ok: false, message: "Provide --from <sourcePersonId> --to <targetPersonId>", exitCode: 2 };
           }
-          const merged = await runEffect(store.mergePerson({ sourcePersonId, targetPersonId }));
-          await runEffect(store.syncMarkdownMirror());
+          const merged = await Effect.runPromise(store.mergePerson({ sourcePersonId, targetPersonId }));
+          await Effect.runPromise(store.syncMarkdownMirror());
           return {
             ok: true,
             data: { merged, retiredPersonId: sourcePersonId },
@@ -73,15 +74,15 @@ export const personCommand = defineCommand({
         case "timeline": {
           let personId: string | undefined = flags.id ?? positionals[1];
           if (!personId && flags.namespace && flags.handle) {
-            const resolved = await runEffect(store.resolvePersonByIdentity(flags.namespace, flags.handle));
+            const resolved = await Effect.runPromise(store.resolvePersonByIdentity(flags.namespace, flags.handle));
             personId = resolved?.personId;
           }
           if (!personId) {
             return { ok: false, message: "Provide --id <personId> or --namespace + --handle", exitCode: 2 };
           }
           const limit = flags.limit ? Number.parseInt(flags.limit, 10) || 50 : 50;
-          const person = await runEffect(store.getPerson(personId));
-          const items = await runEffect(store.getPersonTimeline(personId, limit));
+          const person = await Effect.runPromise(store.getPerson(personId));
+          const items = await Effect.runPromise(store.getPersonTimeline(personId, limit));
           return {
             ok: true,
             data: { person, items },

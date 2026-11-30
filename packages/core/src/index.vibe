@@ -5,22 +5,22 @@ export * as Projection from "../gen/projection.effect.vibe"
 export * as SyncSpec from "../gen/sync.effect.vibe"
 export * as Vault from "../gen/vault.effect.vibe"
 
+export {
+  ALL_STANDARD_SOURCES,
+  DEV_AND_FILE_SOURCES,
+  PERSONAL_COMMS_SOURCES,
+  attestProjectionText,
+  base64Decode,
+  base64Encode,
+  containsSecretText,
+  readVaultCursor,
+  scrubSecrets,
+  sha256Bytes,
+  sha256Hex,
+  slugify,
+  utf8Decode,
+  utf8Encode,
+  type RedactionResult,
+} from "./shared.vibe"
+
 export const NUBSTACK_VERSION = "0.1.0"
-
-export schema VaultPosture = "OpenVault" | "Compartments" | "Paranoid"
-
-export schema VaultSpaceKind = "personal-comms" | "dev" | "files" | "notes" | "restricted"
-
-export schema CoreDescriptor {
-  readonly name: string
-  readonly version: string
-  readonly defaultPosture: VaultPosture
-}
-
-export effect function describeCore(): CoreDescriptor!! {
-  return {
-    name: "@nubstack/core",
-    version: NUBSTACK_VERSION,
-    defaultPosture: "Compartments",
-  }
-}

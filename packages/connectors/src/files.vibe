@@ -1,16 +1,11 @@
 // spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
+import { base64Encode, scrubSecrets, sha256Hex, utf8Decode, type Vault } from "@nubstack/core"
 import {
   DEFAULT_SELF_DISPLAY_NAME,
   DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
   emptySkippedBatch,
-  encodeBlobBase64,
-  scrubSecrets,
-  sha256Hex,
-  type ConnectorError,
-  type ConnectorItemKind,
   type ConnectorManifest,
-  type ConnectorVaultSpace,
   type IngestContext,
   type NormalizedBlob,
   type NormalizedIngestBatch,
@@ -23,17 +18,6 @@ module node {
   import * as fs from "node:fs"
   import * as path from "node:path"
 
-  export interface WalkedFile {
-    readonly absolutePath: string
-    readonly logicalPath: string
-    readonly fileName: string
-    readonly extension: string
-    readonly byteSize: number
-    readonly mtimeUs: number
-    readonly mtimeMs: number
-    readonly bytes: Uint8Array
-  }
-
   /** @throws {never} */
   export function walkConfiguredRoots(
     roots: readonly string[],
@@ -42,10 +26,26 @@ module node {
     includeHidden: boolean,
   ): {
     readonly existingRoots: number
-    readonly files: readonly WalkedFile[]
+    readonly files: readonly {
+      readonly logicalPath: string
+      readonly fileName: string
+      readonly extension: string
+      readonly byteSize: number
+      readonly mtimeUs: number
+      readonly mtimeMs: number
+      readonly bytes: Uint8Array
+    }[]
   } {
     const ignoreSet = new Set(ignoreDirs)
-    const files: WalkedFile[] = []
+    const files: {
+      readonly logicalPath: string
+      readonly fileName: string
+      readonly extension: string
+      readonly byteSize: number
+      readonly mtimeUs: number
+      readonly mtimeMs: number
+      readonly bytes: Uint8Array
+    }[] = []
     let existingRoots = 0
     const useRootPrefix = roots.length > 1
 
@@ -85,7 +85,6 @@ module node {
         const mtimeUs = Math.max(1, Number(stat.mtimeNs / 1000n))
         const mtimeMs = Math.max(1, Number(stat.mtimeNs / 1000000n))
         files.push({
-          absolutePath: fullPath,
           logicalPath,
           fileName: entry.name,
           extension: path.extname(entry.name).toLowerCase(),
@@ -112,22 +111,19 @@ module node {
       visit(resolved, prefix, resolved)
     }
 
-    files.sort((a, b) => (a.mtimeUs !== b.mtimeUs ? a.mtimeUs - b.mtimeUs : a.logicalPath.localeCompare(b.logicalPath)))
+    files.sort((a, b) =>
+      a.mtimeUs !== b.mtimeUs ? a.mtimeUs - b.mtimeUs : a.logicalPath.localeCompare(b.logicalPath),
+    )
     return { existingRoots, files }
-  }
-
-  /** @throws {never} */
-  export function decodeUtf8Bytes(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("utf8")
   }
 }
 
-import { walkConfiguredRoots, decodeUtf8Bytes } from node
+import { walkConfiguredRoots } from node
 
 export interface FilesConnectorConfig {
   readonly roots: readonly string[]
   readonly sourceId?: string
-  readonly space?: ConnectorVaultSpace
+  readonly space?: Vault.VaultSpace
   readonly ignoreDirs?: readonly string[]
   readonly maxFileBytes?: number
   readonly includeHidden?: boolean
@@ -211,10 +207,6 @@ const CODE_EXTENSIONS = new Set([
   ".dfy",
 ])
 
-function detectMimeKind(extension: string): string {
-  return MIME_BY_EXTENSION[extension] ?? "application/octet-stream"
-}
-
 function isTextMime(mimeKind: string): boolean {
   return (
     mimeKind.startsWith("text/") ||
@@ -227,16 +219,11 @@ function isTextMime(mimeKind: string): boolean {
   )
 }
 
-function classifyFileSpace(extension: string, overrideSpace?: ConnectorVaultSpace): ConnectorVaultSpace {
+function classifyFileSpace(extension: string, overrideSpace?: Vault.VaultSpace): Vault.VaultSpace {
   if (overrideSpace) return overrideSpace
   if (NOTE_EXTENSIONS.has(extension)) return "Notes"
   if (CODE_EXTENSIONS.has(extension)) return "Dev"
   return "Files"
-}
-
-function classifyFileKind(extension: string): ConnectorItemKind {
-  if (NOTE_EXTENSIONS.has(extension)) return "NoteItem"
-  return "FileItem"
 }
 
 export const filesConnectorManifest: ConnectorManifest = createConnectorManifest({
@@ -270,17 +257,18 @@ export const filesConnectorManifest: ConnectorManifest = createConnectorManifest
 export effect function ingestLocalFiles(
   config: FilesConnectorConfig,
   context?: IngestContext,
-): NormalizedIngestBatch!ConnectorError {
+): NormalizedIngestBatch!! {
   const sourceId = config.sourceId ?? filesConnectorManifest.id
   const previousCursor = context?.cursor ?? 0
   const shouldScrub = context?.scrubSecrets ?? true
   const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
   const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
-  const ignoreDirs = config.ignoreDirs ?? DEFAULT_IGNORE_DIRS
-  const maxFileBytes = config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES
-  const includeHidden = config.includeHidden ?? false
-
-  const walked = walkConfiguredRoots(config.roots, ignoreDirs, maxFileBytes, includeHidden)
+  const walked = walkConfiguredRoots(
+    config.roots,
+    config.ignoreDirs ?? DEFAULT_IGNORE_DIRS,
+    config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
+    config.includeHidden ?? false,
+  )
   if (walked.existingRoots === 0) {
     return emptySkippedBatch(
       filesConnectorManifest.id,
@@ -304,33 +292,31 @@ export effect function ingestLocalFiles(
     const sourceSeq = file.mtimeUs > maxSeq ? file.mtimeUs : maxSeq + 1
     maxSeq = sourceSeq
 
-    const mimeKind = detectMimeKind(file.extension)
+    const mimeKind = MIME_BY_EXTENSION[file.extension] ?? "application/octet-stream"
     if (!blobByHash.has(sha256)) {
       blobByHash.set(sha256, {
         sha256,
         byteSize: file.byteSize,
         mimeKind,
         logicalPath: file.logicalPath,
-        contentBase64: encodeBlobBase64(file.bytes),
+        contentBase64: base64Encode(file.bytes),
       })
     }
 
     const rawBody = isTextMime(mimeKind)
-      ? decodeUtf8Bytes(file.bytes)
+      ? utf8Decode(file.bytes)
       : `Binary blob ${file.logicalPath} (${mimeKind}, ${String(file.byteSize)} bytes, sha256:${sha256.slice(0, 12)})`
     const scrubbed = shouldScrub
       ? scrubSecrets(rawBody)
       : { text: rawBody, redactedCount: 0, kinds: [] }
     const slashIndex = file.logicalPath.lastIndexOf("/")
     const folderPath = slashIndex >= 0 ? file.logicalPath.slice(0, slashIndex) : "."
-    const threadId = `files:${folderPath}`
-    const itemId = `files:${file.logicalPath}:${sha256.slice(0, 16)}`
 
     items.push({
-      itemId,
-      threadId,
+      itemId: `files:${file.logicalPath}:${sha256.slice(0, 16)}`,
+      threadId: `files:${folderPath}`,
       space: classifyFileSpace(file.extension, config.space),
-      kind: classifyFileKind(file.extension),
+      kind: NOTE_EXTENSIONS.has(file.extension) ? "NoteItem" : "FileItem",
       sourceId,
       sourceSeq,
       blobSha256: sha256,

@@ -1,15 +1,22 @@
 // spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"
-import { Dispatch, NUBSTACK_VERSION, Policy, Projection, SyncSpec, Vault } from "@nubstack/core"
 import {
+  Dispatch,
+  NUBSTACK_VERSION,
+  Policy,
+  Projection,
+  SyncSpec,
+  Vault,
   base64Decode,
   base64Encode,
+  sha256Hex,
+  slugify,
+  utf8Decode,
+  utf8Encode,
+} from "@nubstack/core"
+import {
   decryptWithMasterKey,
   encryptWithMasterKey,
   generateMasterKey,
-  sha256Hex,
-  sha256Text,
-  utf8Decode,
-  utf8Encode,
 } from "./crypto.vibe"
 import { type EmbeddingProvider, createEmbeddingProvider } from "./embeddings.vibe"
 import {
@@ -25,7 +32,6 @@ import {
   closeSqlite,
   makeDefaultOwnerId,
   openSqliteChecked,
-  slugifyName,
   sqliteCountRows,
   sqliteGetItem,
   sqliteGetPersonTimeline,
@@ -76,7 +82,7 @@ import {
   type VaultStats,
 } from "./types.vibe"
 
-export effect function defaultStorageLayout(dataDir: string): StorageLayout!! {
+export function defaultStorageLayout(dataDir: string): StorageLayout {
   return {
     dataDir,
     sqliteFilename: "nubstack.db",
@@ -590,7 +596,7 @@ function buildItemSearchOps(
     ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError) {
       const sourceId = input.sourceId ?? "nubstack:decisions"
       const currentSeq = try sqliteReadCursor(handle, sourceId)
-      const slug = slugifyName(input.title !== "" ? input.title : input.decisionId)
+      const slug = slugify(input.title !== "" ? input.title : input.decisionId)
       const logicalPath = `decisions/${slug}.md`
       const item = try ingestItem({
         itemId: input.decisionId,
@@ -615,7 +621,7 @@ function buildItemSearchOps(
     ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError) {
       const sourceId = input.sourceId ?? "nubstack:notes"
       const currentSeq = try sqliteReadCursor(handle, sourceId)
-      const slug = slugifyName(input.title !== "" ? input.title : input.noteId)
+      const slug = slugify(input.title !== "" ? input.title : input.noteId)
       const logicalPath = `notes/${slug}.md`
       const item = try ingestItem({
         itemId: input.noteId,
@@ -663,7 +669,7 @@ function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, key
           detail: "Master key must be a 64-character hex string",
         })
       }
-      const sealedCommitment = `sealed:${sha256Text(`${keyId}:${nextKey}`)}`
+      const sealedCommitment = `sealed:${sha256Hex(`${keyId}:${nextKey}`)}`
       try machines.policyMachine.send({
         type: "configureMasterKey",
         keyId,
@@ -697,7 +703,7 @@ function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, key
         try machines.policyMachine.send({
           type: "storeCredential",
           credId: input.credId,
-          secretToken: `sealed:${sha256Text(`${input.credId}:${box.tagHex}`)}`,
+          secretToken: `sealed:${sha256Hex(`${input.credId}:${box.tagHex}`)}`,
         })
       }
       const now = Date.now()
@@ -760,7 +766,7 @@ function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, key
 export effect function openVaultStore(
   options: OpenVaultOptions,
 ): VaultStoreHandle!(StorageError | LeaseHeldError) {
-  const layout = try defaultStorageLayout(options.dataDir)
+  const layout = defaultStorageLayout(options.dataDir)
   const ownerId = options.ownerId ?? makeDefaultOwnerId()
   const leaseTtlMs = options.leaseTtlMs ?? 60_000
   const handle = try openSqliteChecked(layout, ownerId, leaseTtlMs)

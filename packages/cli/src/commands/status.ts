@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { readNodeMetadata, resolveDataDir, runEffect, withVaultStore } from "../vault-context.ts";
+import { readNodeMetadata, resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 interface PackageSummary {
   readonly name: string;
@@ -139,9 +140,9 @@ export const statusCommand = defineCommand({
         vault = { dataDir, initialized: false };
       } else {
         vault = await withVaultStore(dataDir, async (store) => {
-          const stats = await runEffect(store.stats());
-          const policy = await runEffect(store.policyMachine.get());
-          const dispatch = await runEffect(store.dispatchMachine.get());
+          const stats = await Effect.runPromise(store.stats());
+          const policy = await Effect.runPromise(store.policyMachine.get());
+          const dispatch = await Effect.runPromise(store.dispatchMachine.get());
           return {
             dataDir,
             initialized: true,

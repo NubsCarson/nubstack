@@ -3,15 +3,13 @@ import { AgentIcon, AgentLink } from "agent-deeplinks/react";
 import { Button, Card, cn } from "@repo/ui";
 import { useState } from "react";
 
-interface LauncherTarget {
+const LAUNCHER_TARGETS: readonly {
   readonly id: AgentId;
   readonly label: string;
   readonly platform: Platform;
   readonly mode: "prompt" | "hermes-skill";
   readonly monochromeDark?: boolean;
-}
-
-const LAUNCHER_TARGETS: readonly LauncherTarget[] = [
+}[] = [
   { id: "antigravity", label: "Antigravity", platform: "desktop", mode: "prompt" },
   { id: "codex", label: "Codex", platform: "desktop", mode: "prompt", monochromeDark: true },
   { id: "claude-code", label: "Claude Code", platform: "desktop", mode: "prompt" },

@@ -10,16 +10,6 @@ module node {
   }
 
   /** @throws {never} */
-  export function sha256Hex(bytes: Uint8Array): string {
-    return crypto.createHash("sha256").update(bytes).digest("hex")
-  }
-
-  /** @throws {never} */
-  export function sha256Text(text: string): string {
-    return crypto.createHash("sha256").update(text, "utf8").digest("hex")
-  }
-
-  /** @throws {never} */
   export function randomMasterKeyHex(): string {
     return crypto.randomBytes(32).toString("hex")
   }
@@ -65,44 +55,17 @@ module node {
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()])
     return new Uint8Array(decrypted)
   }
-
-  /** @throws {never} */
-  export function utf8Encode(text: string): Uint8Array {
-    return new Uint8Array(Buffer.from(text, "utf8"))
-  }
-
-  /** @throws {never} */
-  export function utf8Decode(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("utf8")
-  }
-
-  /** @throws {never} */
-  export function base64Encode(bytes: Uint8Array): string {
-    return Buffer.from(bytes).toString("base64")
-  }
-
-  /** @throws {never} */
-  export function base64Decode(b64: string): Uint8Array {
-    return new Uint8Array(Buffer.from(b64, "base64"))
-  }
 }
 
 import {
   type AesGcmBox,
   aes256GcmDecrypt,
   aes256GcmEncrypt,
-  base64Decode,
-  base64Encode,
   deriveAesKey,
   randomMasterKeyHex,
-  sha256Hex,
-  sha256Text,
-  utf8Decode,
-  utf8Encode,
 } from node
 
 export type { AesGcmBox }
-export { base64Decode, base64Encode, randomMasterKeyHex, sha256Hex, sha256Text, utf8Decode, utf8Encode }
 
 export effect function encryptWithMasterKey(
   plaintext: Uint8Array,

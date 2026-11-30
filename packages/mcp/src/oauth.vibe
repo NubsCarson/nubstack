@@ -1,15 +1,19 @@
-import { Dispatch, Policy } from "@nubstack/core"
+import {
+  ALL_STANDARD_SOURCES,
+  DEV_AND_FILE_SOURCES,
+  Dispatch,
+  Policy,
+  sha256Hex,
+} from "@nubstack/core"
 import {
   escapeHtml,
-  nowEpochSeconds,
   parseFormUrlEncoded,
-  parseJsonSafe,
   randomOpaqueToken,
-  randomUuid,
+  readUtf8IfExists,
   sha256Base64Url,
-  sha256Hex,
-  stringifyJson,
   timingSafeEqualHex,
+  tryParseJsonRecord,
+  writeUtf8Atomic,
   type HttpResponseSpec,
   type RawHttpRequest,
 } from "./platform.ts"
@@ -61,22 +65,12 @@ export interface HashedTokenRecord {
   readonly rotated: boolean
 }
 
-export interface OAuthGrantApprovalInput {
-  readonly spaces?: readonly Policy.PolicySpace[]
-  readonly sources?: readonly string[]
-  readonly maxSensitivity?: Policy.Sensitivity
-  readonly trustedAgent?: boolean
-  readonly restrictedElevated?: boolean
-  readonly dispatchEnabled?: boolean
-  readonly allowedRunners?: readonly string[]
-  readonly ttlSeconds?: number
-}
-
 export interface OAuthStoreState {
   readonly clients: Map<string, RegisteredOAuthClient>
   readonly consents: Map<string, PendingConsentRequest>
   readonly authCodes: Map<string, AuthorizationCodeRecord>
   readonly tokens: Map<string, HashedTokenRecord>
+  readonly persist: () => void
 }
 
 export interface OAuthProtectedResourceMetadata {
@@ -108,32 +102,38 @@ export const SUPPORTED_OAUTH_SCOPES = [
   "dispatch:run",
 ] as const
 
-export const DEV_AND_FILE_SOURCES = [
-  "local-files",
-  "files",
-  "file-drop",
-  "notes",
-  "nubstack:notes",
-  "decisions",
-  "nubstack:decisions",
-  "mcp-upload",
-  "antigravity",
-  "codex",
-  "claude-code",
-  "dispatch-runner",
-] as const
-
-export const PERSONAL_COMMS_SOURCES = [
-  "imessage",
-  "discord",
-  "telegram",
-  "email",
-] as const
-
-export const ALL_STANDARD_SOURCES = [
-  ...DEV_AND_FILE_SOURCES,
-  ...PERSONAL_COMMS_SOURCES,
-] as const
+function loadPersistedOAuth(persistPath: string): {
+  readonly clients: Map<string, RegisteredOAuthClient>
+  readonly tokens: Map<string, HashedTokenRecord>
+} {
+  const clients = new Map<string, RegisteredOAuthClient>()
+  const tokens = new Map<string, HashedTokenRecord>()
+  const raw = readUtf8IfExists(persistPath)
+  if (!raw) {
+    return { clients, tokens }
+  }
+  const rec = tryParseJsonRecord(raw)
+  if (!rec) {
+    return { clients, tokens }
+  }
+  if (Array.isArray(rec.clients)) {
+    for (const entry of rec.clients) {
+      if (typeof entry === "object" && entry !== null && typeof (entry as { readonly clientId?: unknown }).clientId === "string") {
+        const client = entry as RegisteredOAuthClient
+        clients.set(client.clientId, client)
+      }
+    }
+  }
+  if (Array.isArray(rec.tokens)) {
+    for (const entry of rec.tokens) {
+      if (typeof entry === "object" && entry !== null && typeof (entry as { readonly tokenHash?: unknown }).tokenHash === "string") {
+        const token = entry as HashedTokenRecord
+        tokens.set(token.tokenHash, token)
+      }
+    }
+  }
+  return { clients, tokens }
+}
 
 export service OAuthServerStore {
   static readonly key = "@nubstack/mcp/OAuthServerStore"
@@ -141,12 +141,43 @@ export service OAuthServerStore {
   issueLocalBearerToken(grantId: string, actorId: string, scope: string, ttlSeconds?: number): { readonly accessToken: string; readonly tokenHash: string }!!
 }
 
-export effect function makeOAuthServerStore(): OAuthServerStore.Shape!! {
+export effect function makeOAuthServerStore(persistPath?: string): OAuthServerStore.Shape!! {
+  const loaded = persistPath
+    ? (Effect.try(() => loadPersistedOAuth(persistPath)) catch () => ({
+        clients: new Map<string, RegisteredOAuthClient>(),
+        tokens: new Map<string, HashedTokenRecord>(),
+      }))
+    : {
+        clients: new Map<string, RegisteredOAuthClient>(),
+        tokens: new Map<string, HashedTokenRecord>(),
+      }
+
+  const persist = () => {
+    if (!persistPath) {
+      return
+    }
+    const serialized = JSON.stringify(
+      {
+        version: 1,
+        clients: Array.from(loaded.clients.values()),
+        tokens: Array.from(loaded.tokens.values()),
+      },
+      null,
+      2,
+    )
+    try {
+      writeUtf8Atomic(persistPath, `${serialized}\n`)
+    } catch {
+      return
+    }
+  }
+
   const ref = try Ref.make<OAuthStoreState>({
-    clients: new Map(),
+    clients: loaded.clients,
     consents: new Map(),
     authCodes: new Map(),
-    tokens: new Map(),
+    tokens: loaded.tokens,
+    persist,
   })
   return {
     effect getState() {
@@ -155,9 +186,9 @@ export effect function makeOAuthServerStore(): OAuthServerStore.Shape!! {
     effect issueLocalBearerToken(grantId, actorId, scope, ttlSeconds = 86400) {
       const store = try Ref.get(ref)
       const accessToken = Effect.try(() => randomOpaqueToken(32)) catch () => `local-${grantId}`
-      const tokenHash = Effect.try(() => sha256Hex(accessToken)) catch () => accessToken
-      const now = Effect.try(() => nowEpochSeconds()) catch () => 1
-      const familyId = Effect.try(() => randomUuid()) catch () => grantId
+      const tokenHash = sha256Hex(accessToken)
+      const now = Math.floor(Date.now() / 1000)
+      const familyId = Effect.try(() => randomOpaqueToken(12)) catch () => grantId
       store.tokens.set(tokenHash, {
         tokenHash,
         tokenKind: "access",
@@ -170,13 +201,14 @@ export effect function makeOAuthServerStore(): OAuthServerStore.Shape!! {
         revoked: false,
         rotated: false,
       })
+      Effect.try(() => store.persist()) catch () => undefined
       return { accessToken, tokenHash }
     },
   }
 }
 
-export function oauthServerStoreLayer() {
-  return Layer.effect(OAuthServerStore, makeOAuthServerStore())
+export function oauthServerStoreLayer(persistPath?: string) {
+  return Layer.effect(OAuthServerStore, makeOAuthServerStore(persistPath))
 }
 
 export function buildProtectedResourceMetadata(issuer: string): OAuthProtectedResourceMetadata {
@@ -213,49 +245,26 @@ function jsonResponse(status: number, body: unknown, extraHeaders?: Readonly<Rec
       "cache-control": "no-store",
       ...(extraHeaders ?? {}),
     },
-    body: stringifyJson(body),
+    body: JSON.stringify(body),
   }
-}
-
-function parseScopesToDefaults(scopeStr: string): {
-  readonly spaces: readonly Policy.PolicySpace[]
-  readonly sources: readonly string[]
-  readonly maxSensitivity: Policy.Sensitivity
-  readonly dispatchEnabled: boolean
-} {
-  const parts = scopeStr.split(/\s+/).filter((s) => s.length > 0)
-  const spaces: Policy.PolicySpace[] = ["SpaceFiles", "SpaceNotes", "SpaceDev"]
-  const sources: string[] = [...DEV_AND_FILE_SOURCES]
-  let maxSensitivity: Policy.Sensitivity = "StandardLevel"
-  if (parts.includes("vault:personal")) {
-    spaces.push("SpacePersonalComms")
-    sources.push(...PERSONAL_COMMS_SOURCES)
-    maxSensitivity = "PersonalLevel"
-  }
-  const dispatchEnabled = parts.includes("dispatch:run")
-  return { spaces, sources, maxSensitivity, dispatchEnabled }
 }
 
 function parseBodyFields(request: RawHttpRequest): Readonly<Record<string, string>> {
   const contentType = (request.headers["content-type"] ?? "").toLowerCase()
   if (contentType.includes("application/json")) {
-    try {
-      const parsed = parseJsonSafe(request.rawBody)
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
-        const out: Record<string, string> = {}
-        for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
-          if (typeof v === "string") {
-            out[k] = v
-          } else if (typeof v === "boolean" || typeof v === "number") {
-            out[k] = String(v)
-          }
-        }
-        return out
-      }
-    } catch {
+    const parsed = tryParseJsonRecord(request.rawBody)
+    if (!parsed) {
       return {}
     }
-    return {}
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string") {
+        out[k] = v
+      } else if (typeof v === "boolean" || typeof v === "number") {
+        out[k] = String(v)
+      }
+    }
+    return out
   }
   return parseFormUrlEncoded(request.rawBody)
 }
@@ -336,6 +345,7 @@ effect function revokeGrantAcrossMachines(grantId: string) {
       store.tokens.set(hash, { ...record, revoked: true })
     }
   }
+  Effect.try(() => store.persist()) catch () => undefined
   const currentPolicy = try policy.get()
   if (Policy.canRevokeGrant(currentPolicy, grantId)) {
     policy.send({ type: "revokeGrant", grantId }) catch () => currentPolicy
@@ -347,11 +357,10 @@ effect function revokeGrantAcrossMachines(grantId: string) {
 }
 
 effect function handleOAuthRegister(store: OAuthStoreState, request: RawHttpRequest): HttpResponseSpec!! {
-  const parsed = Effect.try(() => parseJsonSafe(request.rawBody)) catch () => undefined
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  const obj = Effect.try(() => tryParseJsonRecord(request.rawBody)) catch () => undefined
+  if (!obj) {
     return jsonResponse(400, { error: "invalid_client_metadata", error_description: "Expected JSON object" })
   }
-  const obj = parsed as Record<string, unknown>
   const clientName = typeof obj.client_name === "string" && obj.client_name.trim().length > 0
     ? obj.client_name.trim()
     : "mcp-agent"
@@ -361,8 +370,8 @@ effect function handleOAuthRegister(store: OAuthStoreState, request: RawHttpRequ
   if (rawRedirects.length === 0) {
     return jsonResponse(400, { error: "invalid_redirect_uri", error_description: "At least one redirect_uri is required" })
   }
-  const clientId = `client-${(Effect.try(() => randomUuid()) catch () => "default").slice(0, 16)}`
-  const now = Effect.try(() => nowEpochSeconds()) catch () => 1
+  const clientId = `client-${(Effect.try(() => randomOpaqueToken(12)) catch () => "default").slice(0, 16)}`
+  const now = Math.floor(Date.now() / 1000)
   const scopes = typeof obj.scope === "string" && obj.scope.trim().length > 0
     ? obj.scope.trim().split(/\s+/)
     : ["vault:read", "vault:dev"]
@@ -374,6 +383,7 @@ effect function handleOAuthRegister(store: OAuthStoreState, request: RawHttpRequ
     createdAt: now,
   }
   store.clients.set(clientId, registered)
+  Effect.try(() => store.persist()) catch () => undefined
   return jsonResponse(201, {
     client_id: registered.clientId,
     client_name: registered.clientName,
@@ -410,8 +420,8 @@ effect function handleOAuthAuthorizeGet(store: OAuthStoreState, request: RawHttp
   }
 
   const csrfToken = Effect.try(() => randomOpaqueToken(24)) catch () => "csrf-token"
-  const csrfHash = Effect.try(() => sha256Hex(csrfToken)) catch () => csrfToken
-  const now = Effect.try(() => nowEpochSeconds()) catch () => 1
+  const csrfHash = sha256Hex(csrfToken)
+  const now = Math.floor(Date.now() / 1000)
   store.consents.set(csrfHash, {
     csrfHash,
     clientId,
@@ -426,24 +436,24 @@ effect function handleOAuthAuthorizeGet(store: OAuthStoreState, request: RawHttp
   })
 
   const policyState = try policy.get()
+  const htmlBody = Effect.try(() => renderConsentHtml({
+    csrfToken,
+    clientId,
+    clientName: client.clientName,
+    redirectUri,
+    state,
+    scope,
+    codeChallenge,
+    posture: policyState.posture,
+  })) catch () => ""
   return {
     status: 200,
     headers: {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
       "x-frame-options": "DENY",
-      "x-nubstack-consent-csrf": csrfToken,
     },
-    body: renderConsentHtml({
-      csrfToken,
-      clientId,
-      clientName: client.clientName,
-      redirectUri,
-      state,
-      scope,
-      codeChallenge,
-      posture: policyState.posture,
-    }),
+    body: htmlBody,
   }
 }
 
@@ -456,9 +466,9 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
   const decision = fields.decision ?? ""
   const preset = fields.preset ?? "dev"
   const allowedRunnersRaw = fields.allowed_runners ?? ""
-  const csrfHash = Effect.try(() => sha256Hex(csrfToken)) catch () => ""
+  const csrfHash = sha256Hex(csrfToken)
   const pending = store.consents.get(csrfHash)
-  const now = Effect.try(() => nowEpochSeconds()) catch () => 1
+  const now = Math.floor(Date.now() / 1000)
   if (!pending || pending.used || pending.expiresAt <= now) {
     return jsonResponse(403, {
       error: "access_denied",
@@ -482,7 +492,7 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
     }
   }
 
-  const scopeDefaults = parseScopesToDefaults(pending.scope)
+  const dispatchScopeRequested = pending.scope.split(/\s+/).includes("dispatch:run")
   const isPersonalPreset = preset === "personal"
   const spaces: Policy.PolicySpace[] = isPersonalPreset
     ? ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"]
@@ -491,7 +501,7 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
     ? [...ALL_STANDARD_SOURCES]
     : [...DEV_AND_FILE_SOURCES]
   const maxSensitivity: Policy.Sensitivity = isPersonalPreset ? "PersonalLevel" : "StandardLevel"
-  const grantId = `grant-${(Effect.try(() => randomUuid()) catch () => "1").slice(0, 12)}`
+  const grantId = `grant-${(Effect.try(() => randomOpaqueToken(9)) catch () => "1").slice(0, 12)}`
   const policyState = try policy.get()
   const expiresAt = policyState.clock + 86400
 
@@ -499,7 +509,7 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
     type: "requestGrant",
     grantId,
     actorId: pending.clientName,
-    trustedAgent: preset === "personal",
+    trustedAgent: isPersonalPreset,
     allowedSpaces: spaces,
     allowedSources: sources,
     maxSensitivity,
@@ -513,18 +523,18 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
   const allowedRunners = allowedRunnersRaw !== ""
     ? allowedRunnersRaw.split(",").map((r) => r.trim()).filter((r) => r.length > 0)
     : currentDispatch.runnerIds
-  if (scopeDefaults.dispatchEnabled || preset === "personal") {
+  if (dispatchScopeRequested || isPersonalPreset) {
     dispatch.send({
       type: "registerDispatchGrant",
       grantId,
-      trusted: preset === "personal",
+      trusted: isPersonalPreset,
       dispatchEnabled: true,
       allowedRunners,
     }) catch () => currentDispatch
   }
 
   const code = Effect.try(() => randomOpaqueToken(24)) catch () => `code-${grantId}`
-  const codeHash = Effect.try(() => sha256Hex(code)) catch () => code
+  const codeHash = sha256Hex(code)
   store.authCodes.set(codeHash, {
     codeHash,
     clientId: pending.clientId,
@@ -557,14 +567,14 @@ effect function handleOAuthToken(store: OAuthStoreState, request: RawHttpRequest
   const emptyFields: Readonly<Record<string, string>> = {}
   const fields = Effect.try(() => parseBodyFields(request)) catch () => emptyFields
   const grantType = fields.grant_type ?? ""
-  const now = Effect.try(() => nowEpochSeconds()) catch () => 1
+  const now = Math.floor(Date.now() / 1000)
 
   if (grantType === "authorization_code") {
     const code = fields.code ?? ""
     const clientId = fields.client_id ?? ""
     const redirectUri = fields.redirect_uri ?? ""
     const codeVerifier = fields.code_verifier ?? ""
-    const codeHash = Effect.try(() => sha256Hex(code)) catch () => ""
+    const codeHash = sha256Hex(code)
     const record = store.authCodes.get(codeHash)
     if (!record || record.used || record.expiresAt <= now) {
       return jsonResponse(400, { error: "invalid_grant", error_description: "Authorization code invalid, expired, or already used" })
@@ -586,9 +596,9 @@ effect function handleOAuthToken(store: OAuthStoreState, request: RawHttpRequest
 
     const accessToken = Effect.try(() => randomOpaqueToken(32)) catch () => `at-${record.grantId}`
     const refreshToken = Effect.try(() => randomOpaqueToken(32)) catch () => `rt-${record.grantId}`
-    const accessHash = Effect.try(() => sha256Hex(accessToken)) catch () => accessToken
-    const refreshHash = Effect.try(() => sha256Hex(refreshToken)) catch () => refreshToken
-    const familyId = Effect.try(() => randomUuid()) catch () => record.grantId
+    const accessHash = sha256Hex(accessToken)
+    const refreshHash = sha256Hex(refreshToken)
+    const familyId = Effect.try(() => randomOpaqueToken(12)) catch () => record.grantId
 
     store.tokens.set(accessHash, {
       tokenHash: accessHash,
@@ -614,6 +624,7 @@ effect function handleOAuthToken(store: OAuthStoreState, request: RawHttpRequest
       revoked: false,
       rotated: false,
     })
+    Effect.try(() => store.persist()) catch () => undefined
     return jsonResponse(200, {
       access_token: accessToken,
       token_type: "Bearer",
@@ -627,7 +638,7 @@ effect function handleOAuthToken(store: OAuthStoreState, request: RawHttpRequest
   if (grantType === "refresh_token") {
     const refreshToken = fields.refresh_token ?? ""
     const clientId = fields.client_id ?? ""
-    const refreshHash = Effect.try(() => sha256Hex(refreshToken)) catch () => ""
+    const refreshHash = sha256Hex(refreshToken)
     const record = store.tokens.get(refreshHash)
     if (!record || record.tokenKind !== "refresh") {
       return jsonResponse(400, { error: "invalid_grant", error_description: "Unknown refresh token" })
@@ -651,8 +662,8 @@ effect function handleOAuthToken(store: OAuthStoreState, request: RawHttpRequest
     store.tokens.set(refreshHash, { ...record, rotated: true, revoked: true })
     const nextAccess = Effect.try(() => randomOpaqueToken(32)) catch () => `at2-${record.grantId}`
     const nextRefresh = Effect.try(() => randomOpaqueToken(32)) catch () => `rt2-${record.grantId}`
-    const nextAccessHash = Effect.try(() => sha256Hex(nextAccess)) catch () => nextAccess
-    const nextRefreshHash = Effect.try(() => sha256Hex(nextRefresh)) catch () => nextRefresh
+    const nextAccessHash = sha256Hex(nextAccess)
+    const nextRefreshHash = sha256Hex(nextRefresh)
 
     store.tokens.set(nextAccessHash, {
       tokenHash: nextAccessHash,
@@ -678,6 +689,7 @@ effect function handleOAuthToken(store: OAuthStoreState, request: RawHttpRequest
       revoked: false,
       rotated: false,
     })
+    Effect.try(() => store.persist()) catch () => undefined
     return jsonResponse(200, {
       access_token: nextAccess,
       token_type: "Bearer",
@@ -696,7 +708,7 @@ effect function handleOAuthRevoke(store: OAuthStoreState, request: RawHttpReques
   const fields = Effect.try(() => parseBodyFields(request)) catch () => emptyFields
   const rawToken = fields.token ?? ""
   if (rawToken !== "") {
-    const tokenHash = Effect.try(() => sha256Hex(rawToken)) catch () => ""
+    const tokenHash = sha256Hex(rawToken)
     const record = store.tokens.get(tokenHash)
     if (record) {
       try revokeGrantAcrossMachines(record.grantId)
@@ -753,9 +765,9 @@ export effect function authenticateBearerHeader(
   const oauthStore = try OAuthServerStore
   const policy = try Policy.Machine
   const store = try oauthStore.getState()
-  const tokenHash = Effect.try(() => sha256Hex(rawToken)) catch () => ""
+  const tokenHash = sha256Hex(rawToken)
   const record = store.tokens.get(tokenHash)
-  const now = Effect.try(() => nowEpochSeconds()) catch () => 1
+  const now = Math.floor(Date.now() / 1000)
   if (!record || record.tokenKind !== "access" || record.revoked || record.expiresAt <= now) {
     return undefined
   }

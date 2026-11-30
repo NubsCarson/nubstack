@@ -5,8 +5,9 @@ import {
   makeStorageVaultBackend,
   type ProjectionPayload,
 } from "@nubstack/mcp";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, splitCsv, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
 
 export const projectionCommand = defineCommand({
   name: "projection",
@@ -27,10 +28,10 @@ export const projectionCommand = defineCommand({
     const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
 
     return withVaultStore(dataDir, async (store) => {
-      const backend = await runEffect(makeStorageVaultBackend(store));
+      const backend = await Effect.runPromise(makeStorageVaultBackend(store));
       switch (action) {
         case "list": {
-          const state = await runEffect(store.projectionMachine.get());
+          const state = await Effect.runPromise(store.projectionMachine.get());
           return {
             ok: true,
             data: { capsules: state.capsules, dispatchedReceipts: state.dispatchedReceipts },
@@ -54,10 +55,10 @@ export const projectionCommand = defineCommand({
             ...(flags.city ? { cityRegion: flags.city } : {}),
           };
           const scrub = attestProjectionPayload(payload);
-          const contentHash = await runEffect(hashProjectionPayload(targetApp, kind, payload));
-          const current = await runEffect(store.projectionMachine.get());
+          const contentHash = hashProjectionPayload(targetApp, kind, payload);
+          const current = await Effect.runPromise(store.projectionMachine.get());
           const next = current.capsuleIds.includes(capsuleId)
-            ? await runEffect(
+            ? await Effect.runPromise(
                 store.projectionMachine.send({
                   type: "editDraft",
                   capsuleId,
@@ -65,7 +66,7 @@ export const projectionCommand = defineCommand({
                   scrub,
                 }),
               )
-            : await runEffect(
+            : await Effect.runPromise(
                 store.projectionMachine.send({
                   type: "draftCapsule",
                   capsuleId,
@@ -75,7 +76,7 @@ export const projectionCommand = defineCommand({
                   scrub,
                 }),
               );
-          await runEffect(
+          await Effect.runPromise(
             backend.saveProjectionDraft({
               capsuleId,
               targetApp,
@@ -97,12 +98,12 @@ export const projectionCommand = defineCommand({
           if (!capsuleId) {
             return { ok: false, message: "Provide --id <capsuleId>", exitCode: 2 };
           }
-          const state = await runEffect(store.projectionMachine.get());
+          const state = await Effect.runPromise(store.projectionMachine.get());
           if (!state.capsuleIds.includes(capsuleId)) {
             return { ok: false, message: `Capsule "${capsuleId}" not found`, exitCode: 1 };
           }
           const capsule = Projection.findCapsule(state.capsules, capsuleId);
-          const draft = await runEffect(backend.getProjectionDraft(capsuleId));
+          const draft = await Effect.runPromise(backend.getProjectionDraft(capsuleId));
           return {
             ok: true,
             data: { capsule, payload: draft?.payload },
@@ -115,7 +116,7 @@ export const projectionCommand = defineCommand({
           if (!capsuleId || !previewedHash) {
             return { ok: false, message: "Provide --id <capsuleId> --hash <exactContentHash>", exitCode: 2 };
           }
-          const next = await runEffect(
+          const next = await Effect.runPromise(
             store.projectionMachine.send({ type: "approveCapsule", capsuleId, previewedHash }),
           );
           const capsule = Projection.findCapsule(next.capsules, capsuleId);
@@ -130,7 +131,7 @@ export const projectionCommand = defineCommand({
           if (!capsuleId) {
             return { ok: false, message: "Provide --id <capsuleId>", exitCode: 2 };
           }
-          const next = await runEffect(store.projectionMachine.send({ type: "dispatchCapsule", capsuleId }));
+          const next = await Effect.runPromise(store.projectionMachine.send({ type: "dispatchCapsule", capsuleId }));
           const capsule = Projection.findCapsule(next.capsules, capsuleId);
           const receipt = next.dispatchedReceipts.find((r) => r.capsuleId === capsuleId);
           return {
@@ -144,7 +145,7 @@ export const projectionCommand = defineCommand({
           if (!capsuleId) {
             return { ok: false, message: "Provide --id <capsuleId>", exitCode: 2 };
           }
-          const next = await runEffect(store.projectionMachine.send({ type: "revokeCapsule", capsuleId }));
+          const next = await Effect.runPromise(store.projectionMachine.send({ type: "revokeCapsule", capsuleId }));
           const capsule = Projection.findCapsule(next.capsules, capsuleId);
           return {
             ok: true,

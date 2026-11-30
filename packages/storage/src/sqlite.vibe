@@ -21,7 +21,7 @@ module node {
   import * as os from "node:os"
   import * as path from "node:path"
   import { DatabaseSync, type SQLInputValue } from "node:sqlite"
-  import { type Policy, type Vault } from "@nubstack/core"
+  import { type Policy, type Vault, slugify } from "@nubstack/core"
   import { cosineSimilarity, decodeFloat32Vector, encodeFloat32Vector } from "./embeddings.vibe"
   import {
     type AuditEntryRecord,
@@ -455,15 +455,6 @@ module node {
     }))
   }
 
-  /** @throws {never} */
-  export function slugifyName(input: string): string {
-    const cleaned = input
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-    return cleaned !== "" ? cleaned.slice(0, 80) : "item"
-  }
-
   function rowToItem(row: Record<string, unknown>): ItemRecord {
     return {
       itemId: String(row["item_id"]),
@@ -820,7 +811,7 @@ module node {
     displayName: string,
     notes: string,
   ): void {
-    const slug = slugifyName(displayName !== "" ? displayName : personId)
+    const slug = slugify(displayName !== "" ? displayName : personId, "item", 80)
     handle.db
       .prepare(
         `INSERT INTO people (person_id, display_name, slug, retired, merged_into, notes, updated_at)
@@ -1217,7 +1208,6 @@ import {
   removeMirrorFile,
   resolvePersonByIdentityRow,
   saveMachineStateJson,
-  slugifyName,
   upsertCursorRow,
   upsertEmbeddingRow,
   upsertItemRow,
@@ -1230,7 +1220,6 @@ export {
   LATEST_SCHEMA_VERSION,
   closeSqlite,
   makeDefaultOwnerId,
-  slugifyName,
   type RawBlobMeta,
   type RawSecretRow,
   type SqliteHandle,

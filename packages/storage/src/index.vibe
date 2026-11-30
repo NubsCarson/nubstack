@@ -7,16 +7,9 @@ export {
 } from "./errors.vibe"
 
 export {
-  base64Decode,
-  base64Encode,
   decryptWithMasterKey,
   encryptWithMasterKey,
   generateMasterKey,
-  randomMasterKeyHex,
-  sha256Hex,
-  sha256Text,
-  utf8Decode,
-  utf8Encode,
   type AesGcmBox,
 } from "./crypto.vibe"
 
@@ -29,7 +22,7 @@ export {
   type EmbeddingProvider,
 } from "./embeddings.vibe"
 
-export { LATEST_SCHEMA_VERSION, slugifyName } from "./sqlite.vibe"
+export { LATEST_SCHEMA_VERSION } from "./sqlite.vibe"
 
 export {
   OpenVaultOptions,

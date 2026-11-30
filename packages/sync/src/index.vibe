@@ -37,18 +37,12 @@ export {
 } from "./capsule.vibe"
 
 export {
-  BlossomTransport,
-  HttpBlindRelayTransport,
-  S3BlindTransport,
-  SyncEngineDescriptor,
   SyncTransportKind,
-  TinyCloudSyncAdapter,
   createBlindRelayHandler,
   createBlossomTransport,
   createHttpBlindRelayTransport,
   createS3BlindTransport,
   createTinyCloudSyncTransport,
-  describeSyncEngine,
   signAwsSigV4Request,
   startBlindRelayServer,
   type AwsSigV4Input,

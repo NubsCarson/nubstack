@@ -81,6 +81,15 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
                 <span aria-hidden className={cn("size-2 rounded-sm", postureIndicator)} />
                 {snapshot.policy.posture} · v{snapshot.version}
               </output>
+              <span
+                aria-label="Console connection mode"
+                className={cn(
+                  "rounded-sm px-2 py-0.5 font-mono text-xs",
+                  snapshot.mode === "live" ? "bg-ok/15 text-ok" : "bg-muted text-muted-foreground",
+                )}
+              >
+                {snapshot.mode === "live" ? "Live Node" : "Sandbox Mode"}
+              </span>
             </div>
           </div>
 

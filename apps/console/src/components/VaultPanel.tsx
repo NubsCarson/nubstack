@@ -1,4 +1,4 @@
-import { Policy } from "@nubstack/core";
+import { CoreSpec, Policy, utf8Encode } from "@nubstack/core";
 import {
   Alert,
   Button,
@@ -16,12 +16,27 @@ import {
   cn,
 } from "@repo/ui";
 import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
-import { ALL_VAULT_SOURCES, vaultSpaceToPolicySpace, type ConsoleSnapshot } from "../runtime.vibe";
+import type { ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
+
+const FILTER_SOURCES = [
+  "all",
+  "files",
+  "notes",
+  "imessage",
+  "discord",
+  "telegram",
+  "email",
+  "antigravity",
+  "codex",
+  "claude-code",
+] as const;
 
 const SOURCE_LABELS: Readonly<Record<string, string>> = {
   all: "All Sources",
   files: "Files",
+  "local-files": "Local Files",
+  "file-drop": "File Drop",
   notes: "Notes",
   imessage: "iMessage",
   discord: "Discord",
@@ -31,10 +46,6 @@ const SOURCE_LABELS: Readonly<Record<string, string>> = {
   codex: "Codex",
   "claude-code": "Claude Code",
 };
-
-function encodeUtf8(text: string): number[] {
-  return Array.from(new TextEncoder().encode(text));
-}
 
 export interface VaultPanelProps {
   readonly snapshot: ConsoleSnapshot;
@@ -246,7 +257,7 @@ function FileDropCard({ snapshot, actions }: VaultPanelProps) {
     actions.dropFile({
       fileName,
       mimeKind: "text/markdown",
-      bytes: encodeUtf8(cleanBody),
+      bytes: Array.from(utf8Encode(cleanBody)),
       snippet: cleanBody,
       space: "Notes",
       kind: "NoteItem",
@@ -414,7 +425,7 @@ export function VaultPanel({ snapshot, actions }: VaultPanelProps) {
           </div>
 
           <div className="flex flex-wrap gap-1.5">
-            {["all", ...ALL_VAULT_SOURCES].map((src) => (
+            {FILTER_SOURCES.map((src) => (
               <Button
                 key={src}
                 type="button"
@@ -459,7 +470,7 @@ export function VaultPanel({ snapshot, actions }: VaultPanelProps) {
                     const author = metadata.people[item.authorPersonId];
                     const candidate: Policy.QueryCandidate = {
                       itemId: item.itemId,
-                      space: vaultSpaceToPolicySpace(item.space),
+                      space: CoreSpec.policySpaceOf(item.space),
                       sourceId: item.sourceId,
                       sensitivity: meta?.sensitivity ?? "StandardLevel",
                     };

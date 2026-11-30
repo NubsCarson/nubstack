@@ -1,22 +1,25 @@
-import { Dispatch, Policy, Projection, Vault } from "@nubstack/core"
-import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
 import {
-  byteLengthUtf8,
-  decodeBase64ToBytes,
-  decodeBase64ToUtf8,
-  encodeUtf8ToBase64,
-  nowIsoString,
-  randomUuid,
-  sha256BytesHex,
+  CoreSpec,
+  Dispatch,
+  Policy,
+  Projection,
+  Vault,
+  base64Decode,
+  base64Encode,
+  containsSecretText,
+  readVaultCursor,
+  scrubSecrets,
   sha256Hex,
-  stringifyJson,
-} from "./platform.ts"
+  slugify,
+  utf8Decode,
+  utf8Encode,
+} from "@nubstack/core"
+import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
+import { randomOpaqueToken } from "./platform.ts"
 import {
   attestProjectionPayload,
-  containsSecretText,
   hashProjectionPayload,
   isMcpToolName,
-  scrubSecretsFromText,
   validateToolArguments,
   type McpToolName,
   type ProjectionPayload,
@@ -100,26 +103,6 @@ export interface VaultSearchFilter {
   readonly since?: string
   readonly until?: string
   readonly limit: number
-}
-
-export interface McpVaultBackendShape {
-  searchItems(filter: VaultSearchFilter): readonly StoredVaultItem[]!!
-  getThreadItems(threadId: string, limit: number): readonly StoredVaultItem[]!!
-  getPersonItems(personId: string, limit: number): readonly StoredVaultItem[]!!
-  getRecentSessions(sources: readonly string[] | undefined, limit: number): readonly StoredVaultItem[]!!
-  listAllItems(): readonly StoredVaultItem[]!!
-  putBlobData(blob: StoredBlob): StoredBlob!!
-  getBlobData(sha256: string): (StoredBlob | undefined)!!
-  putItemRecord(item: StoredVaultItem): StoredVaultItem!!
-  upsertPersonProfile(profile: StoredPersonProfile): StoredPersonProfile!!
-  getPersonProfile(personId: string): (StoredPersonProfile | undefined)!!
-  listPersonProfiles(): readonly StoredPersonProfile[]!!
-  saveProjectionDraft(draft: StoredProjectionDraft): StoredProjectionDraft!!
-  getProjectionDraft(capsuleId: string): (StoredProjectionDraft | undefined)!!
-  listProjectionDrafts(): readonly StoredProjectionDraft[]!!
-  saveDispatchPayload(payload: StoredDispatchPayload): StoredDispatchPayload!!
-  getDispatchPayload(taskId: string): (StoredDispatchPayload | undefined)!!
-  updateDispatchResult(taskId: string, output: string | undefined, error: string | undefined): (StoredDispatchPayload | undefined)!!
 }
 
 export service McpVaultBackend {
@@ -320,7 +303,7 @@ export effect function makeInMemoryVaultBackend(): McpVaultBackend.Shape!! {
         ...existing,
         ...(output !== undefined ? { output } : {}),
         ...(error !== undefined ? { error } : {}),
-        completedAt: Effect.try(() => nowIsoString()) catch () => existing.createdAt,
+        completedAt: new Date().toISOString(),
       }
       store.dispatchPayloads.set(taskId, updated)
       return updated
@@ -330,34 +313,6 @@ export effect function makeInMemoryVaultBackend(): McpVaultBackend.Shape!! {
 
 export function inMemoryVaultBackendLayer() {
   return Layer.effect(McpVaultBackend, makeInMemoryVaultBackend())
-}
-
-export function vaultSpaceToPolicySpace(space: Vault.VaultSpace): Policy.PolicySpace {
-  return match (space) {
-    when "PersonalComms": "SpacePersonalComms";
-    when "Dev": "SpaceDev";
-    when "Files": "SpaceFiles";
-    when "Notes": "SpaceNotes";
-    when "Restricted": "SpaceRestricted";
-  }
-}
-
-export function policySpaceToVaultSpace(space: Policy.PolicySpace): Vault.VaultSpace {
-  return match (space) {
-    when "SpacePersonalComms": "PersonalComms";
-    when "SpaceDev": "Dev";
-    when "SpaceFiles": "Files";
-    when "SpaceNotes": "Notes";
-    when "SpaceRestricted": "Restricted";
-  }
-}
-
-export function vaultPostureToDispatchPosture(posture: Policy.VaultPosture): Dispatch.DispatchPosture {
-  return match (posture) {
-    when "OpenVault": "DispatchOpenVault";
-    when "Compartments": "DispatchCompartments";
-    when "Paranoid": "DispatchParanoid";
-  }
 }
 
 export interface McpCallContext {
@@ -382,14 +337,14 @@ export effect function makeHumanConfirmationStore(): HumanConfirmationStore.Shap
   const ref = try Ref.make<Map<string, HumanConfirmationEntry>>(new Map())
   return {
     effect issue(grantId) {
-      const raw = Effect.try(() => randomUuid()) catch () => `confirm-${grantId}`
-      const hash = Effect.try(() => sha256Hex(raw)) catch () => raw
+      const raw = Effect.try(() => randomOpaqueToken(24)) catch () => `confirm-${grantId}`
+      const hash = sha256Hex(raw)
       const store = try Ref.get(ref)
       store.set(hash, { tokenHash: hash, grantId, used: false })
       return raw
     },
     effect consume(grantId, rawToken) {
-      const hash = Effect.try(() => sha256Hex(rawToken)) catch () => ""
+      const hash = sha256Hex(rawToken)
       if (hash === "") {
         return false
       }
@@ -406,6 +361,23 @@ export effect function makeHumanConfirmationStore(): HumanConfirmationStore.Shap
 
 export function humanConfirmationLayer() {
   return Layer.effect(HumanConfirmationStore, makeHumanConfirmationStore())
+}
+
+export effect function captureMcpLayer() {
+  const vault = try Vault.Machine
+  const policy = try Policy.Machine
+  const projection = try Projection.Machine
+  const dispatch = try Dispatch.Machine
+  const backend = try McpVaultBackend
+  const confirmations = try HumanConfirmationStore
+  return Layer.mergeAll(
+    Layer.succeed(Vault.Machine, vault),
+    Layer.succeed(Policy.Machine, policy),
+    Layer.succeed(Projection.Machine, projection),
+    Layer.succeed(Dispatch.Machine, dispatch),
+    Layer.succeed(McpVaultBackend, backend),
+    Layer.succeed(HumanConfirmationStore, confirmations),
+  )
 }
 
 export interface SeedItemInput {
@@ -430,11 +402,12 @@ export effect function seedVaultItem(input: SeedItemInput) {
   const vault = try Vault.Machine
   const backend = try McpVaultBackend
   const contentText = input.body
-  const contentBase64 = Effect.try(() => encodeUtf8ToBase64(contentText)) catch () => ""
-  const sha256 = Effect.try(() => sha256Hex(contentText)) catch () => input.itemId
-  const byteSize = Effect.try(() => byteLengthUtf8(contentText)) catch () => contentText.length
+  const contentBytes = utf8Encode(contentText)
+  const contentBase64 = base64Encode(contentBytes)
+  const sha256 = sha256Hex(contentBytes)
+  const byteSize = contentBytes.length
   const mimeType = input.mimeType ?? "text/plain"
-  const createdAt = input.createdAt ?? (Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z")
+  const createdAt = input.createdAt ?? new Date().toISOString()
 
   try backend.putBlobData({
     sha256,
@@ -515,7 +488,7 @@ effect function authorizeAndAuditCandidates(
   if (!confirmed && confirmationToken !== undefined) {
     confirmed = try confirmations.consume(ctx.grantId, confirmationToken)
   }
-  const queryHash = Effect.try(() => sha256Hex(`${ctx.grantId}:${queryLabel}`)) catch () => queryLabel
+  const queryHash = sha256Hex(`${ctx.grantId}:${queryLabel}`)
   const nextState = (policy.send({
     type: "executeQuery",
     grantId: ctx.grantId,
@@ -540,7 +513,7 @@ effect function authorizeAndAuditCandidates(
 function toQueryCandidate(item: StoredVaultItem): Policy.QueryCandidate {
   return {
     itemId: item.itemId,
-    space: vaultSpaceToPolicySpace(item.space),
+    space: CoreSpec.policySpaceOf(item.space),
     sourceId: item.sourceId,
     sensitivity: item.sensitivity,
   }
@@ -723,7 +696,7 @@ effect function handleVaultReadTools(
       }
       const sources = vaultState.connectorSources.map((sourceId) => ({
         sourceId,
-        cursor: vaultState.cursors[`$${sourceId}`] ?? vaultState.cursors[sourceId] ?? 0,
+        cursor: readVaultCursor(vaultState.cursors, sourceId),
         permittedItemCount: counts.get(sourceId) ?? 0,
         readOnly: true,
       }))
@@ -762,7 +735,7 @@ effect function handleVaultWriteTools(
       }
       const writeCandidate: Policy.QueryCandidate = {
         itemId: `write:${filePath}`,
-        space: vaultSpaceToPolicySpace(space),
+        space: CoreSpec.policySpaceOf(space),
         sourceId: "mcp-upload",
         sensitivity: "StandardLevel",
       }
@@ -774,15 +747,13 @@ effect function handleVaultWriteTools(
         })
       }
 
-      const contentBase64 = hasB64
-        ? String(args.contentBase64)
-        : (Effect.try(() => encodeUtf8ToBase64(String(args.contentText))) catch () => "")
-      const bytes = Effect.try(() => decodeBase64ToBytes(contentBase64)) catch () => new Uint8Array(0)
-      const sha256 = Effect.try(() => sha256BytesHex(bytes)) catch () => ""
+      const bytes = hasB64 ? base64Decode(String(args.contentBase64)) : utf8Encode(String(args.contentText))
+      const contentBase64 = hasB64 ? String(args.contentBase64) : base64Encode(bytes)
+      const sha256 = sha256Hex(bytes)
       const textPreview = hasText
         ? String(args.contentText)
         : (mimeType.startsWith("text/") || mimeType === "application/json"
-          ? (Effect.try(() => decodeBase64ToUtf8(contentBase64)) catch () => "")
+          ? utf8Decode(bytes)
           : `[binary ${mimeType} ${String(bytes.length)} bytes]`)
       if (containsSecretText(textPreview)) {
         throw new McpToolError({
@@ -794,7 +765,7 @@ effect function handleVaultWriteTools(
       const itemId = `file-${sha256.slice(0, 16)}`
       const threadId = `files:${filePath}`
       const vaultState = try vault.get()
-      const currentSeq = (vaultState.cursors["$mcp-upload"] ?? vaultState.cursors["mcp-upload"] ?? 0) + 1
+      const currentSeq = readVaultCursor(vaultState.cursors, "mcp-upload") + 1
 
       try backend.putBlobData({
         sha256,
@@ -826,7 +797,7 @@ effect function handleVaultWriteTools(
         vault.send({ type: "addPerson", personId: authorPersonId }) catch () => afterActorWrite
       }
 
-      const createdAt = Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z"
+      const createdAt = new Date().toISOString()
       try backend.putItemRecord({
         itemId,
         threadId,
@@ -880,7 +851,7 @@ effect function handleVaultWriteTools(
 
       const writeCandidate: Policy.QueryCandidate = {
         itemId: `decision:${title}`,
-        space: vaultSpaceToPolicySpace(space),
+        space: CoreSpec.policySpaceOf(space),
         sourceId: "decisions",
         sensitivity: "StandardLevel",
       }
@@ -901,12 +872,12 @@ effect function handleVaultWriteTools(
           message: "Blocked secret material from being pinned as a decision",
         })
       }
-      const sha256 = Effect.try(() => sha256Hex(markdown)) catch () => ""
+      const sha256 = sha256Hex(markdown)
       const itemId = `decision-${sha256.slice(0, 16)}`
-      const slug = title.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || itemId
+      const slug = slugify(title, itemId)
       const mirrorPath = `decisions/${slug}.md`
       const vaultState = try vault.get()
-      const nextSeq = (vaultState.cursors["$decisions"] ?? vaultState.cursors["decisions"] ?? 0) + 1
+      const nextSeq = readVaultCursor(vaultState.cursors, "decisions") + 1
       const stored = try seedVaultItem({
         itemId,
         threadId,
@@ -956,7 +927,7 @@ effect function handleProjectionTools(
         ...(typeof rawPayload.cityRegion === "string" ? { cityRegion: rawPayload.cityRegion } : {}),
       }
       const scrub = attestProjectionPayload(payload)
-      const contentHash = try hashProjectionPayload(targetApp, kind, payload)
+      const contentHash = hashProjectionPayload(targetApp, kind, payload)
       const currentProj = try projection.get()
       const exists = currentProj.capsuleIds.includes(capsuleId)
       const nextProj = exists
@@ -987,7 +958,7 @@ effect function handleProjectionTools(
             })
           })
       const capsule = Projection.findCapsule(nextProj.capsules, capsuleId)
-      const updatedAt = Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z"
+      const updatedAt = new Date().toISOString()
       try backend.saveProjectionDraft({
         capsuleId,
         targetApp,
@@ -1086,7 +1057,7 @@ effect function handleDispatchTools(
       }
       const taskId = typeof args.taskId === "string"
         ? args.taskId
-        : `task-${(Effect.try(() => randomUuid()) catch () => idempotencyKey).slice(0, 12)}`
+        : `task-${(Effect.try(() => randomOpaqueToken(9)) catch () => idempotencyKey).slice(0, 12)}`
       const nextDispatch = (dispatch.send({
         type: "enqueueTask",
         taskId,
@@ -1101,10 +1072,10 @@ effect function handleDispatchTools(
           details: { posture: err.state.posture, targetRunnerId, workspace },
         })
       })
-      const createdAt = Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z"
+      const createdAt = new Date().toISOString()
       try backend.saveDispatchPayload({
         taskId,
-        prompt: scrubSecretsFromText(prompt),
+        prompt: scrubSecrets(prompt).text,
         workspace,
         targetRunnerId,
         createdAt,
@@ -1203,9 +1174,8 @@ export effect function executeMcpToolAsCallResult(
 ) {
   return effect {
     const result = try executeMcpTool(ctx, rawName, rawArgs)
-    const text = Effect.try(() => stringifyJson(result, true)) catch () => "{}"
     return {
-      content: [{ type: "text" as const, text }],
+      content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
       isError: false,
     }
   } catch (err) => ({
@@ -1231,7 +1201,7 @@ export effect function syncPolicyAndDispatchPosture(nextPosture: Policy.VaultPos
   const policy = try Policy.Machine
   const dispatch = try Dispatch.Machine
   const policyState = try policy.send({ type: "setPosture", nextPosture })
-  const targetDispatchPosture = vaultPostureToDispatchPosture(nextPosture)
+  const targetDispatchPosture = CoreSpec.dispatchPostureOf(nextPosture)
   const currentDispatch = try dispatch.get()
   const dispatchState = currentDispatch.posture === targetDispatchPosture
     ? currentDispatch

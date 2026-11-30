@@ -1,12 +1,13 @@
 // spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware"; spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"; spec/sync/index.md, "Story: Merge out-of-order and duplicated peer capsules deterministically"
 import { assert, describe, it } from "@effect/vitest"
+import { utf8Encode } from "@nubstack/core"
 import {
-  BlossomTransport,
-  HttpBlindRelayTransport,
-  S3BlindTransport,
   SyncSpec,
-  TinyCloudSyncAdapter,
+  createBlossomTransport,
+  createHttpBlindRelayTransport,
+  createS3BlindTransport,
   createSyncNode,
+  createTinyCloudSyncTransport,
   decodeDidKeyEd25519,
   generateDeviceIdentity,
   issueUcan,
@@ -22,11 +23,6 @@ import {
 module node {
   import * as http from "node:http"
   import { type AddressInfo } from "node:net"
-
-  /** @throws {never} */
-  export function utf8(text: string): Uint8Array {
-    return new Uint8Array(Buffer.from(text, "utf8"))
-  }
 
   /** @throws {Error} */
   export function startMockS3AndBlossomServer(): Promise<{
@@ -140,7 +136,7 @@ module node {
   }
 }
 
-import { startMockS3AndBlossomServer, utf8 } from node
+import { startMockS3AndBlossomServer } from node
 
 effect function makeMemorySyncMachine(): SyncSpec.Machine.Shape!! {
   provide SyncSpec.machine() {
@@ -158,7 +154,7 @@ describe("@nubstack/sync whole-journey suite", () => {
         const phone = try generateDeviceIdentity("PhoneDevice")
 
         const rawPub = try decodeDidKeyEd25519(mac.did)
-        const payload = utf8("nubstack-did-proof-challenge")
+        const payload = utf8Encode("nubstack-did-proof-challenge")
         const sig = try signDidBytes(mac, payload)
         const verified = try verifyDidSignature(mac.did, payload, sig)
         const wrongDeviceVerified = try verifyDidSignature(vps.did, payload, sig)
@@ -283,12 +279,12 @@ describe("@nubstack/sync whole-journey suite", () => {
               knownPeers: [toPublicDeviceKey(macId), toPublicDeviceKey(vpsId)],
             })
 
-            const macTransport = HttpBlindRelayTransport({
+            const macTransport = createHttpBlindRelayTransport({
               relayId: relayServer.relayId,
               baseUrl: relayServer.url,
               authToken: macRelayToken,
             })
-            const vpsTransport = HttpBlindRelayTransport({
+            const vpsTransport = createHttpBlindRelayTransport({
               relayId: relayServer.relayId,
               baseUrl: relayServer.url,
               authToken: vpsRelayToken,
@@ -408,7 +404,7 @@ describe("@nubstack/sync whole-journey suite", () => {
               capabilities: [{ with: "relay/capsules", can: "sync/*" }],
               expiresAtSec: nowSec + 3600,
             })
-            const phoneTransport = HttpBlindRelayTransport({
+            const phoneTransport = createHttpBlindRelayTransport({
               relayId: relayServer.relayId,
               baseUrl: relayServer.url,
               authToken: phoneRelayToken,
@@ -442,7 +438,7 @@ describe("@nubstack/sync whole-journey suite", () => {
               operations: [{ op: "note", key: "relay-test", value: "ciphertext-everywhere" }],
             })
 
-            const s3 = S3BlindTransport({
+            const s3 = createS3BlindTransport({
               relayId: "r2-blind",
               endpoint: mockServer.url,
               bucket: "s3-bucket",
@@ -465,7 +461,7 @@ describe("@nubstack/sync whole-journey suite", () => {
             const s3Plain = try openDeltaCapsule(vpsId, s3Fetched!)
             try Effect.try(() => assert.strictEqual(s3Plain.operations[0]?.op, "note"))
 
-            const blossom = BlossomTransport({
+            const blossom = createBlossomTransport({
               relayId: "blossom-relay",
               baseUrl: `${mockServer.url}/blossom`,
               pubkeyHex: macId.ed25519PublicKeyHex,
@@ -484,7 +480,7 @@ describe("@nubstack/sync whole-journey suite", () => {
             try Effect.try(() => assert.strictEqual(bPlain.vaultId, "vault:multi-transport"))
 
             const memoryTc = new Map<string, string>()
-            const tinyCloud = TinyCloudSyncAdapter({
+            const tinyCloud = createTinyCloudSyncTransport({
               relayId: "tinycloud-optional",
               client: {
                 put: async (key, body) => {

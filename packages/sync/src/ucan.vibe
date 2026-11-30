@@ -1,13 +1,12 @@
 // spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware"
+import { sha256Hex, utf8Encode } from "@nubstack/core"
 import { type CryptoError, UcanError } from "./errors.vibe"
 import {
   type DeviceKeypair,
   fromBase64UrlNode,
   randomBytesNode,
-  sha256HexNode,
   signDidBytes,
   toBase64UrlNode,
-  utf8BytesNode,
   verifyDidSignature,
 } from "./identity.vibe"
 
@@ -119,7 +118,7 @@ function parseUcanPayloadRaw(parsed: unknown): UcanPayload | undefined {
 
 export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): string!CryptoError {
   const headerB64 = toBase64UrlNode(JSON.stringify({ alg: "EdDSA", typ: "JWT", ucv: "0.10.0" }))
-  const nonce = input.nonce ?? sha256HexNode(randomBytesNode(16)).slice(0, 24)
+  const nonce = input.nonce ?? sha256Hex(randomBytesNode(16)).slice(0, 24)
   const payload: UcanPayload = {
     v: "0.10.0",
     iss: issuer.did,
@@ -132,101 +131,103 @@ export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): 
   }
   const payloadB64 = toBase64UrlNode(JSON.stringify(payload))
   const signingInput = `${headerB64}.${payloadB64}`
-  const sig = try signDidBytes(issuer, utf8BytesNode(signingInput))
+  const sig = try signDidBytes(issuer, utf8Encode(signingInput))
   return `${signingInput}.${sig}`
 }
 
-effect function verifyUcanDepth(
-  token: string,
-  options: VerifyUcanOptions,
-  depth: number,
-): UcanPayload!UcanError {
-  if (depth > 8) {
-    throw new UcanError({ reason: "proof_depth", detail: "UCAN delegation chain exceeded max depth" })
-  }
-  const parts = token.split(".")
-  if (parts.length !== 3) {
-    throw new UcanError({ reason: "malformed", detail: "UCAN token must have 3 dot-separated segments" })
-  }
-  const headerB64 = parts[0] ?? ""
-  const payloadB64 = parts[1] ?? ""
-  const sigB64 = parts[2] ?? ""
-  const decodedPayloadStr = try Effect.try({
-    try: () => fromBase64UrlNode(payloadB64),
-    catch: () => new UcanError({ reason: "malformed", detail: "Invalid base64url payload" }),
-  })
-  const parsedUnknown = try Effect.try({
-    try: () => JSON.parse(decodedPayloadStr) as unknown,
-    catch: () => new UcanError({ reason: "malformed", detail: "Invalid JSON payload" }),
-  })
-  const payload = parseUcanPayloadRaw(parsedUnknown)
-  if (payload === undefined) {
-    throw new UcanError({ reason: "malformed", detail: "UCAN payload failed schema validation" })
-  }
-  if ((options.revokedNonces ?? []).includes(payload.nnc)) {
-    throw new UcanError({ reason: "revoked", detail: `UCAN nonce ${payload.nnc} is revoked` })
-  }
-  if ((options.revokedDids ?? []).includes(payload.iss)) {
-    throw new UcanError({ reason: "revoked_issuer", detail: `Issuer DID ${payload.iss} is revoked` })
-  }
-  if (payload.exp <= options.nowSec) {
-    throw new UcanError({ reason: "expired", detail: `UCAN expired at ${payload.exp}` })
-  }
-  if (payload.nbf !== undefined && payload.nbf > options.nowSec) {
-    throw new UcanError({ reason: "not_yet_valid", detail: `UCAN not valid before ${payload.nbf}` })
-  }
-  if (options.expectedAudienceDid !== undefined && payload.aud !== options.expectedAudienceDid) {
-    throw new UcanError({
-      reason: "audience_mismatch",
-      detail: `Expected audience ${options.expectedAudienceDid}, got ${payload.aud}`,
-    })
-  }
-  const signingInput = utf8BytesNode(`${headerB64}.${payloadB64}`)
-  const validSig = verifyDidSignature(payload.iss, signingInput, sigB64) catch effect (err) => {
-    throw new UcanError({ reason: "invalid_signature", detail: err.detail })
-  }
-  if (!validSig) {
-    throw new UcanError({ reason: "invalid_signature", detail: "Ed25519 signature verification failed" })
-  }
-  if (payload.prf.length > 0) {
-    const parentCaps: UcanCapability[] = []
-    for (const parentToken of payload.prf) {
-      const parent = try verifyUcanDepth(
-        parentToken,
-        {
-          nowSec: options.nowSec,
-          expectedAudienceDid: payload.iss,
-          revokedNonces: options.revokedNonces,
-          revokedDids: options.revokedDids,
-        },
-        depth + 1,
-      )
-      if (payload.exp > parent.exp) {
-        throw new UcanError({
-          reason: "attenuation_violation",
-          detail: "Delegated UCAN expiration exceeds parent UCAN expiration",
-        })
-      }
-      parentCaps.push(...parent.att)
-    }
-    for (const cap of payload.att) {
-      if (!capabilityAttenuatedBy(parentCaps, cap)) {
-        throw new UcanError({
-          reason: "attenuation_violation",
-          detail: `Delegated capability ${cap.with}:${cap.can} not granted by parent proofs`,
-        })
-      }
-    }
-  }
-  if (options.requiredCapability !== undefined && !capabilityAttenuatedBy(payload.att, options.requiredCapability)) {
-    throw new UcanError({
-      reason: "insufficient_capability",
-      detail: `Missing capability ${options.requiredCapability.with}:${options.requiredCapability.can}`,
-    })
-  }
-  return payload
-}
-
 export effect function verifyUcan(token: string, options: VerifyUcanOptions): UcanPayload!UcanError {
-  return try verifyUcanDepth(token, options, 0)
+  effect function verifyAtDepth(
+    currentToken: string,
+    currentOptions: VerifyUcanOptions,
+    depth: number,
+  ): UcanPayload!UcanError {
+    if (depth > 8) {
+      throw new UcanError({ reason: "proof_depth", detail: "UCAN delegation chain exceeded max depth" })
+    }
+    const parts = currentToken.split(".")
+    if (parts.length !== 3) {
+      throw new UcanError({ reason: "malformed", detail: "UCAN token must have 3 dot-separated segments" })
+    }
+    const headerB64 = parts[0] ?? ""
+    const payloadB64 = parts[1] ?? ""
+    const sigB64 = parts[2] ?? ""
+    const decodedPayloadStr = try Effect.try({
+      try: () => fromBase64UrlNode(payloadB64),
+      catch: () => new UcanError({ reason: "malformed", detail: "Invalid base64url payload" }),
+    })
+    const parsedUnknown = try Effect.try({
+      try: () => JSON.parse(decodedPayloadStr) as unknown,
+      catch: () => new UcanError({ reason: "malformed", detail: "Invalid JSON payload" }),
+    })
+    const payload = parseUcanPayloadRaw(parsedUnknown)
+    if (payload === undefined) {
+      throw new UcanError({ reason: "malformed", detail: "UCAN payload failed schema validation" })
+    }
+    if ((currentOptions.revokedNonces ?? []).includes(payload.nnc)) {
+      throw new UcanError({ reason: "revoked", detail: `UCAN nonce ${payload.nnc} is revoked` })
+    }
+    if ((currentOptions.revokedDids ?? []).includes(payload.iss)) {
+      throw new UcanError({ reason: "revoked_issuer", detail: `Issuer DID ${payload.iss} is revoked` })
+    }
+    if (payload.exp <= currentOptions.nowSec) {
+      throw new UcanError({ reason: "expired", detail: `UCAN expired at ${payload.exp}` })
+    }
+    if (payload.nbf !== undefined && payload.nbf > currentOptions.nowSec) {
+      throw new UcanError({ reason: "not_yet_valid", detail: `UCAN not valid before ${payload.nbf}` })
+    }
+    if (currentOptions.expectedAudienceDid !== undefined && payload.aud !== currentOptions.expectedAudienceDid) {
+      throw new UcanError({
+        reason: "audience_mismatch",
+        detail: `Expected audience ${currentOptions.expectedAudienceDid}, got ${payload.aud}`,
+      })
+    }
+    const signingInput = utf8Encode(`${headerB64}.${payloadB64}`)
+    const validSig = verifyDidSignature(payload.iss, signingInput, sigB64) catch effect (err) => {
+      throw new UcanError({ reason: "invalid_signature", detail: err.detail })
+    }
+    if (!validSig) {
+      throw new UcanError({ reason: "invalid_signature", detail: "Ed25519 signature verification failed" })
+    }
+    if (payload.prf.length > 0) {
+      const parentCaps: UcanCapability[] = []
+      for (const parentToken of payload.prf) {
+        const parent = try verifyAtDepth(
+          parentToken,
+          {
+            nowSec: currentOptions.nowSec,
+            expectedAudienceDid: payload.iss,
+            revokedNonces: currentOptions.revokedNonces,
+            revokedDids: currentOptions.revokedDids,
+          },
+          depth + 1,
+        )
+        if (payload.exp > parent.exp) {
+          throw new UcanError({
+            reason: "attenuation_violation",
+            detail: "Delegated UCAN expiration exceeds parent UCAN expiration",
+          })
+        }
+        parentCaps.push(...parent.att)
+      }
+      for (const cap of payload.att) {
+        if (!capabilityAttenuatedBy(parentCaps, cap)) {
+          throw new UcanError({
+            reason: "attenuation_violation",
+            detail: `Delegated capability ${cap.with}:${cap.can} not granted by parent proofs`,
+          })
+        }
+      }
+    }
+    if (
+      currentOptions.requiredCapability !== undefined &&
+      !capabilityAttenuatedBy(payload.att, currentOptions.requiredCapability)
+    ) {
+      throw new UcanError({
+        reason: "insufficient_capability",
+        detail: `Missing capability ${currentOptions.requiredCapability.with}:${currentOptions.requiredCapability.can}`,
+      })
+    }
+    return payload
+  }
+  return try verifyAtDepth(token, options, 0)
 }

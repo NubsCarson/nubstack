@@ -9,11 +9,11 @@ import {
   ingestTelegram,
   type NormalizedIngestBatch,
 } from "@nubstack/connectors";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import {
   applyConnectorBatchToStore,
   resolveDataDir,
-  runEffect,
   withVaultStore,
   type AppliedBatchSummary,
 } from "../vault-context.ts";
@@ -47,56 +47,56 @@ async function pollSingleSource(
 ): Promise<NormalizedIngestBatch> {
   switch (source) {
     case "files":
-      return runEffect(
+      return Effect.runPromise(
         ingestLocalFiles(
           { roots: targetPath ? [targetPath] : [] },
           { cursor },
         ),
       );
     case "antigravity":
-      return runEffect(
+      return Effect.runPromise(
         ingestAntigravity(
           targetPath ? { brainDir: targetPath } : {},
           { cursor },
         ),
       );
     case "codex":
-      return runEffect(
+      return Effect.runPromise(
         ingestCodex(
           targetPath ? { sessionsDir: targetPath } : {},
           { cursor },
         ),
       );
     case "claude-code":
-      return runEffect(
+      return Effect.runPromise(
         ingestClaudeCode(
           targetPath ? { projectsDir: targetPath } : {},
           { cursor },
         ),
       );
     case "imessage":
-      return runEffect(
+      return Effect.runPromise(
         ingestImessage(
           targetPath ? { dbPath: targetPath } : {},
           { cursor },
         ),
       );
     case "discord":
-      return runEffect(
+      return Effect.runPromise(
         ingestDiscord(
           targetPath ? { exportPaths: [targetPath] } : {},
           { cursor },
         ),
       );
     case "telegram":
-      return runEffect(
+      return Effect.runPromise(
         ingestTelegram(
           targetPath ? { exportPaths: [targetPath] } : {},
           { cursor },
         ),
       );
     case "email":
-      return runEffect(
+      return Effect.runPromise(
         ingestEmail(
           targetPath ? { paths: [targetPath] } : {},
           { cursor },
@@ -131,12 +131,12 @@ export const ingestCommand = defineCommand({
     const results = await withVaultStore(dataDir, async (store) => {
       const summaries: AppliedBatchSummary[] = [];
       for (const src of sourcesToRun) {
-        const cursor = await runEffect(store.getCursor(canonicalSourceId(src)));
+        const cursor = await Effect.runPromise(store.getCursor(canonicalSourceId(src)));
         const batch = await pollSingleSource(src, cursor, flags.path);
         const applied = await applyConnectorBatchToStore(store, batch);
         summaries.push(applied);
       }
-      await runEffect(store.syncMarkdownMirror());
+      await Effect.runPromise(store.syncMarkdownMirror());
       return summaries;
     });
 

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { Dispatch, Policy, SyncSpec } from "@nubstack/core";
+import { slugify, type Policy, type SyncSpec } from "@nubstack/core";
 import type { NormalizedIngestBatch } from "@nubstack/connectors";
 import { openVaultStore, type VaultStoreHandle } from "@nubstack/storage";
 import {
@@ -29,20 +29,16 @@ export function resolveDataDir(flagValue: string | undefined, cwd: string): stri
   return path.isAbsolute(raw) ? raw : path.resolve(cwd, raw);
 }
 
-export function nodeMetaPath(dataDir: string): string {
-  return path.join(dataDir, "node.json");
-}
-
-export function masterKeyPath(dataDir: string): string {
-  return path.join(dataDir, ".master.key");
-}
-
-export function envelopesPath(dataDir: string): string {
-  return path.join(dataDir, "sync-envelopes.json");
+function writePrivateAtomic(filePath: string, content: string): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tempPath = `${filePath}.tmp-${String(process.pid)}-${String(Date.now())}`;
+  fs.writeFileSync(tempPath, content, { encoding: "utf8", mode: 0o600 });
+  fs.chmodSync(tempPath, 0o600);
+  fs.renameSync(tempPath, filePath);
 }
 
 export function readPersistedMasterKey(dataDir: string): string | undefined {
-  const file = masterKeyPath(dataDir);
+  const file = path.join(dataDir, ".master.key");
   if (!fs.existsSync(file)) {
     return undefined;
   }
@@ -51,14 +47,11 @@ export function readPersistedMasterKey(dataDir: string): string | undefined {
 }
 
 export function writePersistedMasterKey(dataDir: string, masterKeyHex: string): void {
-  fs.mkdirSync(dataDir, { recursive: true });
-  const file = masterKeyPath(dataDir);
-  fs.writeFileSync(file, `${masterKeyHex.trim()}\n`, { encoding: "utf8", mode: 0o600 });
-  fs.chmodSync(file, 0o600);
+  writePrivateAtomic(path.join(dataDir, ".master.key"), `${masterKeyHex.trim()}\n`);
 }
 
 export function readNodeMetadata(dataDir: string): NodeMetadata | undefined {
-  const file = nodeMetaPath(dataDir);
+  const file = path.join(dataDir, "node.json");
   if (!fs.existsSync(file)) {
     return undefined;
   }
@@ -70,14 +63,11 @@ export function readNodeMetadata(dataDir: string): NodeMetadata | undefined {
 }
 
 export function writeNodeMetadata(dataDir: string, meta: NodeMetadata): void {
-  fs.mkdirSync(dataDir, { recursive: true });
-  const file = nodeMetaPath(dataDir);
-  fs.writeFileSync(file, `${JSON.stringify(meta, null, 2)}\n`, { encoding: "utf8", mode: 0o600 });
-  fs.chmodSync(file, 0o600);
+  writePrivateAtomic(path.join(dataDir, "node.json"), `${JSON.stringify(meta, null, 2)}\n`);
 }
 
 export function readStoredEnvelopes(dataDir: string): readonly SealedCapsuleEnvelope[] {
-  const file = envelopesPath(dataDir);
+  const file = path.join(dataDir, "sync-envelopes.json");
   if (!fs.existsSync(file)) {
     return [];
   }
@@ -92,7 +82,11 @@ export function appendStoredEnvelope(dataDir: string, envelope: SealedCapsuleEnv
   const current = readStoredEnvelopes(dataDir);
   const filtered = current.filter((entry) => entry.sha256 !== envelope.sha256);
   fs.mkdirSync(dataDir, { recursive: true });
-  fs.writeFileSync(envelopesPath(dataDir), `${JSON.stringify([...filtered, envelope], null, 2)}\n`, "utf8");
+  fs.writeFileSync(
+    path.join(dataDir, "sync-envelopes.json"),
+    `${JSON.stringify([...filtered, envelope], null, 2)}\n`,
+    "utf8",
+  );
 }
 
 export function mapCliPlatform(raw: string | undefined): SyncSpec.DevicePlatform {
@@ -144,28 +138,13 @@ export function parseVaultPosture(raw: string | undefined): Policy.VaultPosture 
   }
 }
 
-export function mapPostureToDispatch(posture: Policy.VaultPosture): Dispatch.DispatchPosture {
-  switch (posture) {
-    case "OpenVault":
-      return "DispatchOpenVault";
-    case "Compartments":
-      return "DispatchCompartments";
-    case "Paranoid":
-      return "DispatchParanoid";
-  }
-}
-
-export async function runEffect<A, E>(eff: Effect.Effect<A, E>): Promise<A> {
-  return Effect.runPromise(eff);
-}
-
 export async function withVaultStore<T>(
   dataDir: string,
   fn: (store: VaultStoreHandle) => Promise<T>,
   masterKeyHex?: string,
 ): Promise<T> {
   const effectiveKey = masterKeyHex ?? process.env.NUBSTACK_MASTER_KEY ?? readPersistedMasterKey(dataDir);
-  const store = await runEffect(
+  const store = await Effect.runPromise(
     openVaultStore({
       dataDir,
       ...(effectiveKey !== undefined && effectiveKey.length > 0 ? { masterKeyHex: effectiveKey } : {}),
@@ -174,7 +153,7 @@ export async function withVaultStore<T>(
   try {
     return await fn(store);
   } finally {
-    await runEffect(store.close());
+    await Effect.runPromise(store.close());
   }
 }
 
@@ -189,9 +168,9 @@ export async function ensureNodeIdentity(
     return existing;
   }
   const targetPlatform = platform ?? mapCliPlatform(undefined);
-  const identity = await runEffect(generateDeviceIdentity(targetPlatform));
+  const identity = await Effect.runPromise(generateDeviceIdentity(targetPlatform));
   const created: NodeMetadata = {
-    vaultId: vaultId ?? `vault-${os.hostname().toLowerCase().replace(/[^a-z0-9]+/g, "-")}`,
+    vaultId: vaultId ?? `vault-${slugify(os.hostname())}`,
     deviceName: deviceName ?? os.hostname(),
     platform: targetPlatform,
     identity,
@@ -217,7 +196,7 @@ export async function applyConnectorBatchToStore(
   let blobsStored = 0;
   for (const blob of batch.blobs) {
     const bytes = new Uint8Array(Buffer.from(blob.contentBase64, "base64"));
-    await runEffect(
+    await Effect.runPromise(
       store.putBlob({
         bytes,
         mimeKind: blob.mimeKind,
@@ -229,9 +208,9 @@ export async function applyConnectorBatchToStore(
 
   let peopleAdded = 0;
   for (const person of batch.people) {
-    const existing = await runEffect(store.getPerson(person.personId));
+    const existing = await Effect.runPromise(store.getPerson(person.personId));
     if (!existing) {
-      await runEffect(
+      await Effect.runPromise(
         store.addPerson({
           personId: person.personId,
           displayName: person.displayName,
@@ -243,13 +222,13 @@ export async function applyConnectorBatchToStore(
 
   let identitiesLinked = 0;
   for (const identity of batch.identities) {
-    const resolved = await runEffect(store.resolvePersonByIdentity(identity.namespace, identity.handle));
+    const resolved = await Effect.runPromise(store.resolvePersonByIdentity(identity.namespace, identity.handle));
     if (!resolved) {
-      const targetPerson = await runEffect(store.getPerson(identity.personId));
+      const targetPerson = await Effect.runPromise(store.getPerson(identity.personId));
       if (!targetPerson) {
-        await runEffect(store.addPerson({ personId: identity.personId, displayName: identity.personId }));
+        await Effect.runPromise(store.addPerson({ personId: identity.personId, displayName: identity.personId }));
       }
-      await runEffect(
+      await Effect.runPromise(
         store.linkIdentity({
           namespace: identity.namespace,
           handle: identity.handle,
@@ -262,16 +241,16 @@ export async function applyConnectorBatchToStore(
 
   let itemsIngested = 0;
   for (const item of batch.items) {
-    const existing = await runEffect(store.getItem(item.itemId));
+    const existing = await Effect.runPromise(store.getItem(item.itemId));
     if (existing) {
       continue;
     }
     const authorPersonId = item.authorPersonId.trim().length > 0 ? item.authorPersonId.trim() : "unknown-sender";
-    const author = await runEffect(store.getPerson(authorPersonId));
+    const author = await Effect.runPromise(store.getPerson(authorPersonId));
     if (!author) {
-      await runEffect(store.addPerson({ personId: authorPersonId, displayName: authorPersonId }));
+      await Effect.runPromise(store.addPerson({ personId: authorPersonId, displayName: authorPersonId }));
     }
-    await runEffect(
+    await Effect.runPromise(
       store.ingestItem({
         itemId: item.itemId,
         threadId: item.threadId,
@@ -292,9 +271,9 @@ export async function applyConnectorBatchToStore(
     itemsIngested += 1;
   }
 
-  const currentCursor = await runEffect(store.getCursor(batch.sourceId));
+  const currentCursor = await Effect.runPromise(store.getCursor(batch.sourceId));
   if (batch.nextCursor > currentCursor) {
-    await runEffect(store.advanceCursor(batch.sourceId, batch.nextCursor));
+    await Effect.runPromise(store.advanceCursor(batch.sourceId, batch.nextCursor));
   }
 
   return {

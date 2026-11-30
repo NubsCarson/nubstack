@@ -1,14 +1,13 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
+import { scrubSecrets, utf8Decode } from "@nubstack/core"
 import {
   DEFAULT_SELF_DISPLAY_NAME,
   DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
   emptySkippedBatch,
-  getHomeDirectory,
   normalizeImessageHandle,
+  resolveHomeSubpath,
   resolvePersonIdentity,
-  scrubSecrets,
-  type ConnectorError,
   type ConnectorManifest,
   type IngestContext,
   type NormalizedIdentity,
@@ -18,71 +17,45 @@ import {
   type ReadOnlyConnector,
 } from "./registry.vibe"
 
-module node {
-  import * as fs from "node:fs"
-  import * as path from "node:path"
-  import { DatabaseSync } from "node:sqlite"
-
-  export interface ImessageRow {
-    readonly rowid: number
-    readonly guid: string
-    readonly text: string
-    readonly attributedBody: Uint8Array | null
-    readonly isFromMe: number
-    readonly rawDate: string
-    readonly service: string
-    readonly handleId: string
-    readonly chatGuid: string
-    readonly chatIdentifier: string
-    readonly chatDisplayName: string
-  }
+module pure {
+  export const COCOA_EPOCH_MS = 978307200000
 
   /** @throws {never} */
-  export function parseCocoaToUnixMs(rawDate: number | bigint | string, cocoaEpochMs: number): number {
+  export function cocoaDateToUnixMs(rawDate: number | bigint | string): number {
     if (typeof rawDate === "bigint") {
       if (rawDate === 0n) return 0
       const abs = rawDate < 0n ? -rawDate : rawDate
-      if (abs > 100000000000000n) return Number(rawDate / 1000000n) + cocoaEpochMs
-      if (abs > 100000000000n) return Number(rawDate) + cocoaEpochMs
-      return Number(rawDate) * 1000 + cocoaEpochMs
+      if (abs > 100000000000000n) return Number(rawDate / 1000000n) + COCOA_EPOCH_MS
+      if (abs > 100000000000n) return Number(rawDate) + COCOA_EPOCH_MS
+      return Number(rawDate) * 1000 + COCOA_EPOCH_MS
     }
     if (typeof rawDate === "string") {
       const trimmed = rawDate.trim()
       if (trimmed.length === 0 || trimmed === "0") return 0
       if (/^-?\d+$/.test(trimmed)) {
         try {
-          return parseCocoaToUnixMs(BigInt(trimmed), cocoaEpochMs)
+          return cocoaDateToUnixMs(BigInt(trimmed))
         } catch {
           return 0
         }
       }
-      const parsedNum = Number(trimmed)
-      return parseCocoaToUnixMs(parsedNum, cocoaEpochMs)
+      return cocoaDateToUnixMs(Number(trimmed))
     }
     if (!Number.isFinite(rawDate) || rawDate === 0) return 0
     const magnitude = Math.abs(rawDate)
-    if (magnitude > 1e14) return Math.floor(rawDate / 1000000) + cocoaEpochMs
-    if (magnitude > 1e11) return Math.floor(rawDate) + cocoaEpochMs
-    return Math.floor(rawDate * 1000) + cocoaEpochMs
+    if (magnitude > 1e14) return Math.floor(rawDate / 1000000) + COCOA_EPOCH_MS
+    if (magnitude > 1e11) return Math.floor(rawDate) + COCOA_EPOCH_MS
+    return Math.floor(rawDate * 1000) + COCOA_EPOCH_MS
   }
+}
 
-  /** @throws {never} */
-  export function joinDefaultImessageDbPath(homeDir: string): string {
-    return path.join(homeDir, "Library", "Messages", "chat.db")
-  }
+import { COCOA_EPOCH_MS, cocoaDateToUnixMs } from pure
+export { COCOA_EPOCH_MS, cocoaDateToUnixMs }
 
-  /** @throws {never} */
-  export function extractTextFromAttributedBody(blob: Uint8Array | null): string {
-    if (!blob || blob.byteLength === 0) return ""
-    const decoded = Buffer.from(blob).toString("utf8")
-    const nsStringIndex = decoded.indexOf("NSString")
-    if (nsStringIndex >= 0) {
-      const tail = decoded.slice(nsStringIndex + 8)
-      const cleaned = tail.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s+/g, " ").trim()
-      if (cleaned.length > 0) return cleaned
-    }
-    return decoded.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s+/g, " ").trim()
-  }
+module node {
+  import * as fs from "node:fs"
+  import * as path from "node:path"
+  import { DatabaseSync } from "node:sqlite"
 
   /** @throws {never} */
   export function queryImessageRowsReadOnly(
@@ -92,7 +65,19 @@ module node {
   ): {
     readonly ok: boolean
     readonly reason: string
-    readonly rows: readonly ImessageRow[]
+    readonly rows: readonly {
+      readonly rowid: number
+      readonly guid: string
+      readonly text: string
+      readonly attributedBody: Uint8Array | null
+      readonly isFromMe: number
+      readonly rawDate: string
+      readonly service: string
+      readonly handleId: string
+      readonly chatGuid: string
+      readonly chatIdentifier: string
+      readonly chatDisplayName: string
+    }[]
   } {
     const resolved = path.resolve(dbPath)
     if (!fs.existsSync(resolved)) {
@@ -122,9 +107,20 @@ module node {
         ORDER BY m.ROWID ASC
         LIMIT ?
       `
-      const statement = db.prepare(sql)
-      const rawRows = statement.all(afterRowId, limit) as Record<string, unknown>[]
-      const rows: ImessageRow[] = []
+      const rawRows = db.prepare(sql).all(afterRowId, limit) as Record<string, unknown>[]
+      const rows: {
+        readonly rowid: number
+        readonly guid: string
+        readonly text: string
+        readonly attributedBody: Uint8Array | null
+        readonly isFromMe: number
+        readonly rawDate: string
+        readonly service: string
+        readonly handleId: string
+        readonly chatGuid: string
+        readonly chatIdentifier: string
+        readonly chatDisplayName: string
+      }[] = []
       const seenRowIds = new Set<number>()
       for (const raw of rawRows) {
         const rowid = Number(raw["rowid"] ?? 0)
@@ -167,21 +163,25 @@ module node {
   }
 }
 
-import {
-  joinDefaultImessageDbPath,
-  extractTextFromAttributedBody,
-  parseCocoaToUnixMs,
-  queryImessageRowsReadOnly,
-} from node
+import { queryImessageRowsReadOnly } from node
 
-export const COCOA_EPOCH_MS = 978307200000
-
-export function cocoaDateToUnixMs(rawDate: number | bigint | string): number {
-  return parseCocoaToUnixMs(rawDate, COCOA_EPOCH_MS)
+function extractTextFromAttributedBody(blob: Uint8Array | null): string {
+  if (!blob || blob.byteLength === 0) return ""
+  const decoded = utf8Decode(blob)
+  const nsStringIndex = decoded.indexOf("NSString")
+  if (nsStringIndex >= 0) {
+    const cleaned = decoded
+      .slice(nsStringIndex + 8)
+      .replace(/[^\x20-\x7E\n\r\t]/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+    if (cleaned.length > 0) return cleaned
+  }
+  return decoded.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s+/g, " ").trim()
 }
 
 export function defaultImessageDbPath(): string {
-  return joinDefaultImessageDbPath(getHomeDirectory())
+  return resolveHomeSubpath("Library", "Messages", "chat.db")
 }
 
 export interface ImessageConnectorConfig {
@@ -223,20 +223,19 @@ export const imessageConnectorManifest: ConnectorManifest = createConnectorManif
 export effect function ingestImessage(
   config: ImessageConnectorConfig = {},
   context?: IngestContext,
-): NormalizedIngestBatch!ConnectorError {
+): NormalizedIngestBatch!! {
   const sourceId = config.sourceId ?? imessageConnectorManifest.id
   const previousCursor = context?.cursor ?? 0
   const shouldScrub = context?.scrubSecrets ?? true
   const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
   const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
   const dbPath = config.dbPath ?? defaultImessageDbPath()
-  const limit = config.limit ?? 10000
   const mergedContacts: Record<string, string> = {
     ...(context?.contactNames ?? {}),
     ...(config.contactNames ?? {}),
   }
 
-  const queried = queryImessageRowsReadOnly(dbPath, previousCursor, limit)
+  const queried = queryImessageRowsReadOnly(dbPath, previousCursor, config.limit ?? 10000)
   if (!queried.ok) {
     return emptySkippedBatch(
       imessageConnectorManifest.id,
@@ -295,17 +294,11 @@ export effect function ingestImessage(
     const scrubbed = shouldScrub
       ? scrubSecrets(rawBody)
       : { text: rawBody, redactedCount: 0, kinds: [] }
-    const timestampMs = cocoaDateToUnixMs(row.rawDate)
     const threadKey = row.chatGuid || normalizedPeerHandle || `row-${String(row.rowid)}`
-    const threadId = `imessage:${threadKey}`
-    const itemId =
-      row.guid.length > 0
-        ? `imessage:${row.guid}`
-        : `imessage:row:${String(row.rowid)}`
 
     items.push({
-      itemId,
-      threadId,
+      itemId: row.guid.length > 0 ? `imessage:${row.guid}` : `imessage:row:${String(row.rowid)}`,
+      threadId: `imessage:${threadKey}`,
       space: "PersonalComms",
       kind: "MessageItem",
       sourceId,
@@ -317,7 +310,7 @@ export effect function ingestImessage(
         : `iMessage from ${peerDisplayName || normalizedPeerHandle || "unknown"}`,
       body: scrubbed.text,
       logicalPath: `imessage/${threadKey}/${String(row.rowid)}`,
-      timestampMs,
+      timestampMs: cocoaDateToUnixMs(row.rawDate),
       isFromMe,
       redactionCount: scrubbed.redactedCount,
       metadata: {

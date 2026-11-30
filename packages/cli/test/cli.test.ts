@@ -8,7 +8,7 @@ import { openVaultStore } from "@nubstack/storage";
 import { createBlindRelayHandler, startBlindRelayServer } from "@nubstack/sync";
 import { Effect } from "effect";
 import { describe, expect, test } from "vitest";
-import { commands, defineCommand, runCli, type CliIo } from "../src/index.ts";
+import { commands, createLiveConsoleApiHandler, defineCommand, runCli, type CliIo, type LiveConsoleSnapshot } from "../src/index.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -352,6 +352,7 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       const serveSmoke = await runJson(["serve", "--data-dir", vaultDir, "--port", "0", "--relay", "--smoke"]);
       expect(serveSmoke.code).toBe(0);
       expect((serveSmoke.json.data as { readonly oauthDiscoveryServed: boolean }).oauthDiscoveryServed).toBe(true);
+      expect((serveSmoke.json.data as { readonly consoleSnapshotLive: boolean }).consoleSnapshotLive).toBe(true);
 
       const relaySmoke = await runJson(["sync", "relay", "--port", "0", "--smoke", "--data-dir", vaultDir]);
       expect(relaySmoke.code).toBe(0);
@@ -412,6 +413,128 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       } finally {
         await Effect.runPromise(relayVaultStore.close());
       }
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('serves live /api/console/snapshot and CSRF-guarded /api/console/action backed by real SQLite persistence (spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/vault/index.md, "Story: Store content-addressed blobs without duplication")', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-console-api-"));
+    const vaultDir = path.join(tmpRoot, "live-vault");
+    try {
+      const initRes = await runJson(["init", "--data-dir", vaultDir, "--posture", "Compartments", "--device-name", "console-live-mac"]);
+      expect(initRes.code).toBe(0);
+
+      const store = await Effect.runPromise(openVaultStore({ dataDir: vaultDir }));
+      try {
+        const consoleApi = createLiveConsoleApiHandler(store, vaultDir);
+        const server = await Effect.runPromise(
+          Effect.provide(
+            startHttpMcpServer({
+              host: "127.0.0.1",
+              port: 0,
+              extraHandler: (req) => consoleApi(req),
+            }),
+            makeVaultStoreMcpLayer(store),
+          ),
+        );
+        try {
+          const snapRes = await fetch(`${server.url}/api/console/snapshot`, {
+            headers: { accept: "application/json" },
+          });
+          expect(snapRes.status).toBe(200);
+          const snap = (await snapRes.json()) as LiveConsoleSnapshot;
+          expect(snap.mode).toBe("live");
+          expect(snap.dataDir).toBe(vaultDir);
+          expect(snap.policy.posture).toBe("Compartments");
+          expect(snap.policy.grants.some((g) => g.grantId === "grant-local-owner" && g.status === "GrantActive")).toBe(true);
+
+          const forbiddenRes = await fetch(`${server.url}/api/console/action`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ action: "setPosture", payload: { nextPosture: "OpenVault" } }),
+          });
+          expect(forbiddenRes.status).toBe(403);
+
+          const fileContent = "Live console dropped architecture brief for SQLite WAL verification.";
+          const dropRes = await fetch(`${server.url}/api/console/action`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-nubstack-console": "1" },
+            body: JSON.stringify({
+              action: "dropFile",
+              payload: {
+                fileName: "live-brief.md",
+                mimeKind: "text/markdown",
+                bytes: Array.from(Buffer.from(fileContent, "utf8")),
+                snippet: fileContent,
+                space: "Files",
+                kind: "FileItem",
+                sensitivity: "StandardLevel",
+              },
+            }),
+          });
+          expect(dropRes.status).toBe(200);
+          const afterDrop = (await dropRes.json()) as LiveConsoleSnapshot;
+          expect(Object.values(afterDrop.metadata.items).some((item) => item.title === "live-brief.md")).toBe(true);
+
+          const secretPlaintext = "sk-live-supersecret-console-token-999999";
+          const credRes = await fetch(`${server.url}/api/console/action`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-nubstack-console": "1" },
+            body: JSON.stringify({
+              action: "storeCredential",
+              payload: {
+                credId: "cred-live-imessage",
+                provider: "iMessage Read-Only",
+                secretToken: secretPlaintext,
+              },
+            }),
+          });
+          expect(credRes.status).toBe(200);
+          const credText = await credRes.text();
+          expect(credText.includes(secretPlaintext)).toBe(false);
+          const afterCred = JSON.parse(credText) as LiveConsoleSnapshot;
+          expect(afterCred.metadata.credentials["cred-live-imessage"]?.provider).toBe("iMessage Read-Only");
+          expect(afterCred.policy.credentialIds).toContain("cred-live-imessage");
+          expect(fs.statSync(path.join(vaultDir, ".master.key")).mode & 0o777).toBe(0o600);
+
+          const paranoidRes = await fetch(`${server.url}/api/console/action`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-nubstack-console": "1" },
+            body: JSON.stringify({ action: "setPosture", payload: { nextPosture: "Paranoid" } }),
+          });
+          expect(paranoidRes.status).toBe(200);
+          const afterParanoid = (await paranoidRes.json()) as LiveConsoleSnapshot;
+          expect(afterParanoid.policy.posture).toBe("Paranoid");
+          expect(afterParanoid.dispatch.posture).toBe("DispatchParanoid");
+
+          const killRes = await fetch(`${server.url}/api/console/action`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-nubstack-console": "1" },
+            body: JSON.stringify({ action: "killSwitch" }),
+          });
+          expect(killRes.status).toBe(200);
+          const afterKill = (await killRes.json()) as LiveConsoleSnapshot;
+          expect(afterKill.policy.grants.every((g) => g.status === "GrantRevoked")).toBe(true);
+        } finally {
+          await server.close();
+        }
+      } finally {
+        await Effect.runPromise(store.close());
+      }
+
+      const persistedPosture = await runJson(["posture", "get", "--data-dir", vaultDir]);
+      expect(persistedPosture.code).toBe(0);
+      expect((persistedPosture.json.data as { readonly posture: string }).posture).toBe("Paranoid");
+
+      const persistedSearch = await runJson(["search", "Live console dropped architecture brief", "--data-dir", vaultDir]);
+      expect(persistedSearch.code).toBe(0);
+      expect((persistedSearch.json.data as { readonly totalReturned: number }).totalReturned).toBe(1);
+
+      const persistedGrants = await runJson(["grant", "list", "--data-dir", vaultDir]);
+      expect(persistedGrants.code).toBe(0);
+      const grants = (persistedGrants.json.data as { readonly grants: readonly { readonly status: string }[] }).grants;
+      expect(grants.every((g) => g.status === "GrantRevoked")).toBe(true);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

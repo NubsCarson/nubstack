@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
@@ -63,24 +63,12 @@ export function compileStrictSchema(schema: Record<string, unknown>): (input: un
   };
 }
 
-export function sha256Hex(value: string): string {
-  return createHash("sha256").update(value, "utf8").digest("hex");
-}
-
-export function sha256BytesHex(data: Uint8Array): string {
-  return createHash("sha256").update(data).digest("hex");
-}
-
 export function sha256Base64Url(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("base64url");
 }
 
 export function randomOpaqueToken(bytes = 32): string {
   return randomBytes(bytes).toString("base64url");
-}
-
-export function randomUuid(): string {
-  return randomUUID();
 }
 
 export function timingSafeEqualHex(leftHex: string, rightHex: string): boolean {
@@ -90,34 +78,6 @@ export function timingSafeEqualHex(leftHex: string, rightHex: string): boolean {
     return false;
   }
   return timingSafeEqual(left, right);
-}
-
-export function encodeUtf8ToBase64(text: string): string {
-  return Buffer.from(text, "utf8").toString("base64");
-}
-
-export function encodeBytesToBase64(data: Uint8Array): string {
-  return Buffer.from(data).toString("base64");
-}
-
-export function decodeBase64ToUtf8(encoded: string): string {
-  return Buffer.from(encoded, "base64").toString("utf8");
-}
-
-export function decodeBase64ToBytes(encoded: string): Uint8Array {
-  return new Uint8Array(Buffer.from(encoded, "base64"));
-}
-
-export function byteLengthUtf8(text: string): number {
-  return Buffer.byteLength(text, "utf8");
-}
-
-export function nowEpochSeconds(): number {
-  return Math.floor(Date.now() / 1000);
-}
-
-export function nowIsoString(): string {
-  return new Date().toISOString();
 }
 
 export function readUtf8IfExists(filePath: string): string | undefined {
@@ -132,17 +92,30 @@ export function writeUtf8Atomic(filePath: string, content: string): void {
   if (dir.length > 0 && !fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
   }
-  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${randomUUID()}.tmp`);
+  const tmpPath = path.join(dir, `.${path.basename(filePath)}.${randomBytes(8).toString("hex")}.tmp`);
   fs.writeFileSync(tmpPath, content, { encoding: "utf8", mode: 0o600 });
+  fs.chmodSync(tmpPath, 0o600);
   fs.renameSync(tmpPath, filePath);
 }
 
-export function parseJsonSafe(raw: string): unknown {
-  return JSON.parse(raw) as unknown;
+export function tryParseJsonRecord(raw: string): Readonly<Record<string, unknown>> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+      return undefined;
+    }
+    return parsed as Readonly<Record<string, unknown>>;
+  } catch {
+    return undefined;
+  }
 }
 
-export function stringifyJson(value: unknown, pretty = false): string {
-  return pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
+export function tryParseJsonValue(raw: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(raw) as unknown };
+  } catch {
+    return { ok: false };
+  }
 }
 
 export interface SdkToolHandler {

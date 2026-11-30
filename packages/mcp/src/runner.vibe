@@ -1,14 +1,6 @@
-import { Dispatch, Vault } from "@nubstack/core"
-import {
-  execRunnerCommand,
-  nowIsoString,
-  sha256Hex,
-} from "./platform.ts"
-import {
-  McpVaultBackend,
-  seedVaultItem,
-} from "./backend.vibe"
-import { scrubSecretsFromText } from "./tools.vibe"
+import { Dispatch, Vault, readVaultCursor, scrubSecrets, sha256Hex } from "@nubstack/core"
+import { execRunnerCommand } from "./platform.ts"
+import { McpVaultBackend, seedVaultItem } from "./backend.vibe"
 
 export schema LocalRunnerKindAlias = "claude-code" | "codex" | "eliza" | "openclaw" | "hermes" | "custom"
 
@@ -95,13 +87,13 @@ export function createCommandRunnerExecutor(config: LocalRunnerConfig): RunnerTa
       return {
         ok: false,
         output: "",
-        error: scrubSecretsFromText(execOutcome.message),
+        error: scrubSecrets(execOutcome.message).text,
       }
     }
     return {
       ok: execOutcome.exitCode === 0,
-      output: scrubSecretsFromText(execOutcome.stdout.trim() || execOutcome.stderr.trim()),
-      ...(execOutcome.exitCode !== 0 ? { error: scrubSecretsFromText(execOutcome.stderr.trim()) } : {}),
+      output: scrubSecrets(execOutcome.stdout.trim() || execOutcome.stderr.trim()).text,
+      ...(execOutcome.exitCode !== 0 ? { error: scrubSecrets(execOutcome.stderr.trim()).text } : {}),
     }
   }
 }
@@ -167,8 +159,8 @@ export effect function pollAndExecuteOnce(
     generation,
   })
 
-  const sanitizedOutput = scrubSecretsFromText(result.output)
-  const sanitizedError = result.error !== undefined ? scrubSecretsFromText(result.error) : undefined
+  const sanitizedOutput = scrubSecrets(result.output).text
+  const sanitizedError = result.error !== undefined ? scrubSecrets(result.error).text : undefined
 
   if (result.ok) {
     const completedState = dispatch.send({
@@ -179,10 +171,9 @@ export effect function pollAndExecuteOnce(
     }) catch () => afterStart
     try backend.updateDispatchResult(claimedTask.taskId, sanitizedOutput, undefined)
     const vaultState = try (try Vault.Machine).get()
-    const nextSeq = (vaultState.cursors["$dispatch-runner"] ?? vaultState.cursors["dispatch-runner"] ?? 0) + 1
+    const nextSeq = readVaultCursor(vaultState.cursors, "dispatch-runner") + 1
     const summaryText = `# Dispatch Result (${claimedTask.taskId})\n\nRunner: ${config.runnerId}\nWorkspace: ${claimedTask.workspace}\n\n## Prompt\n\n${prompt}\n\n## Output\n\n${sanitizedOutput}\n`
-    const summaryHash = Effect.try(() => sha256Hex(summaryText)) catch () => claimedTask.taskId
-    const vaultItemId = `dispatch-out-${summaryHash.slice(0, 12)}`
+    const vaultItemId = `dispatch-out-${sha256Hex(summaryText).slice(0, 12)}`
     try seedVaultItem({
       itemId: vaultItemId,
       threadId: `dispatch:${claimedTask.taskId}`,
@@ -198,7 +189,7 @@ export effect function pollAndExecuteOnce(
       path: `dispatch/${claimedTask.taskId}.md`,
       mimeType: "text/markdown",
       tags: ["dispatch", config.kind, config.runnerId],
-      createdAt: Effect.try(() => nowIsoString()) catch () => "2026-01-01T00:00:00.000Z",
+      createdAt: new Date().toISOString(),
     })
     const finalTask = Dispatch.findTask(completedState.tasks, claimedTask.taskId)
     return {

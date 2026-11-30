@@ -1,7 +1,7 @@
-import { Dispatch, Policy } from "@nubstack/core";
-import { ALL_STANDARD_SOURCES, DEV_AND_FILE_SOURCES } from "@nubstack/mcp";
+import { ALL_STANDARD_SOURCES, DEV_AND_FILE_SOURCES, Dispatch, Policy } from "@nubstack/core";
+import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, splitCsv, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
 
 function presetSpaces(preset: string): readonly Policy.PolicySpace[] {
   if (preset === "personal" || preset === "full") {
@@ -40,8 +40,8 @@ export const grantCommand = defineCommand({
     return withVaultStore(dataDir, async (store) => {
       switch (action) {
         case "list": {
-          const policy = await runEffect(store.policyMachine.get());
-          const dispatch = await runEffect(store.dispatchMachine.get());
+          const policy = await Effect.runPromise(store.policyMachine.get());
+          const dispatch = await Effect.runPromise(store.dispatchMachine.get());
           return {
             ok: true,
             data: {
@@ -67,10 +67,10 @@ export const grantCommand = defineCommand({
           const maxSensitivity: Policy.Sensitivity = preset === "personal" || preset === "full"
             ? "PersonalLevel"
             : "StandardLevel";
-          const policyState = await runEffect(store.policyMachine.get());
+          const policyState = await Effect.runPromise(store.policyMachine.get());
           const ttl = flags.ttl ? Math.max(10, Number.parseInt(flags.ttl, 10) || 86400) : 86400;
 
-          await runEffect(
+          await Effect.runPromise(
             store.policyMachine.send({
               type: "requestGrant",
               grantId,
@@ -85,12 +85,12 @@ export const grantCommand = defineCommand({
           );
 
           if (action === "create") {
-            await runEffect(store.policyMachine.send({ type: "approveGrant", grantId }));
-            await runEffect(store.policyMachine.send({ type: "activateGrant", grantId }));
-            const dispatchState = await runEffect(store.dispatchMachine.get());
+            await Effect.runPromise(store.policyMachine.send({ type: "approveGrant", grantId }));
+            await Effect.runPromise(store.policyMachine.send({ type: "activateGrant", grantId }));
+            const dispatchState = await Effect.runPromise(store.dispatchMachine.get());
             if ((flags.dispatch || preset === "personal" || preset === "full") && !dispatchState.grantIds.includes(grantId)) {
               const allowedRunners = splitCsv(flags.runners);
-              await runEffect(
+              await Effect.runPromise(
                 store.dispatchMachine.send({
                   type: "registerDispatchGrant",
                   grantId,
@@ -102,7 +102,7 @@ export const grantCommand = defineCommand({
             }
           }
 
-          const updated = await runEffect(store.policyMachine.get());
+          const updated = await Effect.runPromise(store.policyMachine.get());
           const grant = Policy.findGrant(updated.grants, grantId);
           return {
             ok: true,
@@ -115,7 +115,7 @@ export const grantCommand = defineCommand({
           if (!grantId) {
             return { ok: false, message: "Provide --id <grantId>", exitCode: 2 };
           }
-          const next = await runEffect(store.policyMachine.send({ type: "approveGrant", grantId }));
+          const next = await Effect.runPromise(store.policyMachine.send({ type: "approveGrant", grantId }));
           return { ok: true, data: { grant: Policy.findGrant(next.grants, grantId) }, lines: [`Approved grant ${grantId}`] };
         }
         case "activate": {
@@ -123,7 +123,7 @@ export const grantCommand = defineCommand({
           if (!grantId) {
             return { ok: false, message: "Provide --id <grantId>", exitCode: 2 };
           }
-          const next = await runEffect(store.policyMachine.send({ type: "activateGrant", grantId }));
+          const next = await Effect.runPromise(store.policyMachine.send({ type: "activateGrant", grantId }));
           return { ok: true, data: { grant: Policy.findGrant(next.grants, grantId) }, lines: [`Activated grant ${grantId}`] };
         }
         case "revoke": {
@@ -131,10 +131,10 @@ export const grantCommand = defineCommand({
           if (!grantId) {
             return { ok: false, message: "Provide --id <grantId>", exitCode: 2 };
           }
-          const nextPolicy = await runEffect(store.policyMachine.send({ type: "revokeGrant", grantId }));
-          const curDispatch = await runEffect(store.dispatchMachine.get());
+          const nextPolicy = await Effect.runPromise(store.policyMachine.send({ type: "revokeGrant", grantId }));
+          const curDispatch = await Effect.runPromise(store.dispatchMachine.get());
           if (Dispatch.canRevokeDispatchGrant(curDispatch, grantId)) {
-            await runEffect(store.dispatchMachine.send({ type: "revokeDispatchGrant", grantId }));
+            await Effect.runPromise(store.dispatchMachine.send({ type: "revokeDispatchGrant", grantId }));
           }
           return {
             ok: true,
@@ -143,18 +143,18 @@ export const grantCommand = defineCommand({
           };
         }
         case "revoke-all": {
-          const current = await runEffect(store.policyMachine.get());
+          const current = await Effect.runPromise(store.policyMachine.get());
           const revokedIds: string[] = [];
           for (const g of current.grants) {
-            if (Policy.canRevokeGrant(await runEffect(store.policyMachine.get()), g.grantId)) {
-              await runEffect(store.policyMachine.send({ type: "revokeGrant", grantId: g.grantId }));
+            if (Policy.canRevokeGrant(await Effect.runPromise(store.policyMachine.get()), g.grantId)) {
+              await Effect.runPromise(store.policyMachine.send({ type: "revokeGrant", grantId: g.grantId }));
               revokedIds.push(g.grantId);
             }
           }
-          const curDispatch = await runEffect(store.dispatchMachine.get());
+          const curDispatch = await Effect.runPromise(store.dispatchMachine.get());
           for (const dg of curDispatch.grants) {
-            if (Dispatch.canRevokeDispatchGrant(await runEffect(store.dispatchMachine.get()), dg.grantId)) {
-              await runEffect(store.dispatchMachine.send({ type: "revokeDispatchGrant", grantId: dg.grantId }));
+            if (Dispatch.canRevokeDispatchGrant(await Effect.runPromise(store.dispatchMachine.get()), dg.grantId)) {
+              await Effect.runPromise(store.dispatchMachine.send({ type: "revokeDispatchGrant", grantId: dg.grantId }));
             }
           }
           return {

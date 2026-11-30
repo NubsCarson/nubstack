@@ -72,7 +72,6 @@ export interface CreateSyncNodeOptions {
   readonly identity: DeviceKeypair
   readonly machine: SyncSpec.Machine.Shape
   readonly knownPeers?: readonly PublicDeviceKey[]
-  readonly transports?: readonly SyncTransport[]
 }
 
 export interface SyncNode {

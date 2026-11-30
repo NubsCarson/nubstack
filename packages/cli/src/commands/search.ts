@@ -2,7 +2,7 @@ import type { Vault } from "@nubstack/core";
 import { executeMcpTool, makeVaultStoreMcpLayer } from "@nubstack/mcp";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, runEffect, splitCsv, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
 
 export const searchCommand = defineCommand({
   name: "search",
@@ -32,7 +32,7 @@ export const searchCommand = defineCommand({
     const data = await withVaultStore(dataDir, async (store) => {
       if (flags.grant) {
         const layer = makeVaultStoreMcpLayer(store);
-        return runEffect(
+        return Effect.runPromise(
           Effect.provide(
             executeMcpTool(
               {
@@ -55,7 +55,7 @@ export const searchCommand = defineCommand({
         );
       }
 
-      const hits = await runEffect(
+      const hits = await Effect.runPromise(
         store.search({
           query,
           ...(spaces.length > 0 ? { spaces } : {}),
@@ -65,7 +65,7 @@ export const searchCommand = defineCommand({
           limit,
         }),
       );
-      await runEffect(
+      await Effect.runPromise(
         store.appendAudit({
           category: "search",
           actorId: "local-cli",
@@ -73,7 +73,7 @@ export const searchCommand = defineCommand({
           detail: { query, hitCount: hits.length },
         }),
       );
-      const policy = await runEffect(store.policyMachine.get());
+      const policy = await Effect.runPromise(store.policyMachine.get());
       return {
         posture: policy.posture,
         totalReturned: hits.length,

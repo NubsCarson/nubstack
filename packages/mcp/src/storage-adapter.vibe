@@ -1,12 +1,8 @@
-import { Dispatch, Policy, Projection, Vault } from "@nubstack/core"
+import { Dispatch, Policy, Projection, Vault, base64Decode, base64Encode } from "@nubstack/core"
 import type { ItemRecord, VaultStoreHandle } from "@nubstack/storage"
 import {
-  decodeBase64ToBytes,
-  encodeBytesToBase64,
-  nowIsoString,
-  parseJsonSafe,
   readUtf8IfExists,
-  stringifyJson,
+  tryParseJsonRecord,
   writeUtf8Atomic,
 } from "./platform.ts"
 import {
@@ -34,44 +30,34 @@ function loadSidecar(sidecarPath: string): SidecarPayloads {
   if (!raw) {
     return emptySidecar()
   }
-  try {
-    const parsed = parseJsonSafe(raw)
-    if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-      return emptySidecar()
-    }
-    const rec = parsed as Record<string, unknown>
-    const projections = typeof rec.projections === "object" && rec.projections !== null
-      ? (rec.projections as Record<string, StoredProjectionDraft>)
-      : {}
-    const dispatchPayloads = typeof rec.dispatchPayloads === "object" && rec.dispatchPayloads !== null
-      ? (rec.dispatchPayloads as Record<string, StoredDispatchPayload>)
-      : {}
-    return { projections, dispatchPayloads }
-  } catch {
+  const rec = tryParseJsonRecord(raw)
+  if (!rec) {
     return emptySidecar()
   }
+  const projections = typeof rec.projections === "object" && rec.projections !== null
+    ? (rec.projections as Record<string, StoredProjectionDraft>)
+    : {}
+  const dispatchPayloads = typeof rec.dispatchPayloads === "object" && rec.dispatchPayloads !== null
+    ? (rec.dispatchPayloads as Record<string, StoredDispatchPayload>)
+    : {}
+  return { projections, dispatchPayloads }
 }
 
 function saveSidecar(sidecarPath: string, data: SidecarPayloads): void {
-  writeUtf8Atomic(sidecarPath, stringifyJson(data, true))
+  writeUtf8Atomic(sidecarPath, `${JSON.stringify(data, null, 2)}\n`)
 }
 
 function itemRecordToStoredVaultItem(item: ItemRecord): StoredVaultItem {
   let tags: readonly string[] = []
   let mimeType = "text/plain"
-  try {
-    const meta = parseJsonSafe(item.metadataJson)
-    if (typeof meta === "object" && meta !== null && !Array.isArray(meta)) {
-      const m = meta as Record<string, unknown>
-      if (Array.isArray(m.tags)) {
-        tags = m.tags.filter((t): t is string => typeof t === "string")
-      }
-      if (typeof m.mimeType === "string" && m.mimeType.length > 0) {
-        mimeType = m.mimeType
-      }
+  const meta = tryParseJsonRecord(item.metadataJson)
+  if (meta) {
+    if (Array.isArray(meta.tags)) {
+      tags = meta.tags.filter((t): t is string => typeof t === "string")
     }
-  } catch {
-    tags = []
+    if (typeof meta.mimeType === "string" && meta.mimeType.length > 0) {
+      mimeType = meta.mimeType
+    }
   }
   return {
     itemId: item.itemId,
@@ -140,7 +126,7 @@ export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaul
     },
 
     effect putBlobData(blob) {
-      const bytes = Effect.try(() => decodeBase64ToBytes(blob.contentBase64)) catch () => new Uint8Array(0)
+      const bytes = base64Decode(blob.contentBase64)
       try orDie(
         store.putBlob({
           bytes,
@@ -156,12 +142,11 @@ export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaul
       if (!payload) {
         return undefined
       }
-      const contentBase64 = Effect.try(() => encodeBytesToBase64(payload.bytes)) catch () => ""
       const result: StoredBlob = {
         sha256: payload.record.sha256,
         byteSize: payload.record.byteSize,
         mimeKind: payload.record.mimeKind,
-        contentBase64,
+        contentBase64: base64Encode(payload.bytes),
         ...(payload.record.logicalPath !== "" ? { logicalPath: payload.record.logicalPath } : {}),
       }
       return result
@@ -282,12 +267,11 @@ export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaul
       if (!existing) {
         return undefined
       }
-      const completedAt = Effect.try(() => nowIsoString()) catch () => existing.createdAt
       const updated: StoredDispatchPayload = {
         ...existing,
         ...(output !== undefined ? { output } : {}),
         ...(error !== undefined ? { error } : {}),
-        completedAt,
+        completedAt: new Date().toISOString(),
       }
       const next: SidecarPayloads = {
         projections: current.projections,
@@ -300,6 +284,7 @@ export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaul
 }
 
 export function makeVaultStoreMcpLayer(store: VaultStoreHandle) {
+  const oauthPath = `${store.layout.dataDir}/oauth-state.json`
   return Layer.mergeAll(
     Layer.succeed(Vault.Machine, store.vaultMachine),
     Layer.succeed(Policy.Machine, store.policyMachine),
@@ -307,6 +292,6 @@ export function makeVaultStoreMcpLayer(store: VaultStoreHandle) {
     Layer.succeed(Dispatch.Machine, store.dispatchMachine),
     Layer.effect(McpVaultBackend, makeStorageVaultBackend(store)),
     humanConfirmationLayer(),
-    oauthServerStoreLayer(),
+    oauthServerStoreLayer(oauthPath),
   )
 }
