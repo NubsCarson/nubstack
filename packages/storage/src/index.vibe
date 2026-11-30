@@ -1,0 +1,19 @@
+import { NUBSTACK_VERSION } from "@nubstack/core"
+
+export schema StorageLayout {
+  readonly dataDir: string
+  readonly sqliteFilename: string
+  readonly blobsDirName: string
+  readonly markdownMirrorDirName: string
+  readonly version: string
+}
+
+export effect function defaultStorageLayout(dataDir: string): StorageLayout!! {
+  return {
+    dataDir,
+    sqliteFilename: "nubstack.db",
+    blobsDirName: "blobs",
+    markdownMirrorDirName: "mirror",
+    version: NUBSTACK_VERSION,
+  }
+}

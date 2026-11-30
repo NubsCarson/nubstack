@@ -1,0 +1,19 @@
+export const NUBSTACK_VERSION = "0.1.0"
+
+export schema VaultPosture = "OpenVault" | "Compartments" | "Paranoid"
+
+export schema VaultSpaceKind = "personal-comms" | "dev" | "files" | "notes" | "restricted"
+
+export schema CoreDescriptor {
+  readonly name: string
+  readonly version: string
+  readonly defaultPosture: VaultPosture
+}
+
+export effect function describeCore(): CoreDescriptor!! {
+  return {
+    name: "@nubstack/core",
+    version: NUBSTACK_VERSION,
+    defaultPosture: "Compartments",
+  }
+}

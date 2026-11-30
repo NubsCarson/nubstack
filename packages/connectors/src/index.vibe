@@ -1,0 +1,19 @@
+import { NUBSTACK_VERSION } from "@nubstack/core"
+
+export schema ConnectorKind = "filesystem" | "imessage" | "email" | "notes" | "git"
+
+export schema ReadOnlyConnectorDescriptor {
+  readonly id: string
+  readonly kind: ConnectorKind
+  readonly readOnly: true
+  readonly version: string
+}
+
+export effect function describeConnector(id: string, kind: ConnectorKind): ReadOnlyConnectorDescriptor!! {
+  return {
+    id,
+    kind,
+    readOnly: true,
+    version: NUBSTACK_VERSION,
+  }
+}

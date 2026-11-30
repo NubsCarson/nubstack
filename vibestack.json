@@ -1,0 +1,17 @@
+{
+  "mode": "vibelang",
+  "spec": {
+    "dir": "spec",
+    "owners": {
+      "core": "packages/core",
+      "sync": "packages/sync",
+      "console": "apps/console"
+    }
+  },
+  "cacheDir": ".spec-cache",
+  "stages": {
+    "types": "vibelang",
+    "tests": "vitest",
+    "explore": "auto"
+  }
+}

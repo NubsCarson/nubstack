@@ -1,0 +1,198 @@
+{
+  "$schema": "https://turborepo.dev/schema.json",
+  "globalPassThroughEnv": ["QUINT_HOME"],
+  "globalDependencies": [
+    ".nvmrc",
+    "pnpm-workspace.yaml",
+    "tsconfig.base.json",
+    "vibestack.json",
+    ".cache/toolchain.json"
+  ],
+  "tasks": {
+    "gen": {
+      "outputs": ["gen/**", "generated/**"]
+    },
+    "@repo/ui#gen": {
+      "dependsOn": ["//#gen", "^build"],
+      "outputs": ["generated/**"]
+    },
+    "build": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "outputs": ["dist/**", "generated/**", "storybook-static/**"]
+    },
+    "typecheck": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "outputs": [".vibe/declarations/**"]
+    },
+    "test": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "outputs": [".cache/test-result-*.json"]
+    },
+    "test:browser": {
+      "dependsOn": ["gen", "//#gen", "^build"],
+      "outputs": []
+    },
+    "check": {
+      "dependsOn": ["build", "typecheck", "test", "test:browser"],
+      "cache": false
+    },
+    "//#gen": {
+      "env": ["!VITE_*"],
+      "inputs": [
+        "spec/**",
+        "apps/*/package.json",
+        "apps/*/spec/**",
+        "packages/*/package.json",
+        "packages/*/spec/**",
+        "package.json",
+        "vibestack.json"
+      ],
+      "outputs": ["gen/**", "apps/*/gen/**", "packages/*/gen/**"]
+    },
+    "//#typecheck": {
+      "dependsOn": ["//#gen"],
+      "inputs": [
+        "package.json",
+        "tsconfig.json",
+        "spec/**",
+        "src/**",
+        "test/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
+        "!**/.DS_Store",
+        "!**/*.{md,dfy,qnt}"
+      ],
+      "outputs": []
+    },
+    "//#test": {
+      "dependsOn": ["//#gen", "^build"],
+      "inputs": [
+        "package.json",
+        "vitest.config.ts",
+        "spec/**",
+        "!spec/**/*.md",
+        "src/**",
+        "test/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
+        "!**/.DS_Store"
+      ],
+      "outputs": [".cache/test-result-*.json"]
+    },
+    "//#check": {
+      "dependsOn": [
+        "//#typecheck",
+        "//#test",
+        "@nubstack/core#build",
+        "@nubstack/core#typecheck",
+        "@nubstack/core#test",
+        "@nubstack/storage#build",
+        "@nubstack/storage#typecheck",
+        "@nubstack/storage#test",
+        "@nubstack/connectors#build",
+        "@nubstack/connectors#typecheck",
+        "@nubstack/connectors#test",
+        "@nubstack/sync#build",
+        "@nubstack/sync#typecheck",
+        "@nubstack/sync#test",
+        "@nubstack/mcp#build",
+        "@nubstack/mcp#typecheck",
+        "@nubstack/mcp#test",
+        "@elizaos/plugin-nubstack#build",
+        "@elizaos/plugin-nubstack#typecheck",
+        "@elizaos/plugin-nubstack#test",
+        "@nubstack/cli#typecheck",
+        "@nubstack/cli#test",
+        "@nubstack/console#build",
+        "@nubstack/console#typecheck",
+        "@nubstack/console#test",
+        "@nubstack/console#test:browser"
+      ],
+      "cache": false
+    },
+    "//#lint:js": {
+      "dependsOn": [
+        "@repo/design-system#build",
+        "@nubstack/core#build",
+        "@nubstack/core#typecheck",
+        "@nubstack/storage#build",
+        "@nubstack/storage#typecheck",
+        "@nubstack/connectors#build",
+        "@nubstack/connectors#typecheck",
+        "@nubstack/sync#build",
+        "@nubstack/sync#typecheck",
+        "@nubstack/mcp#build",
+        "@nubstack/mcp#typecheck",
+        "@elizaos/plugin-nubstack#build",
+        "@elizaos/plugin-nubstack#typecheck",
+        "@nubstack/cli#typecheck",
+        "@nubstack/console#typecheck"
+      ],
+      "inputs": [
+        "src/**",
+        "test/**",
+        "apps/**",
+        "packages/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
+        "!**/.DS_Store",
+        "!**/*.{md,dfy,qnt}",
+        "!**/spec/**",
+        "!{apps,packages}/**/gen/**",
+        "package.json",
+        "pnpm-workspace.yaml",
+        "tsconfig.json",
+        "*.config.js",
+        "*.config.ts"
+      ],
+      "outputs": []
+    },
+    "//#lint:css": {
+      "inputs": [
+        "**/*.css",
+        "!.claude/**",
+        "!**/{node_modules,dist,.vibe,.cache,.spec-cache,.turbo,generated,storybook-static}/**",
+        "!**/.DS_Store",
+        "!{apps,packages}/**/gen/**",
+        "stylelint.config.js",
+        "package.json",
+        "pnpm-workspace.yaml"
+      ],
+      "outputs": []
+    },
+    "dev": {
+      "dependsOn": ["^build"],
+      "cache": false,
+      "persistent": true
+    },
+    "//#studio": {
+      "cache": false,
+      "persistent": true
+    },
+    "@repo/ui#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["package.json", "src/**", "styles.css", "tsconfig.json"],
+      "outputs": []
+    },
+    "@repo/ui#typecheck": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@repo/design-system#build": {
+      "dependsOn": ["^build"],
+      "outputs": ["generated/**", "design.md"]
+    },
+    "@nubstack/cli#typecheck": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@nubstack/cli#test": {
+      "dependsOn": ["^build"],
+      "inputs": [
+        "$TURBO_DEFAULT$",
+        "$TURBO_ROOT$/package.json",
+        "$TURBO_ROOT$/spec/**/*.md",
+        "$TURBO_ROOT$/apps/*/package.json",
+        "$TURBO_ROOT$/packages/*/package.json"
+      ],
+      "outputs": [".cache/test-result-*.json"]
+    }
+  }
+}

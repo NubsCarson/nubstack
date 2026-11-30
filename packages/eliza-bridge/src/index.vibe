@@ -1,0 +1,15 @@
+import { NUBSTACK_VERSION } from "@nubstack/core"
+
+export schema ElizaBridgeDescriptor {
+  readonly pluginName: string
+  readonly version: string
+  readonly readOnlyByDefault: true
+}
+
+export effect function describeElizaBridge(): ElizaBridgeDescriptor!! {
+  return {
+    pluginName: "@elizaos/plugin-nubstack",
+    version: NUBSTACK_VERSION,
+    readOnlyByDefault: true,
+  }
+}

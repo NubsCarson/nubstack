@@ -1,0 +1,17 @@
+import { NUBSTACK_VERSION } from "@nubstack/core"
+
+export schema SyncTransportKind = "local-lan" | "blind-relay" | "tailscale" | "filesystem"
+
+export schema SyncEngineDescriptor {
+  readonly transport: SyncTransportKind
+  readonly endToEndEncrypted: true
+  readonly version: string
+}
+
+export effect function describeSyncEngine(transport: SyncTransportKind): SyncEngineDescriptor!! {
+  return {
+    transport,
+    endToEndEncrypted: true,
+    version: NUBSTACK_VERSION,
+  }
+}

@@ -1,0 +1,19 @@
+import { NUBSTACK_VERSION } from "@nubstack/core"
+
+export schema McpTransportMode = "stdio" | "streamable-http"
+
+export schema McpServerDescriptor {
+  readonly serverName: string
+  readonly transport: McpTransportMode
+  readonly oauth21Required: boolean
+  readonly version: string
+}
+
+export effect function describeMcpServer(transport: McpTransportMode): McpServerDescriptor!! {
+  return {
+    serverName: "nubstack",
+    transport,
+    oauth21Required: transport === "streamable-http",
+    version: NUBSTACK_VERSION,
+  }
+}

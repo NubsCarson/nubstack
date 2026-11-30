@@ -1,0 +1,25 @@
+{
+  "name": "@nubstack/cli",
+  "version": "0.1.0",
+  "description": "Vibestack project CLI and nubstack binary for Nub Stack.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "nubstack": "./src/main.ts"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "cli": "node src/main.ts",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz",
+    "vitest": "catalog:"
+  }
+}
