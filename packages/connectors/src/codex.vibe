@@ -3,13 +3,14 @@ import { scrubSecrets, sha256Hex } from "@nubstack/core"
 import {
   DEFAULT_SELF_DISPLAY_NAME,
   DEFAULT_SELF_PERSON_ID,
-  collectFilesByExtension,
   createConnectorManifest,
   emptySkippedBatch,
+  forEachFileLine,
   parseJsonLine,
   parseTimestampMs,
   resolveHomeSubpath,
   truncateTranscriptBody,
+  walkFilesByExtension,
   type ConnectorManifest,
   type IngestContext,
   type NormalizedIdentity,
@@ -91,7 +92,7 @@ export effect function ingestCodex(
   const sessionsDir = config.sessionsDir ?? defaultCodexSessionsDir()
 
   const minMtimeMs = previousCursor > 0 ? Math.max(1, Math.floor(previousCursor / 1000) - 86_400_000) : undefined
-  const collected = collectFilesByExtension([sessionsDir], [".jsonl"], minMtimeMs)
+  const collected = walkFilesByExtension([sessionsDir], [".jsonl"], minMtimeMs)
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
       codexConnectorManifest.id,
@@ -117,13 +118,32 @@ export effect function ingestCodex(
     const fileStem = file.logicalPath.split("/").pop()?.replace(/\.jsonl$/i, "") ?? "session"
     let sessionId = fileStem
     let cwd = ""
-    const lines = file.content.split(/\r?\n/)
 
-    for (let index = 0; index < lines.length; index++) {
-      const trimmed = lines[index]?.trim() ?? ""
-      if (trimmed.length === 0) continue
+    forEachFileLine(file.filePath, (rawLine, lineIndex) => {
+      const trimmed = rawLine.trim()
+      if (trimmed.length === 0) return
+      if (
+        !trimmed.includes('"session_meta"') &&
+        !trimmed.includes('"message"') &&
+        !trimmed.includes('"user_message"') &&
+        !trimmed.includes('"agent_message"') &&
+        !trimmed.includes('"role"')
+      ) {
+        return
+      }
+      const head = trimmed.slice(0, 240)
+      if (
+        head.includes('"payload":{"type":"custom_tool_call') ||
+        head.includes('"payload":{"type":"function_call') ||
+        head.includes('"payload":{"type":"reasoning"') ||
+        head.includes('"payload":{"type":"token_count"') ||
+        head.includes('"payload":{"type":"item_completed"') ||
+        head.includes('"type":"token_usage_record"')
+      ) {
+        return
+      }
       const parsed = parseJsonLine(trimmed)
-      if (typeof parsed !== "object" || parsed === null) continue
+      if (typeof parsed !== "object" || parsed === null) return
       const rec = parsed as Record<string, unknown>
       const entryType = typeof rec["type"] === "string" ? rec["type"] : ""
       const payload =
@@ -136,7 +156,7 @@ export effect function ingestCodex(
           sessionId = payload["id"]
         }
         if (typeof payload["cwd"] === "string") cwd = payload["cwd"]
-        continue
+        return
       }
 
       let role = ""
@@ -158,14 +178,15 @@ export effect function ingestCodex(
       }
 
       const cleanedText = truncateTranscriptBody(text.trim())
-      if (cleanedText.length === 0) continue
+      if (cleanedText.length === 0) return
       const timestampMs = parseTimestampMs(
         rec["timestamp"] ?? payload?.["timestamp"],
-        file.mtimeMs + index,
+        file.mtimeMs + (lineIndex - 1),
       )
-      const lineIndex = index + 1
+      const seq = Math.max(1, timestampMs * 1000 + (lineIndex % 1000))
+      if (seq <= previousCursor) return
       ordered.push({
-        seq: Math.max(1, timestampMs * 1000 + (lineIndex % 1000)),
+        seq,
         sessionId,
         cwd,
         lineIndex,
@@ -174,7 +195,7 @@ export effect function ingestCodex(
         text: cleanedText,
         logicalPath: `codex/${file.logicalPath}`,
       })
-    }
+    })
   }
 
   ordered.sort((a, b) =>

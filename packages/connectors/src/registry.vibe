@@ -17,7 +17,7 @@ module node {
   }
 
   /** @throws {never} */
-  export function collectFilesByExtension(
+  export function walkFilesByExtension(
     inputPaths: readonly string[],
     allowedExtensions: readonly string[],
     minMtimeMs?: number,
@@ -27,7 +27,6 @@ module node {
       readonly filePath: string
       readonly logicalPath: string
       readonly extension: string
-      readonly content: string
       readonly mtimeMs: number
     }[]
   } {
@@ -36,7 +35,6 @@ module node {
       readonly filePath: string
       readonly logicalPath: string
       readonly extension: string
-      readonly content: string
       readonly mtimeMs: number
     }[] = []
     let existingPaths = 0
@@ -48,7 +46,6 @@ module node {
         const stat = fs.statSync(filePath)
         const mtimeMs = Math.max(1, Math.floor(stat.mtimeMs))
         if (minMtimeMs !== undefined && mtimeMs < minMtimeMs) return
-        const content = fs.readFileSync(filePath, "utf8")
         const rel =
           baseDir === filePath
             ? path.basename(filePath)
@@ -57,7 +54,6 @@ module node {
           filePath,
           logicalPath: rel,
           extension: ext,
-          content,
           mtimeMs,
         })
       } catch {
@@ -102,10 +98,143 @@ module node {
 
     return { existingPaths, entries }
   }
+
+  /** @throws {never} */
+  export function collectFilesByExtension(
+    inputPaths: readonly string[],
+    allowedExtensions: readonly string[],
+    minMtimeMs?: number,
+  ): {
+    readonly existingPaths: number
+    readonly entries: readonly {
+      readonly filePath: string
+      readonly logicalPath: string
+      readonly extension: string
+      readonly content: string
+      readonly mtimeMs: number
+    }[]
+  } {
+    const walked = walkFilesByExtension(inputPaths, allowedExtensions, minMtimeMs)
+    const entries: {
+      readonly filePath: string
+      readonly logicalPath: string
+      readonly extension: string
+      readonly content: string
+      readonly mtimeMs: number
+    }[] = []
+    for (const entry of walked.entries) {
+      try {
+        entries.push({
+          ...entry,
+          content: fs.readFileSync(entry.filePath, "utf8"),
+        })
+      } catch {
+        continue
+      }
+    }
+    return { existingPaths: walked.existingPaths, entries }
+  }
+
+  /** @throws {never} */
+  export function forEachFileLine(
+    filePath: string,
+    onLine: (line: string, lineNumber: number) => void,
+    maxLineBytes = 4_194_304,
+  ): void {
+    let fd: number
+    try {
+      fd = fs.openSync(filePath, "r")
+    } catch {
+      return
+    }
+    try {
+      const chunkBuf = Buffer.allocUnsafe(262_144)
+      let parts: Buffer[] = []
+      let lineBytes = 0
+      let oversized = false
+      let lineNumber = 0
+
+      const emitLine = (tail?: Buffer): void => {
+        lineNumber += 1
+        if (oversized) {
+          parts = []
+          lineBytes = 0
+          oversized = false
+          return
+        }
+        let full: Buffer
+        if (parts.length === 0) {
+          full = tail ?? Buffer.alloc(0)
+        } else {
+          if (tail && tail.length > 0) parts.push(tail)
+          full = Buffer.concat(parts, lineBytes + (tail ? tail.length : 0))
+          parts = []
+        }
+        lineBytes = 0
+        const end = full.length > 0 && full[full.length - 1] === 13 ? full.length - 1 : full.length
+        if (end > 0) {
+          onLine(full.subarray(0, end).toString("utf8"), lineNumber)
+        }
+      }
+
+      for (;;) {
+        const bytesRead = fs.readSync(fd, chunkBuf, 0, chunkBuf.length, null)
+        if (bytesRead <= 0) break
+        let offset = 0
+        while (offset < bytesRead) {
+          const nl = chunkBuf.indexOf(10, offset)
+          if (nl !== -1 && nl < bytesRead) {
+            const segLen = nl - offset
+            if (!oversized && lineBytes + segLen <= maxLineBytes) {
+              emitLine(chunkBuf.subarray(offset, nl))
+            } else {
+              oversized = true
+              emitLine()
+            }
+            offset = nl + 1
+          } else {
+            const segLen = bytesRead - offset
+            if (!oversized) {
+              if (lineBytes + segLen > maxLineBytes) {
+                oversized = true
+                parts = []
+                lineBytes = 0
+              } else if (segLen > 0) {
+                parts.push(Buffer.from(chunkBuf.subarray(offset, bytesRead)))
+                lineBytes += segLen
+              }
+            }
+            offset = bytesRead
+          }
+        }
+      }
+      if (!oversized && lineBytes > 0) {
+        emitLine()
+      }
+    } catch {
+      return
+    } finally {
+      try {
+        fs.closeSync(fd)
+      } catch {
+        void 0
+      }
+    }
+  }
 }
 
-import { collectFilesByExtension, resolveHomeSubpath } from node
-export { collectFilesByExtension, resolveHomeSubpath }
+import {
+  collectFilesByExtension,
+  forEachFileLine,
+  resolveHomeSubpath,
+  walkFilesByExtension,
+} from node
+export {
+  collectFilesByExtension,
+  forEachFileLine,
+  resolveHomeSubpath,
+  walkFilesByExtension,
+}
 
 module pure {
   /** @throws {never} */

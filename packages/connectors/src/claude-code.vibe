@@ -3,13 +3,14 @@ import { scrubSecrets, sha256Hex } from "@nubstack/core"
 import {
   DEFAULT_SELF_DISPLAY_NAME,
   DEFAULT_SELF_PERSON_ID,
-  collectFilesByExtension,
   createConnectorManifest,
   emptySkippedBatch,
+  forEachFileLine,
   parseJsonLine,
   parseTimestampMs,
   resolveHomeSubpath,
   truncateTranscriptBody,
+  walkFilesByExtension,
   type ConnectorManifest,
   type IngestContext,
   type NormalizedIdentity,
@@ -91,7 +92,7 @@ export effect function ingestClaudeCode(
   const projectsDir = config.projectsDir ?? defaultClaudeProjectsDir()
 
   const minMtimeMs = previousCursor > 0 ? Math.max(1, Math.floor(previousCursor / 1000) - 86_400_000) : undefined
-  const collected = collectFilesByExtension([projectsDir], [".jsonl"], minMtimeMs)
+  const collected = walkFilesByExtension([projectsDir], [".jsonl"], minMtimeMs)
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
       claudeCodeConnectorManifest.id,
@@ -121,13 +122,32 @@ export effect function ingestClaudeCode(
     const projectSlug = slashIndex >= 0 ? file.logicalPath.slice(0, slashIndex) : "default"
     const fallbackSessionId =
       file.logicalPath.split("/").pop()?.replace(/\.jsonl$/i, "") ?? "session"
-    const lines = file.content.split(/\r?\n/)
 
-    for (let index = 0; index < lines.length; index++) {
-      const trimmed = lines[index]?.trim() ?? ""
-      if (trimmed.length === 0) continue
+    forEachFileLine(file.filePath, (rawLine, lineIndex) => {
+      const trimmed = rawLine.trim()
+      if (trimmed.length === 0) return
+      if (
+        !trimmed.includes('"message"') &&
+        !trimmed.includes('"summary"') &&
+        !trimmed.includes('"user"') &&
+        !trimmed.includes('"assistant"')
+      ) {
+        return
+      }
+      const head = trimmed.slice(0, 160)
+      if (
+        head.includes('"type":"file-history-snapshot"') ||
+        head.includes('"type":"file-history-delta"') ||
+        head.includes('"type":"queue-operation"') ||
+        head.includes('"type":"permission-mode"') ||
+        head.includes('"type":"mode"') ||
+        head.includes('"type":"attachment"') ||
+        head.includes('"type":"progress"')
+      ) {
+        return
+      }
       const parsed = parseJsonLine(trimmed)
-      if (typeof parsed !== "object" || parsed === null) continue
+      if (typeof parsed !== "object" || parsed === null) return
       const rec = parsed as Record<string, unknown>
       const entryType = typeof rec["type"] === "string" ? rec["type"] : ""
       const message =
@@ -154,21 +174,22 @@ export effect function ingestClaudeCode(
       }
 
       const cleanedText = truncateTranscriptBody(text.trim())
-      if (cleanedText.length === 0) continue
+      if (cleanedText.length === 0) return
 
       const sessionId =
         typeof rec["sessionId"] === "string" && rec["sessionId"].length > 0
           ? rec["sessionId"]
           : fallbackSessionId
-      const lineIndex = index + 1
       const uuid =
         typeof rec["uuid"] === "string" && rec["uuid"].length > 0
           ? rec["uuid"]
           : `${sessionId}-${String(lineIndex)}`
-      const timestampMs = parseTimestampMs(rec["timestamp"], file.mtimeMs + index)
+      const timestampMs = parseTimestampMs(rec["timestamp"], file.mtimeMs + (lineIndex - 1))
+      const seq = Math.max(1, timestampMs * 1000 + (lineIndex % 1000))
+      if (seq <= previousCursor) return
 
       ordered.push({
-        seq: Math.max(1, timestampMs * 1000 + (lineIndex % 1000)),
+        seq,
         sessionId,
         projectSlug,
         uuid,
@@ -180,7 +201,7 @@ export effect function ingestClaudeCode(
         text: cleanedText,
         logicalPath: `claude-code/${file.logicalPath}`,
       })
-    }
+    })
   }
 
   ordered.sort((a, b) =>

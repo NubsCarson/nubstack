@@ -756,4 +756,62 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
         )
       },
   )
+
+  it.effect(
+    "streams multi-chunk Codex JSONL files, skips telemetry and oversized lines without OOM",
+    () =>
+      effect {
+        const tmp = makeTempRoot()
+        return try Effect.ensuring(
+          effect {
+            const filler = "x".repeat(4000)
+            const telemetry = Array.from({ length: 80 }, (_, idx) =>
+              JSON.stringify({
+                timestamp: 1730000100000 + idx,
+                type: "response_item",
+                payload: { type: "custom_tool_call_output", output: filler },
+              }),
+            )
+            const oversizedLine = JSON.stringify({
+              timestamp: 1730000200000,
+              type: "response_item",
+              payload: { type: "function_call_output", output: "y".repeat(4_300_000) },
+            })
+            const jsonl = [
+              JSON.stringify({
+                timestamp: 1730000000000,
+                type: "session_meta",
+                payload: { id: "stream-session-1", cwd: "/tmp/stream" },
+              }),
+              JSON.stringify({
+                timestamp: 1730000001000,
+                type: "response_item",
+                payload: { type: "message", role: "user", content: "first turn before chunk boundary" },
+              }),
+              ...telemetry,
+              oversizedLine,
+              JSON.stringify({
+                timestamp: 1730000300000,
+                type: "response_item",
+                payload: { type: "message", role: "assistant", content: "final turn after oversized line" },
+              }),
+            ].join("\n")
+            writeFixtureFile(tmp, "codex/2026/11/30/stream.jsonl", jsonl)
+
+            const batch = try ingestCodex({ sessionsDir: `${tmp}/codex` }, { cursor: 0 })
+            const rerun = try ingestCodex({ sessionsDir: `${tmp}/codex` }, { cursor: batch.nextCursor })
+
+            try Effect.try(() => {
+              assert.strictEqual(batch.skipped, false)
+              assert.strictEqual(batch.items.length, 2)
+              assert.strictEqual(batch.items[0]?.body, "first turn before chunk boundary")
+              assert.strictEqual(batch.items[1]?.body, "final turn after oversized line")
+              assert.strictEqual(batch.items[0]?.threadId, "codex:stream-session-1")
+              assert.strictEqual(rerun.items.length, 0)
+            })
+          },
+          sync(() => removeTempRoot(tmp)),
+        )
+      },
+  )
 })
