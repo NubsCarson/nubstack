@@ -112,7 +112,7 @@ export const statusCommand = defineCommand({
     "data-dir": {
       kind: "string",
       short: "d",
-      description: "Inspect initialized Nub Stack vault status at this directory",
+      description: "Inspect initialized nubstack vault status at this directory",
     },
   },
   run: async ({ flags }, ctx) => {

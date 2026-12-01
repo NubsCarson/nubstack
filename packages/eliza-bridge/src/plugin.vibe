@@ -161,7 +161,7 @@ function readParamStringArray(
 function makeMemoryProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
   return {
     name: "NUBSTACK_MEMORY",
-    description: "Retrieves relevant personal NAS memory, notes, messages, and coding sessions from Nub Stack under active Policy posture.",
+    description: "Retrieves relevant personal NAS memory, notes, messages, and coding sessions from nubstack under active Policy posture.",
     dynamic: true,
     get: async (_runtime, message) => {
       const query = (message.content.text ?? "").trim()
@@ -185,7 +185,7 @@ function makeMemoryProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
         (item, idx) => `${String(idx + 1)}. [${item.space ?? "Vault"}/${item.sourceId ?? "local"}] ${item.title ?? "Untitled"}: ${item.snippet ?? ""}`,
       )
       return {
-        text: lines.length > 0 ? `Nub Stack Memory (${payload.posture ?? "Compartments"}):\n${lines.join("\n")}` : "",
+        text: lines.length > 0 ? `nubstack Memory (${payload.posture ?? "Compartments"}):\n${lines.join("\n")}` : "",
         values: {
           nubstackPosture: payload.posture ?? "Compartments",
           nubstackMatchCount: items.length,
@@ -199,7 +199,7 @@ function makeMemoryProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
 function makeFilesProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
   return {
     name: "NUBSTACK_FILES",
-    description: "Surfaces connected read-only sources and recent workspace sessions from Nub Stack.",
+    description: "Surfaces connected read-only sources and recent workspace sessions from nubstack.",
     dynamic: true,
     get: async () => {
       const [sourcesRes, sessionsRes] = await Promise.all([
@@ -230,7 +230,7 @@ function makeSearchAction(invoker: NubStackBridgeInvoker): ElizaAction {
   return {
     name: "SEARCH_NUBSTACK",
     similes: ["QUERY_VAULT", "FIND_MEMORY", "SEARCH_PERSONAL_NAS"],
-    description: "Search Nub Stack unified memory, files, coding sessions, and People Graph under Policy enforcement.",
+    description: "Search nubstack unified memory, files, coding sessions, and People Graph under Policy enforcement.",
     validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.query),
     handler: async (_runtime, message, _state, options) => {
       const data = message.content.data
@@ -269,7 +269,7 @@ function makePinAction(invoker: NubStackBridgeInvoker): ElizaAction {
   return {
     name: "PIN_TO_NUBSTACK",
     similes: ["SAVE_DECISION", "STORE_FILE_TO_VAULT", "REMEMBER_IN_NUBSTACK"],
-    description: "Pin a durable decision or store a file in the Nub Stack personal NAS vault and Markdown mirror.",
+    description: "Pin a durable decision or store a file in the nubstack personal NAS vault and Markdown mirror.",
     validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.decision || message.content.data?.path),
     handler: async (_runtime, message, _state, options) => {
       const data = message.content.data
@@ -315,7 +315,7 @@ function makeDispatchAction(
   return {
     name: "DISPATCH_TO_PEER",
     similes: ["SEND_TO_MAC", "RUN_ON_CLAUDE_CODE", "DISPATCH_AGENT_TASK"],
-    description: "Dispatch a cross-device prompt to a registered peer runner (e.g. Mac Claude Code or VPS Codex) through Nub Stack Dispatch.",
+    description: "Dispatch a cross-device prompt to a registered peer runner (e.g. Mac Claude Code or VPS Codex) through nubstack Dispatch.",
     validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.prompt),
     handler: async (_runtime, message, _state, options) => {
       const data = message.content.data
@@ -390,7 +390,7 @@ function makeDraftCapsuleAction(
 export function createNubStackElizaPlugin(options: NubStackElizaPluginOptions): ElizaPlugin {
   return {
     name: "@elizaos/plugin-nubstack",
-    description: "Thin ElizaOS v4 Memory, File, Cross-Device Dispatch, and Consented Network Capsule adapter for Nub Stack.",
+    description: "Thin ElizaOS v4 Memory, File, Cross-Device Dispatch, and Consented Network Capsule adapter for nubstack.",
     version: NUBSTACK_VERSION,
     providers: [
       makeMemoryProvider(options.invoker),

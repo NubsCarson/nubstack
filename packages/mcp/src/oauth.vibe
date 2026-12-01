@@ -292,7 +292,7 @@ function renderConsentHtml(params: {
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1" />
-<title>Nub Stack — Authorize Agent</title>
+<title>nubstack — Authorize Agent</title>
 <style>
 body{font-family:system-ui,-apple-system,sans-serif;max-width:560px;margin:48px auto;padding:24px;line-height:1.5;color:#111;background:#fafafa}
 .card{background:#fff;border:1px solid #e5e7eb;border-radius:12px;padding:24px}
@@ -307,7 +307,7 @@ button{padding:10px 18px;border-radius:8px;border:1px solid #d1d5db;font-weight:
 <div class="card">
 <h1>Human Consent Required</h1>
 <p>Posture: <span class="badge">${escapedPosture}</span></p>
-<p><strong>${escapedClient}</strong> requests scoped access to your local Nub Stack vault.</p>
+<p><strong>${escapedClient}</strong> requests scoped access to your local nubstack vault.</p>
 <p>Requested scopes: <code>${escapedScope}</code></p>
 <p>Redirect URI: <code>${escapedRedirect}</code></p>
 <p>Agents cannot self-approve grants and never see raw credentials.</p>

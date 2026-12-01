@@ -1,19 +1,19 @@
 ---
 name: nubstack
-description: Connect to, operate, and query a local-first Nub Stack personal NAS and AI-agent memory hub via MCP or CLI while strictly respecting the Security Airgap.
+description: Connect to, operate, and query a local-first nubstack personal NAS and AI-agent memory hub via MCP or CLI while strictly respecting the Security Airgap.
 ---
 
-# Nub Stack Agent Skill
+# nubstack Agent Skill
 
-Nub Stack is a 100% MIT-licensed, local-first personal NAS and unified AI-agent memory hub built on Node 26, `node:sqlite` (WAL + FTS5), content-addressed SHA-256 files, MIT end-to-end encrypted multi-relay sync, and formally verified Vibestack specs (**313/313 Dafny obligations proved**).
+nubstack is a 100% MIT-licensed, local-first personal NAS and unified AI-agent memory hub built on Node 26, `node:sqlite` (WAL + FTS5), content-addressed SHA-256 files, MIT end-to-end encrypted multi-relay sync, and formally verified Vibestack specs (**313/313 Dafny obligations proved**).
 
-You are acting as the user's frontend to their Nub Stack vault. Follow this skill to handle **everything end-to-end** — checking prerequisites, installing/building, asking the user 2 quick plain-English setup questions, starting the local daemon, wiring MCP into your own agent runtime, ingesting their sources, and only handing them a browser link when human approval or secret entry is required.
+You are acting as the user's frontend to their nubstack vault. Follow this skill to handle **everything end-to-end** — checking prerequisites, installing/building, asking the user 2 quick plain-English setup questions, starting the local daemon, wiring MCP into your own agent runtime, ingesting their sources, and only handing them a browser link when human approval or secret entry is required.
 
 ---
 
 ## 0. Agent-Driven Zero-Touch Onboarding (Start Here!)
 
-When the user pastes this skill and asks you to set up or connect Nub Stack, **do all the heavy lifting yourself — never make the user run terminal commands manually**:
+When the user pastes this skill and asks you to set up or connect nubstack, **do all the heavy lifting yourself — never make the user run terminal commands manually**:
 
 1. **Locate or install Node 26+ and pnpm 10+:**
    - Check `node -v`. If `< 26`, check common local installs first (e.g. `ls ~/.local/share/node-v26*/bin`) and prefix every shell command with that Node 26 `PATH`. If Node 26 is not installed on the machine, install Node 26 cleanly under `~/.local/share/` (without breaking system Node).
@@ -36,7 +36,7 @@ When the user pastes this skill and asks you to set up or connect Nub Stack, **d
 
 1. **NEVER ask the user to paste passwords, API keys, OAuth tokens, seed phrases, or master keys into chat.** Direct the user to enter credentials ONLY in their live local Security Airgap Console (`http://127.0.0.1:4180/console`) or via local terminal (`pnpm cli posture configure-key`).
 2. **NEVER attempt to self-approve your own OAuth grant, Paranoid confirmation, Dispatch approval, or Network Projection capsule.** Human approval strictly happens in the user's local browser consent screen or local CLI.
-3. **Read-Only Connector Guarantee:** Nub Stack connectors are formally proved read-only (`outboundDispatched == 0`). Never imply a connector can send iMessages, emails, Discord messages, or Telegram messages.
+3. **Read-Only Connector Guarantee:** nubstack connectors are formally proved read-only (`outboundDispatched == 0`). Never imply a connector can send iMessages, emails, Discord messages, or Telegram messages.
 4. **Zero Raw Data in External Projections:** When drafting capsules for external apps (such as The Network via `projection_draft`), NEVER include raw message quotes, third-party `@handles`, phone numbers, email addresses, or secrets. Always instruct the user to preview and approve the exact SHA-256 capsule hash before dispatch.
 5. **Respect `Restricted` Space:** Never request elevated access to `Restricted` unless the user explicitly asks and enables it locally.
 

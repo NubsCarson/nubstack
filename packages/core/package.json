@@ -1,7 +1,7 @@
 {
   "name": "@nubstack/core",
   "version": "0.1.0",
-  "description": "Spec-owned formal core and Effect domain services for Nub Stack.",
+  "description": "Spec-owned formal core and Effect domain services for nubstack.",
   "license": "MIT",
   "private": true,
   "type": "module",

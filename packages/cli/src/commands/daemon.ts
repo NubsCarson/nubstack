@@ -102,7 +102,7 @@ function renderSystemdUnit(
   const envPath = `${nodeBinDir}:/usr/local/bin:/usr/bin:/bin`;
   return [
     "[Unit]",
-    "Description=Nub Stack Local Vault, OAuth 2.1 MCP & Autopilot Daemon",
+    "Description=nubstack Local Vault, OAuth 2.1 MCP & Autopilot Daemon",
     "After=network-online.target",
     "",
     "[Service]",
@@ -251,7 +251,7 @@ export const daemonCommand = defineCommand({
           content,
         },
         lines: [
-          `${dryRun ? "Previewed" : "Installed"} Nub Stack daemon (${platform})`,
+          `${dryRun ? "Previewed" : "Installed"} nubstack daemon (${platform})`,
           `  service: ${servicePath}`,
           `  console: http://${host}:${port}/console`,
           `  status:  ${activationNote}`,
@@ -328,7 +328,7 @@ export const daemonCommand = defineCommand({
           ...(health !== undefined ? { health } : {}),
         },
         lines: [
-          `Nub Stack daemon (${platform}): installed=${String(installed)} running=${String(healthy)}`,
+          `nubstack daemon (${platform}): installed=${String(installed)} running=${String(healthy)}`,
           `  service: ${servicePath}`,
           `  console: http://${host}:${port}/console`,
         ],

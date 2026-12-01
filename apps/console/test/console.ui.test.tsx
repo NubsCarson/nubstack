@@ -22,7 +22,7 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
-describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
+describe("nubstack Public Landing & Hidden Live Console UI", () => {
   const cleanups: (() => void)[] = [];
 
   beforeAll(() => {
@@ -65,9 +65,9 @@ describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
       await Promise.resolve();
     });
 
-    const homeLink = container.querySelector('a[aria-label="Nub Stack Home"]');
+    const homeLink = container.querySelector('a[aria-label="nubstack Home"]');
     expect(homeLink?.getAttribute("href")).toBe("/");
-    expect(container.querySelector('a[aria-label="Star Nub Stack on GitHub"]')?.getAttribute("href")).toBe(
+    expect(container.querySelector('a[aria-label="Star nubstack on GitHub"]')?.getAttribute("href")).toBe(
       "https://github.com/NubsCarson/nubstack",
     );
     expect(container.querySelector('a[href="https://vibestack.fun"]')).not.toBeNull();
@@ -75,7 +75,7 @@ describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
     expect(container.querySelector('a[href="https://x.com/nubsvault"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="Toggle color theme"]')).toBeNull();
 
-    const launcherLinks = Array.from(container.querySelectorAll('a[aria-label*="with Nub Stack skill"]'));
+    const launcherLinks = Array.from(container.querySelectorAll('a[aria-label*="with nubstack skill"]'));
     expect(launcherLinks).toHaveLength(8);
     const hrefs = launcherLinks.map((a) => a.getAttribute("href") ?? "");
     expect(hrefs.some((href) => href.startsWith("antigravity://"))).toBe(true);
@@ -142,7 +142,7 @@ describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
     });
 
     expect(container.querySelector('[aria-label="Console connection mode"]')?.textContent).toBe("Offline");
-    expect(container.textContent).toContain("No Local Nub Stack Node Connected");
+    expect(container.textContent).toContain("No Local nubstack Node Connected");
     expect(container.textContent).not.toContain("ElizaOS · iPhone");
     expect(container.textContent).not.toContain("cred-imessage-ro");
   });

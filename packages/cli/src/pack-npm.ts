@@ -12,7 +12,6 @@ const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "
 };
 
 const RUNTIME_DEPS: Readonly<Record<string, string>> = {
-  "@effect/platform-node": "4.1.1",
   "@modelcontextprotocol/sdk": "^1.32.2",
   ajv: "^8.20.0",
   effect: "4.1.1",
@@ -107,6 +106,9 @@ const publishManifest = {
   },
   bin: {
     nubstack: "dist/cli.mjs",
+  },
+  publishConfig: {
+    access: "public",
   },
   files: ["dist", "console", "SKILL.md", "README.md", "LICENSE"],
   dependencies: RUNTIME_DEPS,

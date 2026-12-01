@@ -293,7 +293,7 @@ function FileDropCard({ snapshot, actions }: Pick<VaultPanelProps, "snapshot" | 
           ref={fileInputRef}
           type="file"
           multiple
-          aria-label="Upload files to Nub Stack vault"
+          aria-label="Upload files to nubstack vault"
           onChange={handleFileChange}
           className="sr-only"
         />

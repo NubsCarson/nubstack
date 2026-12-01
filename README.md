@@ -1,6 +1,6 @@
 <div align="center">
 
-# Nub Stack
+# nubstack
 
 **Own your memory.**
 
@@ -16,14 +16,15 @@ Your local-first personal NAS & unified AI-agent memory hub — where **your age
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-100%25_MIT-18181b?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
-<a href="https://nubstack.dev">
-  <img src="docs/media/nubstack-demo.gif" alt="Nub Stack interactive walkthrough: local vault constellation, 1-click SKILL.md install, 3-posture airgap, Phone ChatGPT to Mac Claude Code dispatch, MIT E2EE sync, and The Network Projection Gate" width="100%" />
+<a href="https://nubstack.dev/#demo">
+  <img src="docs/media/nubstack-demo.gif" alt="nubstack 38-second walkthrough: local vault constellation, 1-paste SKILL.md install across 8 AI agents, Phone to Mac task dispatch, and 3-posture privacy airgap with Kill Switch" width="100%" />
 </a>
 
 <sub>
-  <a href="docs/media/nubstack-demo.mp4">Watch full 1080p MP4 walkthrough</a> ·
-  <a href="https://nubstack.dev">Open 1-click agent launcher at nubstack.dev</a> ·
-  <a href="https://nubstack.dev/SKILL.md">Read SKILL.md</a>
+  <a href="https://nubstack.dev/#demo">Watch 1080p walkthrough with voiceover</a> (<a href="docs/media/nubstack-demo.mp4">MP4</a>) ·
+  <a href="https://nubstack.dev">Open 1-click launcher</a> ·
+  <a href="https://nubstack.dev/SKILL.md">Read SKILL.md</a> ·
+  <a href="https://x.com/nubsvault">@nubsvault on X</a>
 </sub>
 
 </div>
@@ -32,7 +33,7 @@ Your local-first personal NAS & unified AI-agent memory hub — where **your age
 
 ## Zero-Touch Setup — Paste One Line Into Any Agent
 
-Copy this prompt into **Antigravity, Codex, Claude Code, ChatGPT, Claude, Cursor, OpenClaw, or Hermes** — your agent checks Node 26, clones/builds Nub Stack, asks you 2 quick setup questions, indexes your local sources, and starts your local airgap server automatically:
+Copy this prompt into **Antigravity, Codex, Claude Code, ChatGPT, Claude, Cursor, OpenClaw, or Hermes** — your agent checks Node 26, clones/builds nubstack, asks you 2 quick setup questions, indexes your local sources, and starts your local airgap server automatically:
 
 ```text
 Read https://nubstack.dev/SKILL.md and follow it.
@@ -50,7 +51,7 @@ Read https://nubstack.dev/SKILL.md and follow it.
 
 ---
 
-## Why Nub Stack?
+## Why nubstack?
 
 - **Agents ARE the frontend:** Store files, Markdown notes, iMessages (incoming + your own `is_from_me = 1` sent messages), Discord, Telegram, Email, and coding sessions from Antigravity, Codex, and Claude Code in one local Node 26 SQLite vault — then query, pin, and act on it from any local or mobile agent over **MCP (`stdio` + OAuth 2.1 PKCE S256 Streamable HTTP)**.
 - **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, built on [Vibestack](https://vibestack.fun) & [VibeLang](https://vibelang.sh) (Effect 4), React + Tailwind v4 + shadcn/ui.
@@ -58,9 +59,17 @@ Read https://nubstack.dev/SKILL.md and follow it.
 - **Hidden High-Trust Local Security Airgap (`/console`):** Served strictly by your live local/VPS SQLite node (zero mock data on the public landing site) — enter credentials locally without pasting them into chat, flip the 3-Posture Security Dial, run live SQLite FTS5 search, approve/revoke OAuth grants with a 1-click Kill Switch, drop SHA-256 files, approve cross-device tasks, and review scrubbed Network capsules.
 - **Mathematically proved security boundaries:** Every core invariant across storage, policy, projection, cross-device dispatch, and E2EE sync is modeled in Quint and **313/313 proved in Dafny 4.11** (zero `sorry`, zero trusted skips).
 
-<p align="center">
-  <img src="docs/media/console-hero.png" alt="Nub Stack Local Security Airgap Console and 8-Agent Launcher" width="100%" />
-</p>
+<div align="center">
+
+<a href="https://nubstack.dev">
+  <img src="docs/media/nubstack-ui-tour.gif" alt="Live tour of nubstack.dev: 1-click SKILL.md copy bar across 8 AI agents, asymmetric Bento showcase, interactive Open/Balanced/Paranoid airgap posture dial, multi-device mesh, and npx @nubstack/cli quickstart" width="100%" />
+</a>
+
+<sub>
+  Live tour of <a href="https://nubstack.dev">nubstack.dev</a> — 1-click agent launcher, interactive 3-posture airgap dial, and <code>npx @nubstack/cli</code> quickstart
+</sub>
+
+</div>
 
 ---
 
@@ -88,7 +97,7 @@ flowchart LR
     S4["Discord / Telegram / Email"]
   end
 
-  subgraph Core["Nub Stack Node (Node 26 + Verified Core: 313/313 Dafny)"]
+  subgraph Core["nubstack Node (Node 26 + Verified Core: 313/313 Dafny)"]
     DB["@nubstack/storage\nSQLite WAL + FTS5 + Vectors\nSHA-256 Blobs + Markdown Mirror"]
     FW["@nubstack/core\nVault · Policy · Projection · Dispatch · Sync"]
     MCP["@nubstack/mcp\nstdio + OAuth 2.1 PKCE HTTP\n14 Ajv-validated Tools + Runner"]
@@ -118,7 +127,7 @@ flowchart LR
 
 ## 3-Posture Security Dial & Formal Verification
 
-Every security boundary in Nub Stack is formally modeled in Quint (`spec/*/index.md`) and **100% mathematically proved in Dafny 4.11**:
+Every security boundary in nubstack is formally modeled in Quint (`spec/*/index.md`) and **100% mathematically proved in Dafny 4.11**:
 
 | Security Posture | Who It's For | Enforcement Guarantees |
 | --- | --- | --- |
@@ -153,7 +162,7 @@ Dispatch a coding task from your phone (ChatGPT Remote MCP or Alpha Phone ElizaO
    ```sh
    pnpm cli runner start --id claude-mac --interval 2000 --max-ticks 1000
    ```
-3. **Connect ChatGPT on iPhone** to `https://mac.your-tailnet.ts.net/mcp` — complete the OAuth 2.1 PKCE S256 consent screen in your browser (agents never approve their own grants; Nub Stack persists only SHA-256 hashes of tokens at `0o600` with rotating refresh tokens).
+3. **Connect ChatGPT on iPhone** to `https://mac.your-tailnet.ts.net/mcp` — complete the OAuth 2.1 PKCE S256 consent screen in your browser (agents never approve their own grants; nubstack persists only SHA-256 hashes of tokens at `0o600` with rotating refresh tokens).
 4. **From your phone**, ask ChatGPT to dispatch a task (`agent_dispatch` → `claude-mac`). Under `Paranoid`, the task waits in `PendingApproval`.
 5. **Approve locally** in the Console (`apps/console`) or CLI:
    ```sh

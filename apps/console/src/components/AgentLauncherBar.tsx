@@ -120,7 +120,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
                 data-nub="agent"
                 target="_blank"
                 rel="noopener noreferrer"
-                aria-label={`Launch ${target.label} with Nub Stack skill`}
+                aria-label={`Launch ${target.label} with nubstack skill`}
                 className={baseClasses}
               >
                 <AgentIcon
@@ -143,7 +143,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
               data-nub="agent"
               target="_blank"
               rel="noopener noreferrer"
-              aria-label={`Launch ${target.label} with Nub Stack skill`}
+              aria-label={`Launch ${target.label} with nubstack skill`}
               className={baseClasses}
             >
               <AgentIcon

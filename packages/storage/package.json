@@ -1,7 +1,7 @@
 {
   "name": "@nubstack/storage",
   "version": "0.1.0",
-  "description": "Local node:sqlite WAL/FTS5/vector index, content-addressed blob store, and Markdown mirror for Nub Stack.",
+  "description": "Local node:sqlite WAL/FTS5/vector index, content-addressed blob store, and Markdown mirror for nubstack.",
   "license": "MIT",
   "private": true,
   "type": "module",

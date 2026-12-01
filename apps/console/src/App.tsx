@@ -142,7 +142,7 @@ function LiveConsoleMain({
     return (
       <main className="mx-auto flex max-w-5xl flex-col gap-6 px-4 pt-10 pb-20 sm:px-6">
         <Card className="mx-auto mt-12 max-w-xl gap-3 p-6 text-center">
-          <h1 className="text-lg font-semibold text-foreground">Connecting to Local Nub Stack Node…</h1>
+          <h1 className="text-lg font-semibold text-foreground">Connecting to Local nubstack Node…</h1>
           <p className="text-xs text-muted-foreground">
             Checking <code className="font-mono text-foreground">/api/console/snapshot</code> on this host.
           </p>
@@ -157,7 +157,7 @@ function LiveConsoleMain({
         <Card className="mx-auto mt-12 max-w-xl gap-4 p-6">
           <div className="flex flex-col gap-1">
             <h1 className="text-lg font-semibold tracking-tight text-foreground">
-              No Local Nub Stack Node Connected
+              No Local nubstack Node Connected
             </h1>
             <p className="text-xs leading-relaxed text-muted-foreground">
               The security airgap console only renders live data from your own SQLite daemon — never static demo
@@ -168,7 +168,7 @@ function LiveConsoleMain({
           </div>
           <pre
             role="region"
-            aria-label="Start local Nub Stack daemon"
+            aria-label="Start local nubstack daemon"
             tabIndex={0}
             className="overflow-x-auto rounded-lg border border-border bg-background p-3 font-mono text-xs text-foreground"
           >
@@ -270,7 +270,7 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
         >
           <a
             href="/"
-            aria-label="Nub Stack Home"
+            aria-label="nubstack Home"
             className="flex items-center gap-3 rounded-lg transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <svg
@@ -285,7 +285,7 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
             </svg>
             <span className="font-mono text-sm font-bold tracking-tight">
               <span className="text-muted-foreground">&lt;</span>
-              <span className="text-foreground">NubStack</span>
+              <span className="text-foreground">nubstack</span>
               <span className="text-muted-foreground">/&gt;</span>
             </span>
           </a>
@@ -358,7 +358,7 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
               href="https://github.com/NubsCarson/nubstack"
               target="_blank"
               rel="noopener noreferrer"
-              aria-label="Star Nub Stack on GitHub"
+              aria-label="Star nubstack on GitHub"
               data-nub="press"
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >

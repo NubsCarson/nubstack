@@ -29,6 +29,17 @@ jobs:
           tar -xJf /tmp/node26.tar.xz -C "$HOME/.local/share/node26" --strip-components=1
           echo "$HOME/.local/share/node26/bin" >> "$GITHUB_PATH"
 
+      - name: Verify tag matches package.json version
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: bash
+        run: |
+          TAG_VER="${GITHUB_REF_NAME#v}"
+          PKG_VER="$(node -p "JSON.parse(require('node:fs').readFileSync('package.json','utf8')).version")"
+          if [ "$TAG_VER" != "$PKG_VER" ]; then
+            echo "Tag v${TAG_VER} does not match root package.json version ${PKG_VER}" >&2
+            exit 1
+          fi
+
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
@@ -42,4 +53,10 @@ jobs:
         working-directory: dist/npm-nubstack
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public --provenance
+        shell: bash
+        run: |
+          if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+            printf '%s\n' '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > "${HOME}/.npmrc"
+            chmod 600 "${HOME}/.npmrc"
+          fi
+          npm publish --access public --provenance

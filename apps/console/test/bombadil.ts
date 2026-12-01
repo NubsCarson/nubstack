@@ -7,11 +7,11 @@ export * from "@antithesishq/bombadil/browser/defaults";
 const bodyText = extract((state) => state.document.body?.innerText ?? "");
 
 const launcherCount = extract(
-  (state) => state.document.querySelectorAll('a[aria-label*="with Nub Stack skill"]').length,
+  (state) => state.document.querySelectorAll('a[aria-label*="with nubstack skill"]').length,
 );
 
 const homeHref = extract(
-  (state) => state.document.querySelector('a[aria-label="Nub Stack Home"]')?.getAttribute("href") ?? "",
+  (state) => state.document.querySelector('a[aria-label="nubstack Home"]')?.getAttribute("href") ?? "",
 );
 
 export const homeBrandAlwaysLinksToRoot = always(() => homeHref.current === "/");

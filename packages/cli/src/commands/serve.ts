@@ -131,7 +131,7 @@ function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest)
 
 export const serveCommand = defineCommand({
   name: "serve",
-  summary: "Start the Nub Stack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
+  summary: "Start the nubstack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
   usage: "pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
@@ -295,13 +295,13 @@ export const serveCommand = defineCommand({
           ok: true,
           data: smokeData,
           lines: [
-            `Verified Nub Stack server at ${running.url}`,
+            `Verified nubstack server at ${running.url}`,
             `  /health=${String(healthRes.status)} /SKILL.md=${String(skillRes.status)} /.well-known/oauth-authorization-server=${String(oauthRes.status)} /api/console/snapshot=${String(snapshotRes.status)}`,
           ],
         };
       }
 
-      ctx.io.writeOut(`Nub Stack server listening on ${running.url}\n`);
+      ctx.io.writeOut(`nubstack server listening on ${running.url}\n`);
       ctx.io.writeOut(`  Local Console: ${running.url}/console\n`);
       ctx.io.writeOut(`  MCP endpoint:  ${running.url}/mcp (OAuth 2.1 PKCE S256)\n`);
       ctx.io.writeOut(`  Console API:   ${running.url}/api/console/snapshot\n`);

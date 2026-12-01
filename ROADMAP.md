@@ -1,8 +1,8 @@
-# Nub Stack Roadmap
+# nubstack Roadmap
 
 **North Star:** *Agents ARE the frontend. Zero API-key hell. Zero manual export zips. Zero mock slop. Formally verified local security boundaries. 100% MIT open source.*
 
-Nub Stack is your local-first personal NAS and unified AI-agent memory hub — built on **Node 26 (`node:sqlite` WAL + FTS5)**, **VibeLang (Effect 4)**, **OAuth 2.1 PKCE S256 MCP**, **MIT E2EE HLC sync**, and **313/313 formally proved Dafny 4.11 obligations**.
+nubstack is your local-first personal NAS and unified AI-agent memory hub — built on **Node 26 (`node:sqlite` WAL + FTS5)**, **VibeLang (Effect 4)**, **OAuth 2.1 PKCE S256 MCP**, **MIT E2EE HLC sync**, and **313/313 formally proved Dafny 4.11 obligations**.
 
 ---
 
@@ -21,24 +21,24 @@ Everything in v1 is implemented, tested, formally verified (`pnpm check` → `ne
 
 ## Works Today: Remote VPS, Outside-LAN Access & ChatGPT / Claude Mobile
 
-You don't have to stay on home Wi-Fi to use Nub Stack:
+You don't have to stay on home Wi-Fi to use nubstack:
 
 1. **Always-On VPS or Home Server + Mac Mesh (works today):**
    - Run `pnpm cli serve --relay --watch --host 127.0.0.1 --port 4180 --issuer https://<your-domain>` behind **Cloudflare Tunnel** (`cloudflared`), **Tailscale Funnel/Serve**, or **Caddy/Nginx TLS** on any Linux VPS, Mac mini, or Raspberry Pi.
    - Your Mac and VPS sync over encrypted SHA-256 HLC capsules (`pnpm cli serve --watch --sync-relay https://<your-vps>`): even if your Mac sleeps, your VPS stays online 24/7 with your synced vault AND can hold blind E2EE capsules until your Mac wakes up.
 2. **ChatGPT Mobile App & Claude Mobile App (works today via Remote MCP):**
-   - ChatGPT (web + iOS/Android) and Claude (web + iOS/Android) both support **Remote MCP Servers with OAuth 2.1 PKCE** — which Nub Stack already implements in `@nubstack/mcp` (`POST /mcp`, `/.well-known/oauth-*`, `/oauth/authorize` human consent screen, `/oauth/token` PKCE S256).
+   - ChatGPT (web + iOS/Android) and Claude (web + iOS/Android) both support **Remote MCP Servers with OAuth 2.1 PKCE** — which nubstack already implements in `@nubstack/mcp` (`POST /mcp`, `/.well-known/oauth-*`, `/oauth/authorize` human consent screen, `/oauth/token` PKCE S256).
    - Once you connect `https://<your-node>/mcp` in ChatGPT or Claude settings, every chat on your phone can:
      - **Read** your whole vault (`vault_search`, `vault_thread`, `vault_person_timeline`, `vault_recent_sessions`)
      - **Save/Sync anything from mobile chat straight into your vault** (`vault_put_file`, `vault_pin_decision`, `vault_ingest_items`)
      - **Dispatch coding or computer-use jobs to your Mac/VPS** (`agent_dispatch` → Mac `claude-code` / `codex` / `lcu` runner!)
-   - **Honest platform limitation on iOS/Android:** Inside the ChatGPT mobile app, ChatGPT can only send Nub Stack things you explicitly discuss, paste, upload, or ask it to remember in that chat — Apple/Google sandboxes prevent ChatGPT from silently reading your iPhone Camera Roll, SMS, or other apps in the background. That's why Phase 2.4 introduces a dedicated lightweight **Nub Stack Mobile Companion**.
+   - **Honest platform limitation on iOS/Android:** Inside the ChatGPT mobile app, ChatGPT can only send nubstack things you explicitly discuss, paste, upload, or ask it to remember in that chat — Apple/Google sandboxes prevent ChatGPT from silently reading your iPhone Camera Roll, SMS, or other apps in the background. That's why Phase 2.4 introduces a dedicated lightweight **nubstack Mobile Companion**.
 
 ---
 
 ## v2 Architecture & Phased Plan (Building in Public)
 
-The overarching goal of **v2** is to make Nub Stack feel **completely effortless across every device** — Mac, Linux VPS, Raspberry Pi, browser, and iPhone/Android — with zero manual export/import files and zero API-key obstacle courses.
+The overarching goal of **v2** is to make nubstack feel **completely effortless across every device** — Mac, Linux VPS, Raspberry Pi, browser, and iPhone/Android — with zero manual export/import files and zero API-key obstacle courses.
 
 ### Phase 2.0 — One-Daemon Autopilot & OS Installer ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1), [Issue #4](https://github.com/NubsCarson/nubstack/issues/4))
 *Status: Shipped (`serve --watch` + `daemon install / uninstall / status`)*
@@ -53,7 +53,7 @@ The overarching goal of **v2** is to make Nub Stack feel **completely effortless
 | Tier | How It Captures | Best For | Setup Required |
 | --- | --- | --- | --- |
 | **Tier 0 — Local Direct Readers** | Reads local SQLite / JSONL / files silently 24/7 (`serve --watch`) | Mac/desktop files/repos, Codex, Claude Code, Antigravity, macOS iMessage — plus VPS-native Claude Code/Codex CLI sessions & server repos | Zero API keys |
-| **Tier 1 — Universal Agent Collector (`vault_ingest_items`)** | User's own desktop agent uses **computer-use** ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) for desktop apps + **browser-use** (`chrome-devtools` / Playwright) for already-signed-in web apps (Gmail, Discord DMs, Slack, X, Notion, Linear, ChatGPT/Claude web history), piping read-only items into `vault_ingest_items` and replicating them E2EE to your VPS | Mac/PC nodes where you are already signed into personal apps (VPS nodes stay clean and only sync server-native CLI sessions + E2EE capsules from your Mac) | Already signed in! Strict secret scrubbing + Policy grant + SHA-256 dedup enforced inside Nub Stack |
+| **Tier 1 — Universal Agent Collector (`vault_ingest_items`)** | User's own desktop agent uses **computer-use** ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) for desktop apps + **browser-use** (`chrome-devtools` / Playwright) for already-signed-in web apps (Gmail, Discord DMs, Slack, X, Notion, Linear, ChatGPT/Claude web history), piping read-only items into `vault_ingest_items` and replicating them E2EE to your VPS | Mac/PC nodes where you are already signed into personal apps (VPS nodes stay clean and only sync server-native CLI sessions + E2EE capsules from your Mac) | Already signed in! Strict secret scrubbing + Policy grant + SHA-256 dedup enforced inside nubstack |
 | **Tier 2 — Optional Headless API Pollers *(Deferred)* ([Issue #2](https://github.com/NubsCarson/nubstack/issues/2))** | Optional background API pollers reading tokens strictly from the local AES-256-GCM `SecretVault` (IMAP IDLE, Telegram, Discord) | Only if someone runs 100% headless with no Mac/PC in the mesh | Deferred — Tier 0 + Tier 1 covers everyday workflows with zero API keys |
 
 ### Phase 2.2 — Frictionless Distribution & Offline Intelligence ([Issue #4](https://github.com/NubsCarson/nubstack/issues/4))
@@ -64,10 +64,10 @@ The overarching goal of **v2** is to make Nub Stack feel **completely effortless
 ### Phase 2.3 — Zero-Config Remote Access & Mesh Sync ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3))
 - **1-Command Remote HTTPS Tunnel (`nubstack tunnel`):** Guided wrapper around Tailscale Funnel / Cloudflare Tunnel / Caddy so any Mac or VPS gets an instant `https://<your-node>/mcp` URL for ChatGPT Mobile, Claude Mobile, and remote `/console` access without manual reverse-proxy config.
 - **Encrypted Full-Vault Sync + Blob Replication:** Extend HLC capsule sync so both structured items **and** content-addressed media blobs (photos, PDFs, voice memos) replicate E2EE between Mac ↔ VPS ↔ Phone over your blind relay, S3/R2/MinIO, or Nostr Blossom.
-- **Optional TinyCloud Adapter (`@nubstack/sync-tinycloud`):** Separate adapter package implementing the MIT `TinyCloudBlobClient` seam without introducing EGPL-1.5 into Nub Stack core.
+- **Optional TinyCloud Adapter (`@nubstack/sync-tinycloud`):** Separate adapter package implementing the MIT `TinyCloudBlobClient` seam without introducing EGPL-1.5 into nubstack core.
 - **Live The Network Webhook Target:** Connect the formally verified Projection Gate (`spec/projection/index.md`) to The Network's live external ingestion endpoint once public, keeping exact-hash human approval and zero-raw-data attestation enforced on every capsule.
 
-### Phase 2.4 — Nub Stack Mobile Companion (iOS & Android + PWA)
+### Phase 2.4 — nubstack Mobile Companion (iOS & Android + PWA)
 *Why:* ChatGPT/Claude mobile can already query and save notes via Remote MCP, **but** mobile OS sandboxes mean only a native companion (or iOS Share Extension + Shortcut) can capture phone-native data directly into your personal NAS:
 - **Camera Roll & Photo Backup (Immich-style Personal NAS):** Background Wi-Fi/cellular SHA-256 deduplicated E2EE photo/video sync to your Mac/VPS node, with local EXIF + on-device/Ollama visual captioning so any agent can search *"that whiteboard photo from Tokyo"*.
 - **iOS/Android Share Sheet & Quick Capture:** Share any link, PDF, screenshot, tweet, receipt, or voice memo from any app straight into your vault in 1 tap (works offline, queues encrypted capsules until online).

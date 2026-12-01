@@ -1,7 +1,7 @@
 {
   "name": "@elizaos/plugin-nubstack",
   "version": "0.1.0",
-  "description": "Thin ElizaOS plugin bridge for Nub Stack.",
+  "description": "Thin ElizaOS plugin bridge for nubstack.",
   "license": "MIT",
   "private": true,
   "type": "module",

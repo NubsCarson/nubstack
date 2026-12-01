@@ -1,7 +1,7 @@
 {
   "name": "@nubstack/cli",
   "version": "0.1.0",
-  "description": "Vibestack project CLI and nubstack binary for Nub Stack.",
+  "description": "Vibestack project CLI and nubstack binary for nubstack.",
   "license": "MIT",
   "private": true,
   "type": "module",

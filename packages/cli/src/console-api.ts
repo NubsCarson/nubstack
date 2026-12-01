@@ -875,7 +875,7 @@ export function createLiveConsoleApiHandler(
 ): (request: RawHttpRequest) => Promise<HttpResponseSpec | undefined> {
   const session: ConsoleSessionState = {
     counter: 0,
-    lastNotice: `Live Nub Stack daemon connected (${dataDir})`,
+    lastNotice: `Live nubstack daemon connected (${dataDir})`,
     capsuleOverrides: new Map(),
   };
 

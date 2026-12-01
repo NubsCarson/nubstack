@@ -67,7 +67,7 @@ function renderMemoryMarkdown(
   stats: { readonly blobs: number; readonly items: number; readonly threads: number },
 ): string {
   const lines: string[] = [
-    "# Nub Stack Memory Mirror",
+    "# nubstack Memory Mirror",
     "",
     `- **Security Posture**: \`${posture}\``,
     `- **At-Rest Encryption**: ${encryptionAtRest ? "Enabled" : "Disabled"}`,
@@ -163,7 +163,7 @@ export effect function syncCuratedMarkdownMirror(
   }
   const memoryMd = renderMemoryMarkdown(posture, encryptionAtRest, activePeople, decisionItems, noteItems, stats)
   try sqliteWriteMirrorFile(handle, "MEMORY.md", memoryMd)
-  try sqliteRecordMirrorMeta(handle, "MEMORY.md", "memory", "Nub Stack Memory Mirror", sha256Hex(memoryMd), now)
-  entries.unshift({ kind: "memory", relativePath: "MEMORY.md", title: "Nub Stack Memory Mirror", updatedAt: now })
+  try sqliteRecordMirrorMeta(handle, "MEMORY.md", "memory", "nubstack Memory Mirror", sha256Hex(memoryMd), now)
+  entries.unshift({ kind: "memory", relativePath: "MEMORY.md", title: "nubstack Memory Mirror", updatedAt: now })
   return entries
 }

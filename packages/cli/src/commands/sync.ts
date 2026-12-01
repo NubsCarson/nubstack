@@ -137,7 +137,7 @@ export const syncCommand = defineCommand({
           lines: [`Blind relay verified at ${handle.url} (${relayId})`],
         };
       }
-      ctx.io.writeOut(`Nub Stack blind E2EE relay listening on ${handle.url}\n`);
+      ctx.io.writeOut(`nubstack blind E2EE relay listening on ${handle.url}\n`);
       await new Promise<void>((resolve) => {
         const onSignal = () => {
           process.off("SIGINT", onSignal);

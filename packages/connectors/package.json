@@ -1,7 +1,7 @@
 {
   "name": "@nubstack/connectors",
   "version": "0.1.0",
-  "description": "Read-only personal source connectors for Nub Stack.",
+  "description": "Read-only personal source connectors for nubstack.",
   "license": "MIT",
   "private": true,
   "type": "module",

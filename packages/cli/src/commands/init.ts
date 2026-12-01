@@ -14,7 +14,7 @@ import {
 
 export const initCommand = defineCommand({
   name: "init",
-  summary: "Initialize a local Nub Stack personal NAS vault, DID identity, and security posture",
+  summary: "Initialize a local nubstack personal NAS vault, DID identity, and security posture",
   usage: "pnpm cli init [--data-dir <dir>] [--posture <OpenVault|Compartments|Paranoid>] [--master-key <hex>] [--device-name <name>] [--platform <mac|linux|windows|vps|pi|phone>] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory (default ~/.nubstack)" },
@@ -128,7 +128,7 @@ export const initCommand = defineCommand({
       ok: true,
       data: summary,
       lines: [
-        `Initialized Nub Stack vault at ${summary.dataDir}`,
+        `Initialized nubstack vault at ${summary.dataDir}`,
         `  vaultId: ${summary.vaultId}`,
         `  deviceDid: ${summary.deviceDid}`,
         `  posture: ${summary.posture} (encryptionAtRest: ${String(summary.encryptionAtRest)})`,
