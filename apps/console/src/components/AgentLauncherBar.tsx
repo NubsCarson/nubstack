@@ -69,12 +69,12 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
         <span>Node 26 SQLite + OAuth 2.1 MCP</span>
       </div>
 
-      <h2 className="text-balance text-5xl font-extrabold tracking-tight text-foreground sm:text-7xl">
+      <h1 className="text-balance text-5xl font-extrabold tracking-tight text-foreground sm:text-7xl">
         Own your{" "}
         <span className="inline-block rounded-xl bg-foreground px-4 py-1 text-background">
           memory.
         </span>
-      </h2>
+      </h1>
 
       <p className="max-w-xl text-pretty text-base text-muted-foreground sm:text-lg">
         Local-first personal NAS &amp; unified AI-agent memory hub. Paste one skill into any agent —

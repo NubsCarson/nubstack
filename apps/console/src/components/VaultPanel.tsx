@@ -16,21 +16,8 @@ import {
   cn,
 } from "@repo/ui";
 import { useRef, useState, type ChangeEvent, type DragEvent, type FormEvent } from "react";
-import type { ConsoleSnapshot } from "../runtime.vibe";
+import type { ConsoleSearchResult, ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
-
-const FILTER_SOURCES = [
-  "all",
-  "files",
-  "notes",
-  "imessage",
-  "discord",
-  "telegram",
-  "email",
-  "antigravity",
-  "codex",
-  "claude-code",
-] as const;
 
 const SOURCE_LABELS: Readonly<Record<string, string>> = {
   all: "All Sources",
@@ -50,14 +37,16 @@ const SOURCE_LABELS: Readonly<Record<string, string>> = {
 export interface VaultPanelProps {
   readonly snapshot: ConsoleSnapshot;
   readonly actions: ConsoleActions;
+  readonly searchResult?: ConsoleSearchResult | null;
+  readonly isSearching?: boolean;
 }
 
-function PeopleGraphDialog({ snapshot, actions }: VaultPanelProps) {
+function PeopleGraphDialog({ snapshot, actions }: Pick<VaultPanelProps, "snapshot" | "actions">) {
   const { vault, metadata } = snapshot;
   const [open, setOpen] = useState(false);
-  const [mergeSource, setMergeSource] = useState("person-shaw-tg");
-  const [mergeTarget, setMergeTarget] = useState("person-shaw");
-  const [linkPersonId, setLinkPersonId] = useState("person-shaw");
+  const [mergeSource, setMergeSource] = useState("");
+  const [mergeTarget, setMergeTarget] = useState("");
+  const [linkPersonId, setLinkPersonId] = useState("");
   const [linkNamespace, setLinkNamespace] = useState("github");
   const [linkHandle, setLinkHandle] = useState("");
 
@@ -86,113 +75,123 @@ function PeopleGraphDialog({ snapshot, actions }: VaultPanelProps) {
     <Dialog open={open} onOpenChange={setOpen}>
       <DialogTrigger asChild>
         <Button type="button" variant="outline" size="sm">
-          People Graph ({vault.people.length})
+          People Graph ({(snapshot.stats?.totalPeople ?? vault.people.length).toLocaleString()})
         </Button>
       </DialogTrigger>
       <DialogContent className="max-h-[85vh] max-w-2xl overflow-y-auto">
         <DialogTitle>People Graph &amp; Identity Merge</DialogTitle>
         <div className="flex flex-col gap-4">
-          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-            {vault.people.map((personId) => {
-              const profile = metadata.people[personId];
-              const claims = vault.identities.filter((c) => c.personId === personId);
-              const edges = vault.edges.filter((e) => e.fromPersonId === personId || e.toPersonId === personId);
-              return (
-                <div
-                  key={personId}
-                  className="flex flex-col gap-2 rounded-md border border-border bg-card p-3 text-xs"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-sm font-semibold text-foreground">{profile?.displayName ?? personId}</span>
-                    <span className="font-mono text-muted-foreground">{personId}</span>
-                  </div>
-                  <div className="flex flex-wrap gap-1.5">
-                    {claims.map((claim) => (
-                      <span
-                        key={`${claim.namespace}:${claim.handle}`}
-                        className="rounded-sm bg-muted px-2 py-0.5 font-mono text-foreground"
-                      >
-                        {claim.namespace}: {claim.handle}
-                      </span>
-                    ))}
-                  </div>
-                  {edges.length > 0 ? (
-                    <div className="font-mono text-muted-foreground">
-                      {edges.map((e) => `${e.fromPersonId} -[${e.relation}]-> ${e.toPersonId}`).join(" · ")}
+          {vault.people.length === 0 ? (
+            <EmptyState title="No people indexed yet. Ingest messages or add contacts via CLI." />
+          ) : (
+            <>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {vault.people.map((personId) => {
+                  const profile = metadata.people[personId];
+                  const claims = vault.identities.filter((c) => c.personId === personId);
+                  const edges = vault.edges.filter((e) => e.fromPersonId === personId || e.toPersonId === personId);
+                  return (
+                    <div
+                      key={personId}
+                      className="flex flex-col gap-2 rounded-md border border-border bg-card p-3 text-xs"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-semibold text-foreground">
+                          {profile?.displayName ?? personId}
+                        </span>
+                        <span className="font-mono text-muted-foreground">{personId}</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {claims.map((claim) => (
+                          <span
+                            key={`${claim.namespace}:${claim.handle}`}
+                            className="rounded-sm bg-muted px-2 py-0.5 font-mono text-foreground"
+                          >
+                            {claim.namespace}: {claim.handle}
+                          </span>
+                        ))}
+                      </div>
+                      {edges.length > 0 ? (
+                        <div className="font-mono text-muted-foreground">
+                          {edges.map((e) => `${e.fromPersonId} -[${e.relation}]-> ${e.toPersonId}`).join(" · ")}
+                        </div>
+                      ) : null}
                     </div>
-                  ) : null}
+                  );
+                })}
+              </div>
+
+              {vault.people.length >= 2 ? (
+                <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/40 p-3">
+                  <div className="text-xs font-semibold text-foreground">Safe Duplicate Merge</div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <select
+                      aria-label="Duplicate person to merge"
+                      value={effectiveMergeSource}
+                      onChange={(e) => setMergeSource(e.target.value)}
+                      className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground"
+                    >
+                      {vault.people.map((personId) => (
+                        <option key={personId} value={personId}>
+                          Merge: {metadata.people[personId]?.displayName ?? personId}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label="Canonical target person"
+                      value={effectiveMergeTarget}
+                      onChange={(e) => setMergeTarget(e.target.value)}
+                      className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground"
+                    >
+                      {vault.people.map((personId) => (
+                        <option key={personId} value={personId}>
+                          Into: {metadata.people[personId]?.displayName ?? personId}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    disabled={!canMergeSelected}
+                    onClick={() => actions.mergePerson(effectiveMergeSource, effectiveMergeTarget)}
+                  >
+                    Merge Duplicate Into Canonical Person
+                  </Button>
                 </div>
-              );
-            })}
-          </div>
+              ) : null}
 
-          <div className="flex flex-col gap-3 rounded-md border border-border bg-muted/40 p-3">
-            <div className="text-xs font-semibold text-foreground">Safe Duplicate Merge</div>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-              <select
-                aria-label="Duplicate person to merge"
-                value={effectiveMergeSource}
-                onChange={(e) => setMergeSource(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground"
-              >
-                {vault.people.map((personId) => (
-                  <option key={personId} value={personId}>
-                    Merge: {metadata.people[personId]?.displayName ?? personId}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Canonical target person"
-                value={effectiveMergeTarget}
-                onChange={(e) => setMergeTarget(e.target.value)}
-                className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground"
-              >
-                {vault.people.map((personId) => (
-                  <option key={personId} value={personId}>
-                    Into: {metadata.people[personId]?.displayName ?? personId}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <Button
-              type="button"
-              size="sm"
-              disabled={!canMergeSelected}
-              onClick={() => actions.mergePerson(effectiveMergeSource, effectiveMergeTarget)}
-            >
-              Merge Duplicate Into Canonical Person
-            </Button>
-          </div>
-
-          <form onSubmit={handleLinkIdentity} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-            <select
-              aria-label="Person for new handle"
-              value={effectiveLinkPersonId}
-              onChange={(e) => setLinkPersonId(e.target.value)}
-              className="h-9 rounded-md border border-input bg-background px-2 text-xs text-foreground"
-            >
-              {vault.people.map((personId) => (
-                <option key={personId} value={personId}>
-                  {metadata.people[personId]?.displayName ?? personId}
-                </option>
-              ))}
-            </select>
-            <Input
-              aria-label="Identity namespace"
-              placeholder="telegram"
-              value={linkNamespace}
-              onChange={(e) => setLinkNamespace(e.target.value)}
-            />
-            <Input
-              aria-label="Identity handle"
-              placeholder="@handle"
-              value={linkHandle}
-              onChange={(e) => setLinkHandle(e.target.value)}
-            />
-            <Button type="submit" size="sm" variant="outline" disabled={linkHandle.trim() === ""}>
-              Link Handle
-            </Button>
-          </form>
+              <form onSubmit={handleLinkIdentity} className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                <select
+                  aria-label="Person for new handle"
+                  value={effectiveLinkPersonId}
+                  onChange={(e) => setLinkPersonId(e.target.value)}
+                  className="h-9 rounded-md border border-input bg-background px-2 text-xs text-foreground"
+                >
+                  {vault.people.map((personId) => (
+                    <option key={personId} value={personId}>
+                      {metadata.people[personId]?.displayName ?? personId}
+                    </option>
+                  ))}
+                </select>
+                <Input
+                  aria-label="Identity namespace"
+                  placeholder="telegram"
+                  value={linkNamespace}
+                  onChange={(e) => setLinkNamespace(e.target.value)}
+                />
+                <Input
+                  aria-label="Identity handle"
+                  placeholder="@handle"
+                  value={linkHandle}
+                  onChange={(e) => setLinkHandle(e.target.value)}
+                />
+                <Button type="submit" size="sm" variant="outline" disabled={linkHandle.trim() === ""}>
+                  Link Handle
+                </Button>
+              </form>
+            </>
+          )}
 
           {vault.retiredPeople.length > 0 ? (
             <div className="font-mono text-xs text-muted-foreground">
@@ -205,8 +204,8 @@ function PeopleGraphDialog({ snapshot, actions }: VaultPanelProps) {
   );
 }
 
-function FileDropCard({ snapshot, actions }: VaultPanelProps) {
-  const { vault } = snapshot;
+function FileDropCard({ snapshot, actions }: Pick<VaultPanelProps, "snapshot" | "actions">) {
+  const { vault, stats } = snapshot;
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [noteTitle, setNoteTitle] = useState("");
@@ -267,12 +266,14 @@ function FileDropCard({ snapshot, actions }: VaultPanelProps) {
     setNoteBody("");
   };
 
-  const totalBytes = vault.blobs.reduce((acc, blob) => acc + blob.byteSize, 0);
+  const totalBlobs = stats?.totalBlobs ?? vault.blobs.length;
+  const totalItems = stats?.totalItems ?? vault.items.length;
+  const totalThreads = stats?.totalThreads ?? new Set(vault.items.map((item) => item.threadId)).size;
 
   return (
     <Card className="gap-4 p-5">
       <div className="flex items-center justify-between gap-2">
-        <CardTitle>Nextcloud File Drop</CardTitle>
+        <CardTitle>Local File Drop</CardTitle>
         <span className="font-mono text-xs text-muted-foreground">SHA-256 CAS</span>
       </div>
 
@@ -304,16 +305,16 @@ function FileDropCard({ snapshot, actions }: VaultPanelProps) {
 
       <div className="grid grid-cols-3 gap-2 text-center">
         <div className="rounded-md border border-border bg-background p-2">
-          <div className="text-lg font-semibold text-foreground">{vault.blobs.length}</div>
+          <div className="font-mono text-base font-semibold text-foreground">{totalItems.toLocaleString()}</div>
+          <div className="text-xs text-muted-foreground">Items</div>
+        </div>
+        <div className="rounded-md border border-border bg-background p-2">
+          <div className="font-mono text-base font-semibold text-foreground">{totalBlobs.toLocaleString()}</div>
           <div className="text-xs text-muted-foreground">Blobs</div>
         </div>
         <div className="rounded-md border border-border bg-background p-2">
-          <div className="text-lg font-semibold text-foreground">{vault.items.length}</div>
-          <div className="text-xs text-muted-foreground">Indexed</div>
-        </div>
-        <div className="rounded-md border border-border bg-background p-2">
-          <div className="text-lg font-semibold text-foreground">{totalBytes}B</div>
-          <div className="text-xs text-muted-foreground">Stored</div>
+          <div className="font-mono text-base font-semibold text-foreground">{totalThreads.toLocaleString()}</div>
+          <div className="text-xs text-muted-foreground">Threads</div>
         </div>
       </div>
 
@@ -340,7 +341,7 @@ function FileDropCard({ snapshot, actions }: VaultPanelProps) {
   );
 }
 
-export function VaultPanel({ snapshot, actions }: VaultPanelProps) {
+export function VaultPanel({ snapshot, actions, searchResult = null, isSearching = false }: VaultPanelProps) {
   const { vault, policy, metadata } = snapshot;
   const [searchQuery, setSearchQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");
@@ -351,93 +352,123 @@ export function VaultPanel({ snapshot, actions }: VaultPanelProps) {
   const effectiveGrant =
     activeGrants.find((g) => g.grantId === selectedGrantId) ?? activeGrants[0] ?? Policy.emptyGrant;
 
+  const discoveredSources = Array.from(
+    new Set([
+      ...Object.keys(vault.cursors),
+      ...vault.items.map((item) => item.sourceId),
+    ]),
+  ).sort();
+  const filterSources = ["all", ...discoveredSources];
+
   const handleRunSearch = (event: FormEvent) => {
     event.preventDefault();
+    actions.searchVault(searchQuery, sourceFilter);
     if (effectiveGrant.grantId !== "") {
       actions.runQuery(effectiveGrant.grantId, searchQuery, humanConfirmed);
     }
   };
 
+  const handleSelectSource = (nextSource: string) => {
+    setSourceFilter(nextSource);
+    actions.searchVault(searchQuery, nextSource);
+  };
+
+  const usingBackendResults = searchResult !== null;
+  const sourceItems = usingBackendResults ? searchResult.vaultItems : vault.items;
+  const itemMetaMap = usingBackendResults ? searchResult.items : metadata.items;
+
   const normalizedQuery = searchQuery.trim().toLowerCase();
-  const visibleItems = vault.items.filter((item) => {
-    if (sourceFilter !== "all" && item.sourceId !== sourceFilter) return false;
-    if (normalizedQuery === "") return true;
-    const meta = metadata.items[item.itemId];
-    const person = metadata.people[item.authorPersonId];
-    const identities = vault.identities
-      .filter((claim) => claim.personId === item.authorPersonId)
-      .map((claim) => `${claim.namespace} ${claim.handle}`)
-      .join(" ");
-    const searchable = [
-      item.itemId,
-      item.sourceId,
-      item.space,
-      item.blobSha256,
-      meta?.title ?? "",
-      meta?.snippet ?? "",
-      person?.displayName ?? "",
-      identities,
-    ]
-      .join(" ")
-      .toLowerCase();
-    return searchable.includes(normalizedQuery);
-  });
+  const visibleItems = usingBackendResults
+    ? sourceItems
+    : sourceItems.filter((item) => {
+        if (sourceFilter !== "all" && item.sourceId !== sourceFilter) return false;
+        if (normalizedQuery === "") return true;
+        const meta = itemMetaMap[item.itemId];
+        const person = metadata.people[item.authorPersonId];
+        const identities = vault.identities
+          .filter((claim) => claim.personId === item.authorPersonId)
+          .map((claim) => `${claim.namespace} ${claim.handle}`)
+          .join(" ");
+        const searchable = [
+          item.itemId,
+          item.sourceId,
+          item.space,
+          item.blobSha256,
+          meta?.title ?? "",
+          meta?.snippet ?? "",
+          person?.displayName ?? "",
+          identities,
+        ]
+          .join(" ")
+          .toLowerCase();
+        return searchable.includes(normalizedQuery);
+      });
+
+  const totalIndexed = snapshot.stats?.totalItems ?? vault.items.length;
 
   return (
     <div className="flex flex-col gap-6">
       <Card className="gap-4 p-5">
-        <form onSubmit={handleRunSearch} className="flex flex-col gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="min-w-60 flex-1">
-              <Input
-                aria-label="Unified Vault Search"
-                placeholder="Search Files, Notes, iMessage, Discord, Telegram, Email, Antigravity, Codex, Claude Code..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-              />
-            </div>
-            <select
-              aria-label="Active Query Grant"
-              value={effectiveGrant.grantId}
-              onChange={(e) => setSelectedGrantId(e.target.value)}
-              className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {activeGrants.length === 0 ? (
-                <option value="">No Active Grant</option>
-              ) : (
-                activeGrants.map((grant) => (
-                  <option key={grant.grantId} value={grant.grantId}>
-                    {grant.actorId}
-                  </option>
-                ))
-              )}
-            </select>
-            {policy.posture === "Paranoid" ? (
-              <Label className="cursor-pointer rounded-md border border-primary bg-primary/10 px-2.5 py-2 text-xs text-foreground">
-                <Checkbox checked={humanConfirmed} onCheckedChange={(checked) => setHumanConfirmed(checked === true)} />
-                Confirm Comms Read
-              </Label>
-            ) : null}
-            <Button type="submit" size="sm" disabled={effectiveGrant.grantId === ""}>
-              Run Audited Search
-            </Button>
-            <PeopleGraphDialog snapshot={snapshot} actions={actions} />
-          </div>
-
-          <div className="flex flex-wrap gap-1.5">
-            {FILTER_SOURCES.map((src) => (
-              <Button
-                key={src}
-                type="button"
-                size="sm"
-                variant={sourceFilter === src ? "primary" : "outline"}
-                onClick={() => setSourceFilter(src)}
+        <search>
+          <form onSubmit={handleRunSearch} className="flex flex-col gap-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-60 flex-1">
+                <Input
+                  type="search"
+                  aria-label="Unified Vault Search"
+                  placeholder={`Search all ${totalIndexed.toLocaleString()} SQLite FTS5 items...`}
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                />
+              </div>
+              <select
+                aria-label="Active Query Grant"
+                value={effectiveGrant.grantId}
+                onChange={(e) => setSelectedGrantId(e.target.value)}
+                className="h-9 rounded-md border border-input bg-background px-3 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               >
-                {SOURCE_LABELS[src] ?? src}
+                {activeGrants.length === 0 ? (
+                  <option value="">No Active Grant</option>
+                ) : (
+                  activeGrants.map((grant) => (
+                    <option key={grant.grantId} value={grant.grantId}>
+                      {grant.actorId}
+                    </option>
+                  ))
+                )}
+              </select>
+              {policy.posture === "Paranoid" ? (
+                <Label className="cursor-pointer rounded-md border border-primary bg-primary/10 px-2.5 py-2 text-xs text-foreground">
+                  <Checkbox
+                    checked={humanConfirmed}
+                    onCheckedChange={(checked) => setHumanConfirmed(checked === true)}
+                  />
+                  Confirm Comms Read
+                </Label>
+              ) : null}
+              <Button type="submit" size="sm" disabled={isSearching}>
+                {isSearching ? "Searching..." : "Search FTS5"}
               </Button>
-            ))}
-          </div>
-        </form>
+              <PeopleGraphDialog snapshot={snapshot} actions={actions} />
+            </div>
+
+            {filterSources.length > 1 ? (
+              <div className="flex flex-wrap gap-1.5">
+                {filterSources.map((src) => (
+                  <Button
+                    key={src}
+                    type="button"
+                    size="sm"
+                    variant={sourceFilter === src ? "primary" : "outline"}
+                    onClick={() => handleSelectSource(src)}
+                  >
+                    {SOURCE_LABELS[src] ?? src}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+          </form>
+        </search>
       </Card>
 
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
@@ -448,7 +479,11 @@ export function VaultPanel({ snapshot, actions }: VaultPanelProps) {
         <div className="flex flex-col gap-4 lg:col-span-8">
           <Card className="gap-3 p-5">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <CardTitle>Unified Vault Index ({visibleItems.length})</CardTitle>
+              <CardTitle>
+                {usingBackendResults
+                  ? `SQLite FTS5 Matches (${visibleItems.length.toLocaleString()})`
+                  : `Latest Vault Items (${visibleItems.length.toLocaleString()} of ${totalIndexed.toLocaleString()})`}
+              </CardTitle>
               <span className="font-mono text-xs text-muted-foreground">
                 Posture: {policy.posture} · Read-Only Outbound: {vault.outboundDispatched}
               </span>
@@ -459,70 +494,67 @@ export function VaultPanel({ snapshot, actions }: VaultPanelProps) {
             ) : null}
 
             {visibleItems.length === 0 ? (
-              <EmptyState title="No vault items match the current filter." />
+              <EmptyState title="No vault items match the current query." />
             ) : (
               <div className="flex flex-col gap-2">
-                {visibleItems
-                  .slice()
-                  .reverse()
-                  .map((item) => {
-                    const meta = metadata.items[item.itemId];
-                    const author = metadata.people[item.authorPersonId];
-                    const candidate: Policy.QueryCandidate = {
-                      itemId: item.itemId,
-                      space: CoreSpec.policySpaceOf(item.space),
-                      sourceId: item.sourceId,
-                      sensitivity: meta?.sensitivity ?? "StandardLevel",
-                    };
-                    const permitted =
-                      effectiveGrant.grantId !== "" &&
-                      Policy.itemPermittedForGrant(
-                        policy.posture,
-                        policy.encryptionAtRest,
-                        policy.clock,
-                        effectiveGrant,
-                        candidate,
-                        humanConfirmed,
-                      );
-                    return (
-                      <div
-                        key={item.itemId}
-                        className="flex flex-col gap-1.5 rounded-md border border-border bg-background p-3"
-                      >
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
-                            <span className="rounded-sm bg-secondary px-2 py-0.5 font-mono text-xs text-secondary-foreground">
-                              {SOURCE_LABELS[item.sourceId] ?? item.sourceId}
-                            </span>
-                            <span className="text-sm font-medium text-foreground">{meta?.title ?? item.itemId}</span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="font-mono text-xs text-muted-foreground">{item.space}</span>
-                            <span
-                              className={cn(
-                                "rounded-sm px-2 py-0.5 font-mono text-xs",
-                                permitted ? "bg-ok/15 text-ok" : "bg-destructive/10 text-destructive",
-                              )}
-                            >
-                              {permitted ? "Permitted" : "Blocked"}
-                            </span>
-                          </div>
-                        </div>
-                        <p className={cn("text-xs text-muted-foreground", !permitted && "font-mono")}>
-                          {permitted
-                            ? (meta?.snippet ?? item.threadId)
-                            : "Redacted by active security posture — grant elevation or confirmation required."}
-                        </p>
-                        <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-muted-foreground">
-                          <span>
-                            Author: {author?.displayName ?? item.authorPersonId} ·{" "}
-                            {meta?.createdAt ?? `seq ${item.sourceSeq}`}
+                {(usingBackendResults ? visibleItems : visibleItems.slice().reverse()).map((item) => {
+                  const meta = itemMetaMap[item.itemId];
+                  const author = metadata.people[item.authorPersonId];
+                  const candidate: Policy.QueryCandidate = {
+                    itemId: item.itemId,
+                    space: CoreSpec.policySpaceOf(item.space),
+                    sourceId: item.sourceId,
+                    sensitivity: meta?.sensitivity ?? "StandardLevel",
+                  };
+                  const permitted =
+                    effectiveGrant.grantId !== "" &&
+                    Policy.itemPermittedForGrant(
+                      policy.posture,
+                      policy.encryptionAtRest,
+                      policy.clock,
+                      effectiveGrant,
+                      candidate,
+                      humanConfirmed,
+                    );
+                  return (
+                    <div
+                      key={item.itemId}
+                      className="flex flex-col gap-1.5 rounded-md border border-border bg-background p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="rounded-sm bg-secondary px-2 py-0.5 font-mono text-xs text-secondary-foreground">
+                            {SOURCE_LABELS[item.sourceId] ?? item.sourceId}
                           </span>
-                          <span>sha256:{item.blobSha256.slice(0, 14)}</span>
+                          <span className="text-sm font-medium text-foreground">{meta?.title ?? item.itemId}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="font-mono text-xs text-muted-foreground">{item.space}</span>
+                          <span
+                            className={cn(
+                              "rounded-sm px-2 py-0.5 font-mono text-xs",
+                              permitted ? "bg-ok/15 text-ok" : "bg-destructive/10 text-destructive",
+                            )}
+                          >
+                            {permitted ? "Permitted" : "Blocked"}
+                          </span>
                         </div>
                       </div>
-                    );
-                  })}
+                      <p className={cn("text-xs text-muted-foreground", !permitted && "font-mono")}>
+                        {permitted
+                          ? (meta?.snippet ?? item.threadId)
+                          : "Redacted by active security posture — grant elevation or confirmation required."}
+                      </p>
+                      <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-xs text-muted-foreground">
+                        <span>
+                          Author: {author?.displayName ?? item.authorPersonId} ·{" "}
+                          {meta?.createdAt ?? `seq ${item.sourceSeq}`}
+                        </span>
+                        <span>sha256:{item.blobSha256.slice(0, 14)}</span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </Card>

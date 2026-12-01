@@ -27,7 +27,7 @@ function attachConsoleMiddleware(middlewares: Connect.Server): void {
       res.statusCode = 200;
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.setHeader("Cache-Control", "no-store");
-      res.end(JSON.stringify({ mode: "sandbox" }));
+      res.end(JSON.stringify({ mode: "disconnected" }));
       return;
     }
     next();

@@ -4,31 +4,25 @@ import { extract } from "@antithesishq/bombadil/browser";
 
 export * from "@antithesishq/bombadil/browser/defaults";
 
-const postureLabel = extract((state) => {
-  const output = state.document.querySelector('output[aria-label="Active posture"]');
-  return output?.textContent ?? "";
-});
-
 const bodyText = extract((state) => state.document.body?.innerText ?? "");
 
 const launcherCount = extract(
   (state) => state.document.querySelectorAll('a[aria-label*="with Nub Stack skill"]').length,
 );
 
-export const postureAlwaysValid = always(
-  () =>
-    postureLabel.current.includes("OpenVault") ||
-    postureLabel.current.includes("Compartments") ||
-    postureLabel.current.includes("Paranoid"),
+const homeHref = extract(
+  (state) => state.document.querySelector('a[aria-label="Nub Stack Home"]')?.getAttribute("href") ?? "",
 );
 
-export const sealedSecretsNeverLeakToDom = always(
-  () =>
-    !bodyText.current.includes("sealed-local-hardware-enclave-key") &&
-    !bodyText.current.includes("sealed-imessage-read-cursor") &&
-    !bodyText.current.includes("sealed-discord-read-token") &&
-    !bodyText.current.includes("sealed-fastmail-imap-token") &&
-    !bodyText.current.includes("private-vault-context-never-disclosed"),
-);
+export const homeBrandAlwaysLinksToRoot = always(() => homeHref.current === "/");
 
 export const allEightAgentLaunchersStayVisible = always(() => launcherCount.current === 8);
+
+export const zeroMockDataLeaksToPublicLanding = always(
+  () =>
+    !bodyText.current.includes("Sandbox Mode") &&
+    !bodyText.current.includes("ElizaOS · iPhone") &&
+    !bodyText.current.includes("cred-imessage-ro") &&
+    !bodyText.current.includes("mk-mac-enclave-01") &&
+    !bodyText.current.includes("shawmakesmagic"),
+);

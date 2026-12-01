@@ -108,10 +108,20 @@ interface ConsoleMetadata {
   readonly counter: number;
 }
 
+export interface LiveConsoleStats {
+  readonly totalItems: number;
+  readonly totalBlobs: number;
+  readonly totalPeople: number;
+  readonly totalThreads: number;
+  readonly totalAudit: number;
+  readonly totalSecrets: number;
+}
+
 export interface LiveConsoleSnapshot {
   readonly mode: "live";
   readonly dataDir: string;
   readonly version: string;
+  readonly stats: LiveConsoleStats;
   readonly policy: Policy.PolicyState;
   readonly vault: Vault.VaultState;
   readonly dispatch: Dispatch.DispatchState;
@@ -197,7 +207,7 @@ async function buildLiveSnapshot(
   dataDir: string,
   session: ConsoleSessionState,
 ): Promise<LiveConsoleSnapshot> {
-  const [policy, vault, recentItems, dispatch, projection, peopleRows, secretRows, auditRows] = await Promise.all([
+  const [policy, vault, recentItems, dispatch, projection, peopleRows, secretRows, auditRows, vaultStats] = await Promise.all([
     Effect.runPromise(store.policyMachine.get()),
     Effect.runPromise(store.readVaultSnapshot(100)),
     Effect.runPromise(store.listRecentItems(100)),
@@ -206,6 +216,7 @@ async function buildLiveSnapshot(
     Effect.runPromise(store.listPeople(true)),
     Effect.runPromise(store.listSecrets()),
     Effect.runPromise(store.listAuditLog(80)),
+    Effect.runPromise(store.stats()),
   ]);
 
   const items: Record<string, ConsoleMetadata["items"][string]> = {};
@@ -308,6 +319,14 @@ async function buildLiveSnapshot(
     mode: "live",
     dataDir,
     version: NUBSTACK_VERSION,
+    stats: {
+      totalItems: vaultStats.itemCount,
+      totalBlobs: vaultStats.blobCount,
+      totalPeople: vaultStats.peopleCount,
+      totalThreads: vaultStats.threadCount,
+      totalAudit: vaultStats.auditCount,
+      totalSecrets: vaultStats.secretCount,
+    },
     policy,
     vault,
     dispatch,
@@ -865,6 +884,49 @@ export function createLiveConsoleApiHandler(
       const backend = await Effect.runPromise(makeStorageVaultBackend(store));
       const snapshot = await buildLiveSnapshot(store, backend, dataDir, session);
       return jsonResponse(200, snapshot);
+    }
+
+    if (request.pathname === "/api/console/search" && request.method.toUpperCase() === "GET") {
+      const query = (request.searchParams.q ?? "").trim();
+      const source = (request.searchParams.source ?? "all").trim();
+      const parsedLimit = Number.parseInt(request.searchParams.limit ?? "60", 10);
+      const limit = Number.isFinite(parsedLimit) ? Math.min(Math.max(parsedLimit, 1), 200) : 60;
+      const hits = await Effect.runPromise(
+        store.search({
+          ...(query !== "" ? { query } : {}),
+          ...(source !== "" && source !== "all" ? { sources: [source] } : {}),
+          limit,
+        }),
+      );
+      const items: Record<string, ConsoleMetadata["items"][string]> = {};
+      const vaultItems: Vault.VaultItem[] = hits.map((hit) => {
+        const stored = hit.item;
+        items[stored.itemId] = {
+          itemId: stored.itemId,
+          title: stored.title || stored.itemId,
+          snippet: hit.snippet || stored.body.slice(0, 280),
+          fileName: stored.logicalPath ? path.basename(stored.logicalPath) : stored.title || stored.itemId,
+          createdAt: new Date(stored.createdAt).toISOString(),
+          sensitivity: stored.sensitivity,
+        };
+        return {
+          itemId: stored.itemId,
+          threadId: stored.threadId,
+          space: stored.space,
+          kind: stored.kind,
+          sourceId: stored.sourceId,
+          sourceSeq: stored.sourceSeq,
+          blobSha256: stored.blobSha256,
+          authorPersonId: stored.authorPersonId,
+        };
+      });
+      return jsonResponse(200, {
+        query,
+        source,
+        totalReturned: vaultItems.length,
+        vaultItems,
+        items,
+      });
     }
 
     if (request.pathname === "/api/console/action" && request.method.toUpperCase() === "POST") {

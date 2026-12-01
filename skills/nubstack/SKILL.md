@@ -27,14 +27,14 @@ When the user pastes this skill and asks you to set up or connect Nub Stack, **d
    - Run `pnpm cli ingest --source <chosen> --json` for each selected source (pass `--path <dir>` for folders).
    - Start `pnpm cli serve --relay` cleanly in the background (default `http://127.0.0.1:4180`) and verify `GET http://127.0.0.1:4180/health` returns HTTP 200.
    - Register the local `stdio` MCP server (Section 3) in the user's active agent config (Codex / Claude Code / Antigravity / Cursor / OpenClaw / Hermes) if they want permanent tool access.
-5. **Hand the user the live local link (`http://127.0.0.1:4180`):**
-   - Tell them what was indexed, confirm the server is live, and point them to `http://127.0.0.1:4180` ONLY for human-airgap clicks (approving grants, entering passwords/tokens, dropping files, or reviewing Network capsules).
+5. **Hand the user their private local console link (`http://127.0.0.1:4180/console`):**
+   - Tell them what was indexed, confirm the server is live, and give them **`http://127.0.0.1:4180/console`** (or `https://<your-vps-or-tailscale-host>/console` if exposed remotely). The root landing page stays clean; `/console` is the live airgap dashboard backed directly by their SQLite vault for human-only clicks (approving grants, entering passwords/tokens, dropping files, FTS5 search, or reviewing projection capsules).
 
 ---
 
 ## Hard Security Airgap Rules (NEVER Violate)
 
-1. **NEVER ask the user to paste passwords, API keys, OAuth tokens, seed phrases, or master keys into chat.** Direct the user to enter credentials ONLY in the local browser Security Airgap Console (`http://127.0.0.1:4180` / `pnpm dev`) or via local terminal (`pnpm cli posture configure-key`).
+1. **NEVER ask the user to paste passwords, API keys, OAuth tokens, seed phrases, or master keys into chat.** Direct the user to enter credentials ONLY in their live local Security Airgap Console (`http://127.0.0.1:4180/console`) or via local terminal (`pnpm cli posture configure-key`).
 2. **NEVER attempt to self-approve your own OAuth grant, Paranoid confirmation, Dispatch approval, or Network Projection capsule.** Human approval strictly happens in the user's local browser consent screen or local CLI.
 3. **Read-Only Connector Guarantee:** Nub Stack connectors are formally proved read-only (`outboundDispatched == 0`). Never imply a connector can send iMessages, emails, Discord messages, or Telegram messages.
 4. **Zero Raw Data in External Projections:** When drafting capsules for external apps (such as The Network via `projection_draft`), NEVER include raw message quotes, third-party `@handles`, phone numbers, email addresses, or secrets. Always instruct the user to preview and approve the exact SHA-256 capsule hash before dispatch.

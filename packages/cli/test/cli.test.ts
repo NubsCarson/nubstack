@@ -508,6 +508,18 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
           expect(dropRes.status).toBe(200);
           const afterDrop = (await dropRes.json()) as LiveConsoleSnapshot;
           expect(Object.values(afterDrop.metadata.items).some((item) => item.title === "live-brief.md")).toBe(true);
+          expect(afterDrop.stats.totalItems).toBeGreaterThanOrEqual(1);
+
+          const liveSearchRes = await fetch(`${server.url}/api/console/search?q=SQLite%20WAL`, {
+            headers: { accept: "application/json" },
+          });
+          expect(liveSearchRes.status).toBe(200);
+          const liveSearchJson = (await liveSearchRes.json()) as {
+            readonly totalReturned: number;
+            readonly vaultItems: readonly { readonly itemId: string }[];
+          };
+          expect(liveSearchJson.totalReturned).toBeGreaterThanOrEqual(1);
+          expect(liveSearchJson.vaultItems.length).toBeGreaterThanOrEqual(1);
 
           const secretPlaintext = "sk-live-supersecret-console-token-999999";
           const credRes = await fetch(`${server.url}/api/console/action`, {

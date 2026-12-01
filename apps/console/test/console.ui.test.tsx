@@ -4,7 +4,14 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeAll, describe, expect, test, vi } from "vitest";
 import { App } from "../src/App.tsx";
-import { createConsoleRuntime, readSnapshot, switchVaultPosture } from "../src/runtime.vibe";
+import {
+  createConsoleRuntime,
+  dropFileToVault,
+  issueCustomGrant,
+  readSnapshot,
+  switchVaultPosture,
+  type ConsoleSearchResult,
+} from "../src/runtime.vibe";
 
 function findButton(container: HTMLElement, label: string): HTMLButtonElement {
   const buttons = Array.from(container.querySelectorAll("button"));
@@ -15,7 +22,7 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
-describe("Nub Stack Console UI journeys", () => {
+describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
   const cleanups: (() => void)[] = [];
 
   beforeAll(() => {
@@ -29,17 +36,17 @@ describe("Nub Stack Console UI journeys", () => {
     vi.restoreAllMocks();
   });
 
-  function stubSandboxEndpoint() {
+  function stubDisconnectedEndpoint() {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ mode: "sandbox" }), {
+      new Response(JSON.stringify({ mode: "disconnected" }), {
         status: 200,
         headers: { "content-type": "application/json" },
       }),
     );
   }
 
-  test("renders all 8 agent-deeplinks launchers, switches postures, seals opaque credentials, and executes kill switch", () => {
-    stubSandboxEndpoint();
+  test("renders clean public landing on / with home link, all 8 agent launchers, demo video, and zero mock dashboard data", async () => {
+    stubDisconnectedEndpoint();
     const runtime = createConsoleRuntime();
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -52,14 +59,18 @@ describe("Nub Stack Console UI journeys", () => {
       void runtime.dispose();
     });
 
-    act(() => {
-      root.render(<App runtime={runtime} nodeOrigin="http://localhost:5173" />);
+    await act(async () => {
+      root.render(<App runtime={runtime} nodeOrigin="https://nubstack.dev" initialPath="/" />);
+      await Promise.resolve();
+      await Promise.resolve();
     });
+
+    const homeLink = container.querySelector('a[aria-label="Nub Stack Home"]');
+    expect(homeLink?.getAttribute("href")).toBe("/");
 
     const launcherLinks = Array.from(container.querySelectorAll('a[aria-label*="with Nub Stack skill"]'));
     expect(launcherLinks).toHaveLength(8);
     const hrefs = launcherLinks.map((a) => a.getAttribute("href") ?? "");
-    expect(hrefs.every((href) => href.length > 0)).toBe(true);
     expect(hrefs.some((href) => href.startsWith("antigravity://"))).toBe(true);
     expect(hrefs.some((href) => href.startsWith("codex://"))).toBe(true);
     expect(hrefs.some((href) => href.startsWith("claude://"))).toBe(true);
@@ -67,29 +78,16 @@ describe("Nub Stack Console UI journeys", () => {
     expect(hrefs.some((href) => href.startsWith("cursor://"))).toBe(true);
     expect(hrefs.some((href) => href.startsWith("openclaw://"))).toBe(true);
     expect(hrefs.some((href) => href.startsWith("hermes://"))).toBe(true);
-    expect(container.querySelector('[aria-label="Console connection mode"]')?.textContent).toBe("Sandbox Mode");
 
-    act(() => {
-      findButton(container, "Paranoid").click();
-    });
-    expect(container.querySelector('output[aria-label="Active posture"]')?.textContent).toContain("Paranoid");
-
-    expect(container.textContent).not.toContain("sealed-imessage-read-cursor");
-    expect(container.textContent).not.toContain("sealed-local-hardware-enclave-key");
-
-    act(() => {
-      findButton(container, "Dev Only").click();
-    });
-    expect(container.textContent).toContain("Activated ElizaOS · iPhone (Dev Only)");
-
-    act(() => {
-      findButton(container, "Kill Switch (Revoke All)").click();
-    });
-    expect(container.textContent).toContain("All agent grants are revoked");
+    expect(container.querySelector("video source")?.getAttribute("src")).toBe("/demo.mp4");
+    expect(container.textContent).not.toContain("Sandbox Mode");
+    expect(container.textContent).not.toContain("Local Security Airgap");
+    expect(container.textContent).not.toContain("ElizaOS · iPhone");
+    expect(container.textContent).not.toContain("cred-imessage-ro");
   });
 
-  test("navigates across Files & Search, Dispatch & Runners, and Projection Gate workflows", () => {
-    stubSandboxEndpoint();
+  test("shows honest offline screen on /console when no local daemon is connected (zero mock data)", async () => {
+    stubDisconnectedEndpoint();
     const runtime = createConsoleRuntime();
     const container = document.createElement("div");
     document.body.appendChild(container);
@@ -102,52 +100,68 @@ describe("Nub Stack Console UI journeys", () => {
       void runtime.dispose();
     });
 
-    act(() => {
-      root.render(<App runtime={runtime} nodeOrigin="http://localhost:5173" />);
+    await act(async () => {
+      root.render(<App runtime={runtime} nodeOrigin="https://nubstack.dev" initialPath="/console" />);
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
     });
 
-    act(() => {
-      findButton(container, "Files & Search").click();
-    });
-    expect(container.textContent).toContain("Nextcloud File Drop");
-    expect(container.textContent).toContain("People Graph");
-    expect(container.textContent).toContain("iMessage · Shaw");
-    expect(container.textContent).not.toContain("Restricted hardware recovery checklist");
-    expect(container.textContent).not.toContain("Down to pair on the local ElizaOS bridge");
-    expect(container.textContent).toContain("Redacted by active security posture");
-
-    act(() => {
-      findButton(container, "Dispatch & Runners").click();
-    });
-    expect(container.textContent).toContain("claude-mac");
-    expect(container.textContent).toContain("codex-mac");
-    expect(container.textContent).toContain("claude-vps");
-    expect(container.textContent).toContain("eliza-phone");
-
-    act(() => {
-      findButton(container, "Approve Task").click();
-    });
-    expect(container.textContent).toContain("Approved task task-phone-01");
-
-    act(() => {
-      findButton(container, "Projection Gate").click();
-    });
-    expect(container.textContent).toContain("Zero-Raw-Data Attestation Verified");
-    expect(container.textContent).not.toContain("private-vault-context-never-disclosed");
-
-    act(() => {
-      findButton(container, "Approve & Dispatch").click();
-    });
-    expect(container.textContent).toContain("Dispatched cap-match-01 to the-network.app");
+    expect(container.querySelector('[aria-label="Console connection mode"]')?.textContent).toBe("Offline");
+    expect(container.textContent).toContain("No Local Nub Stack Node Connected");
+    expect(container.textContent).not.toContain("ElizaOS · iPhone");
+    expect(container.textContent).not.toContain("cred-imessage-ro");
   });
 
-  test("switches into Live Node mode when GET /api/console/snapshot returns live state and posts actions with CSRF header", async () => {
-    const runtime = createConsoleRuntime();
-    const initialLive = { ...runtime.runSync(readSnapshot()), mode: "live" as const, dataDir: "/tmp/nubstack-live" };
-    const afterPosture = {
-      ...runtime.runSync(switchVaultPosture("Paranoid")),
+  test("renders live local console on /console backed by /api/console/snapshot, /api/console/search, and CSRF-guarded /api/console/action", async () => {
+    const backendRuntime = createConsoleRuntime();
+    backendRuntime.runSync(
+      issueCustomGrant({
+        actorId: "Local Owner",
+        trustedAgent: true,
+        allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes", "SpacePersonalComms"],
+        allowedSources: ["notes", "files"],
+        maxSensitivity: "PersonalLevel",
+        restrictedElevated: false,
+      }),
+    );
+    backendRuntime.runSync(
+      dropFileToVault({
+        fileName: "architecture.md",
+        mimeKind: "text/markdown",
+        bytes: [78, 117, 98, 83, 116, 97, 99, 107],
+        snippet: "Node 26 SQLite FTS5 live vault note",
+        space: "Notes",
+        kind: "NoteItem",
+        sensitivity: "StandardLevel",
+      }),
+    );
+    const initialLive = {
+      ...backendRuntime.runSync(readSnapshot()),
       mode: "live" as const,
       dataDir: "/tmp/nubstack-live",
+      stats: {
+        totalItems: 47116,
+        totalBlobs: 42000,
+        totalPeople: 12,
+        totalThreads: 980,
+        totalAudit: 14,
+        totalSecrets: 1,
+      },
+    };
+    const afterPosture = {
+      ...backendRuntime.runSync(switchVaultPosture("Paranoid")),
+      mode: "live" as const,
+      dataDir: "/tmp/nubstack-live",
+      stats: initialLive.stats,
+    };
+
+    const ftsMatch: ConsoleSearchResult = {
+      query: "FTS5",
+      source: "all",
+      totalReturned: 1,
+      vaultItems: initialLive.vault.items,
+      items: initialLive.metadata.items,
     };
 
     const calls: { readonly url: string; readonly method: string; readonly csrf: string | null; readonly body: string }[] = [];
@@ -160,6 +174,14 @@ describe("Nub Stack Console UI journeys", () => {
       if (url.endsWith("/api/console/snapshot")) {
         return Promise.resolve(
           new Response(JSON.stringify(initialLive), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }
+      if (url.includes("/api/console/search")) {
+        return Promise.resolve(
+          new Response(JSON.stringify(ftsMatch), {
             status: 200,
             headers: { "content-type": "application/json" },
           }),
@@ -183,17 +205,19 @@ describe("Nub Stack Console UI journeys", () => {
       });
       container.remove();
       void uiRuntime.dispose();
-      void runtime.dispose();
+      void backendRuntime.dispose();
     });
 
     await act(async () => {
-      root.render(<App runtime={uiRuntime} nodeOrigin="http://localhost:5173" />);
+      root.render(<App runtime={uiRuntime} nodeOrigin="http://127.0.0.1:4180" initialPath="/console" />);
       await Promise.resolve();
       await Promise.resolve();
       await Promise.resolve();
     });
 
     expect(container.querySelector('[aria-label="Console connection mode"]')?.textContent).toBe("Live Node");
+    expect(container.textContent).toContain("47,116");
+    expect(container.textContent).toContain("/tmp/nubstack-live");
 
     await act(async () => {
       findButton(container, "Paranoid").click();
@@ -207,5 +231,37 @@ describe("Nub Stack Console UI journeys", () => {
     expect(actionCall?.csrf).toBe("1");
     expect(actionCall?.body).toContain('"action":"setPosture"');
     expect(container.querySelector('output[aria-label="Active posture"]')?.textContent).toContain("Paranoid");
+
+    act(() => {
+      findButton(container, "Files & Search").click();
+    });
+    expect(container.textContent).toContain("Local File Drop");
+    expect(container.textContent).toContain("architecture.md");
+
+    const searchInput = container.querySelector('input[aria-label="Unified Vault Search"]') as HTMLInputElement;
+    act(() => {
+      Reflect.set(HTMLInputElement.prototype, "value", "FTS5", searchInput);
+      searchInput.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+
+    await act(async () => {
+      findButton(container, "Search FTS5").click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(calls.some((c) => c.url.includes("/api/console/search?q=FTS5"))).toBe(true);
+    expect(container.textContent).toContain("SQLite FTS5 Matches (1)");
+
+    act(() => {
+      findButton(container, "Dispatch & Runners").click();
+    });
+    expect(container.textContent).toContain("No peer runners registered yet");
+
+    act(() => {
+      findButton(container, "Projection Gate").click();
+    });
+    expect(container.textContent).toContain("No projection capsules drafted yet");
   });
 });

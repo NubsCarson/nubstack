@@ -7,6 +7,7 @@ import {
   dispatchConsoleAction,
   readSnapshot,
   type ConsoleActionRequest,
+  type ConsoleSearchResult,
   type ConsoleServices,
   type ConsoleSnapshot,
   type CustomGrantSpec,
@@ -16,10 +17,19 @@ import {
 } from "./runtime.vibe";
 
 type ConsoleRuntime = ManagedRuntime.ManagedRuntime<ConsoleServices, never>;
+export type ConsoleConnectionState = "connecting" | "live" | "disconnected";
+
+interface ConsoleStoreState {
+  readonly snapshot: ConsoleSnapshot;
+  readonly connectionState: ConsoleConnectionState;
+  readonly searchResult: ConsoleSearchResult | null;
+  readonly isSearching: boolean;
+}
 
 interface ConsoleStore {
-  readonly get: () => ConsoleSnapshot;
+  readonly get: () => ConsoleStoreState;
   readonly dispatch: (request: ConsoleActionRequest) => void;
+  readonly searchVault: (query: string, source: string) => void;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
@@ -37,6 +47,18 @@ function isLiveConsoleSnapshot(value: unknown): value is ConsoleSnapshot {
   );
 }
 
+function isConsoleSearchResult(value: unknown): value is ConsoleSearchResult {
+  if (typeof value !== "object" || value === null) return false;
+  return (
+    "query" in value &&
+    "source" in value &&
+    "totalReturned" in value &&
+    "vaultItems" in value &&
+    "items" in value &&
+    Array.isArray(value.vaultItems)
+  );
+}
+
 function canProbeLiveDaemon(): boolean {
   if (typeof fetch !== "function" || typeof window === "undefined") return false;
   const protocol = window.location?.protocol;
@@ -49,25 +71,36 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
   const existing = stores.get(runtime);
   if (existing) return existing;
 
-  let current = runtime.runSync(readSnapshot());
+  const probeEnabled = canProbeLiveDaemon();
+  let state: ConsoleStoreState = {
+    snapshot: runtime.runSync(readSnapshot()),
+    connectionState: probeEnabled ? "connecting" : "disconnected",
+    searchResult: null,
+    isSearching: false,
+  };
   let liveMode = false;
+  let searchSeq = 0;
   const listeners = new Set<() => void>();
   let active: object | undefined;
   let stop: (() => void) | undefined;
 
-  const notify = (next: ConsoleSnapshot) => {
+  const emit = (next: ConsoleStoreState) => {
     if (
-      current.mode === next.mode &&
-      current.dataDir === next.dataDir &&
-      Object.is(current.policy, next.policy) &&
-      Object.is(current.vault, next.vault) &&
-      Object.is(current.dispatch, next.dispatch) &&
-      Object.is(current.projection, next.projection) &&
-      Object.is(current.metadata, next.metadata)
+      state.connectionState === next.connectionState &&
+      state.isSearching === next.isSearching &&
+      Object.is(state.searchResult, next.searchResult) &&
+      state.snapshot.mode === next.snapshot.mode &&
+      state.snapshot.dataDir === next.snapshot.dataDir &&
+      Object.is(state.snapshot.stats, next.snapshot.stats) &&
+      Object.is(state.snapshot.policy, next.snapshot.policy) &&
+      Object.is(state.snapshot.vault, next.snapshot.vault) &&
+      Object.is(state.snapshot.dispatch, next.snapshot.dispatch) &&
+      Object.is(state.snapshot.projection, next.snapshot.projection) &&
+      Object.is(state.snapshot.metadata, next.snapshot.metadata)
     ) {
       return;
     }
-    current = next;
+    state = next;
     for (const listener of listeners) {
       listener();
     }
@@ -75,7 +108,10 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
 
   const publishLocal = () => {
     if (!liveMode) {
-      notify(runtime.runSync(readSnapshot()));
+      emit({
+        ...state,
+        snapshot: runtime.runSync(readSnapshot()),
+      });
     }
   };
 
@@ -101,7 +137,50 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
         Effect.tap((payload) =>
           Effect.sync(() => {
             if (isLiveConsoleSnapshot(payload)) {
-              notify(payload);
+              emit({ ...state, snapshot: payload, connectionState: "live" });
+            }
+          }),
+        ),
+        Effect.ignore,
+      ),
+    );
+  };
+
+  const searchVault = (query: string, source: string) => {
+    const cleanQuery = query.trim();
+    const cleanSource = source.trim() || "all";
+    searchSeq += 1;
+    const mySeq = searchSeq;
+
+    if (!liveMode || (cleanQuery === "" && cleanSource === "all")) {
+      emit({ ...state, searchResult: null, isSearching: false });
+      return;
+    }
+
+    emit({ ...state, isSearching: true });
+    const params = new URLSearchParams();
+    if (cleanQuery !== "") params.set("q", cleanQuery);
+    if (cleanSource !== "all") params.set("source", cleanSource);
+    params.set("limit", "60");
+
+    runtime.runFork(
+      Effect.tryPromise({
+        try: async () => {
+          const response = await fetch(`/api/console/search?${params.toString()}`, {
+            headers: { accept: "application/json" },
+          });
+          if (!response.ok) return null;
+          return (await response.json()) as unknown;
+        },
+        catch: () => null,
+      }).pipe(
+        Effect.tap((payload) =>
+          Effect.sync(() => {
+            if (mySeq !== searchSeq) return;
+            if (isConsoleSearchResult(payload)) {
+              emit({ ...state, searchResult: payload, isSearching: false });
+            } else {
+              emit({ ...state, isSearching: false });
             }
           }),
         ),
@@ -111,15 +190,16 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
   };
 
   const store: ConsoleStore = {
-    get: () => current,
+    get: () => state,
     dispatch,
+    searchVault,
     subscribe: (listener) => {
       listeners.add(listener);
       if (!active) {
         const token = {};
         active = token;
         const watchProgram = Effect.gen(function* () {
-          if (canProbeLiveDaemon()) {
+          if (probeEnabled) {
             const probed = yield* Effect.tryPromise({
               try: async () => {
                 const response = await fetch("/api/console/snapshot", {
@@ -132,8 +212,11 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
             }).pipe(Effect.orElseSucceed(() => null));
             if (active === token && isLiveConsoleSnapshot(probed)) {
               liveMode = true;
-              notify(probed);
+              emit({ ...state, snapshot: probed, connectionState: "live" });
               return;
+            }
+            if (active === token) {
+              emit({ ...state, connectionState: "disconnected" });
             }
           }
           const policyMachine = yield* Policy.Machine;
@@ -188,6 +271,7 @@ export interface ConsoleActions {
   readonly storeCredential: (credId: string, provider: string, secretToken: string) => void;
   readonly configureMasterKey: (keyId: string, secretKey: string) => void;
   readonly runQuery: (grantId: string, queryText: string, humanConfirmed: boolean) => void;
+  readonly searchVault: (queryText: string, source: string) => void;
   readonly dropFile: (input: DropFileInput) => void;
   readonly mergePerson: (sourcePersonId: string, targetPersonId: string) => void;
   readonly linkIdentity: (personId: string, namespace: string, handle: string) => void;
@@ -203,10 +287,13 @@ export interface ConsoleActions {
 
 export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
   readonly snapshot: ConsoleSnapshot;
+  readonly connectionState: ConsoleConnectionState;
+  readonly searchResult: ConsoleSearchResult | null;
+  readonly isSearching: boolean;
   readonly actions: ConsoleActions;
 } {
   const store = storeFor(runtime);
-  const snapshot = useSyncExternalStore(store.subscribe, store.get, store.get);
+  const storeState = useSyncExternalStore(store.subscribe, store.get, store.get);
 
   const actions = useMemo<ConsoleActions>(
     () => ({
@@ -221,6 +308,7 @@ export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
         store.dispatch({ action: "configureMasterKey", payload: { keyId, secretKey } }),
       runQuery: (grantId, queryText, humanConfirmed) =>
         store.dispatch({ action: "runQuery", payload: { grantId, queryText, humanConfirmed } }),
+      searchVault: (queryText, source) => store.searchVault(queryText, source),
       dropFile: (input) => store.dispatch({ action: "dropFile", payload: input }),
       mergePerson: (sourcePersonId, targetPersonId) =>
         store.dispatch({ action: "mergePerson", payload: { sourcePersonId, targetPersonId } }),
@@ -240,5 +328,11 @@ export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
     [store],
   );
 
-  return { snapshot, actions };
+  return {
+    snapshot: storeState.snapshot,
+    connectionState: storeState.connectionState,
+    searchResult: storeState.searchResult,
+    isSearching: storeState.isSearching,
+    actions,
+  };
 }

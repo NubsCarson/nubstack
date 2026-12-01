@@ -410,7 +410,7 @@ function CredentialsVaultCard({ snapshot, actions }: AirgapPanelProps) {
           <Input
             id="cred-secret-input"
             type="password"
-            autoComplete="off"
+            autoComplete="new-password"
             placeholder="Paste connector token locally..."
             value={credSecret}
             onChange={(e) => setCredSecret(e.target.value)}
@@ -429,23 +429,27 @@ function CredentialsVaultCard({ snapshot, actions }: AirgapPanelProps) {
         <div className="text-xs font-semibold text-muted-foreground">
           Sealed Credentials ({policy.credentialIds.length})
         </div>
-        {policy.credentialIds.map((id) => {
-          const meta = metadata.credentials[id];
-          return (
-            <div
-              key={id}
-              className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
-            >
-              <div className="flex flex-col">
-                <span className="font-mono font-medium text-foreground">{id}</span>
-                <span className="text-muted-foreground">{meta?.provider ?? "Local Connector"}</span>
+        {policy.credentialIds.length === 0 ? (
+          <p className="text-xs text-muted-foreground">No connector credentials sealed yet.</p>
+        ) : (
+          policy.credentialIds.map((id) => {
+            const meta = metadata.credentials[id];
+            return (
+              <div
+                key={id}
+                className="flex items-center justify-between gap-2 rounded-md border border-border bg-background px-3 py-2 text-xs"
+              >
+                <div className="flex flex-col">
+                  <span className="font-mono font-medium text-foreground">{id}</span>
+                  <span className="text-muted-foreground">{meta?.provider ?? "Local Connector"}</span>
+                </div>
+                <span className="rounded-sm bg-muted px-2 py-0.5 font-mono text-muted-foreground">
+                  •••••••• · {meta?.storedAt ?? "Sealed"}
+                </span>
               </div>
-              <span className="rounded-sm bg-muted px-2 py-0.5 font-mono text-muted-foreground">
-                •••••••• · {meta?.storedAt ?? "Sealed"}
-              </span>
-            </div>
-          );
-        })}
+            );
+          })
+        )}
       </div>
 
       <form onSubmit={handleRotateMasterKey} className="flex flex-col gap-2 border-t border-border pt-3">
@@ -453,14 +457,14 @@ function CredentialsVaultCard({ snapshot, actions }: AirgapPanelProps) {
         <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <Input
             aria-label="Master Key ID"
-            placeholder="mk-mac-enclave-02"
+            placeholder="mk-local-01"
             value={masterKeyId}
             onChange={(e) => setMasterKeyId(e.target.value)}
           />
           <Input
             aria-label="Master Key Passphrase"
             type="password"
-            autoComplete="off"
+            autoComplete="new-password"
             placeholder="Passphrase..."
             value={masterKeySecret}
             onChange={(e) => setMasterKeySecret(e.target.value)}

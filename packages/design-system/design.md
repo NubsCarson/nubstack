@@ -36,28 +36,28 @@ this prose into tokens. To change the design, describe it, and have the change w
 <!-- tokens:start -->
 | Color | Light | Dark |
 | --- | --- | --- |
-| `background` | oklch(0.976 0.001 286.4) | oklch(0.17 0.006 285.7) |
-| `foreground` | oklch(0.21 0.006 285.9) | oklch(0.944 0.005 286.3) |
-| `card` | oklch(1 0 0) | oklch(0.206 0.008 285.7) |
-| `card-foreground` | oklch(0.21 0.006 285.9) | oklch(0.944 0.005 286.3) |
-| `popover` | oklch(1 0 0) | oklch(0.206 0.008 285.7) |
-| `popover-foreground` | oklch(0.21 0.006 285.9) | oklch(0.944 0.005 286.3) |
-| `primary` | oklch(0.511 0.23 277) | oklch(0.682 0.173 282.3) |
-| `primary-foreground` | oklch(1 0 0) | oklch(0.17 0.006 285.7) |
-| `secondary` | oklch(0.959 0.004 286.3) | oklch(0.25 0.011 285.6) |
-| `secondary-foreground` | oklch(0.21 0.006 285.9) | oklch(0.944 0.005 286.3) |
-| `muted` | oklch(0.959 0.004 286.3) | oklch(0.25 0.011 285.6) |
-| `muted-foreground` | oklch(0.532 0.017 285.8) | oklch(0.709 0.016 286) |
-| `accent` | oklch(0.958 0.02 279.9) | oklch(0.276 0.072 281.7) |
-| `accent-foreground` | oklch(0.21 0.006 285.9) | oklch(0.944 0.005 286.3) |
-| `destructive` | oklch(0.577 0.215 27.3) | oklch(0.711 0.166 22.2) |
-| `destructive-foreground` | oklch(1 0 0) | oklch(0.17 0.006 285.7) |
-| `border` | oklch(0.92 0.004 286.3) | oklch(0.288 0.013 285.6) |
-| `input` | oklch(0.64 0.012 286.1) | oklch(0.52 0.014 285.7) |
-| `ring` | oklch(0.511 0.23 277) | oklch(0.682 0.173 282.3) |
-| `ok` | oklch(0.527 0.137 150.1) | oklch(0.8 0.182 151.7) |
-| `warn` | oklch(0.555 0.146 49) | oklch(0.837 0.164 84.4) |
-| `info` | oklch(0.5 0.13 255) | oklch(0.82 0.09 253) |
+| `background` | oklch(1 0 0) | oklch(0.06 0 0) |
+| `foreground` | oklch(0.145 0 0) | oklch(0.98 0 0) |
+| `card` | oklch(1 0 0) | oklch(0.115 0 0) |
+| `card-foreground` | oklch(0.145 0 0) | oklch(0.98 0 0) |
+| `popover` | oklch(1 0 0) | oklch(0.115 0 0) |
+| `popover-foreground` | oklch(0.145 0 0) | oklch(0.98 0 0) |
+| `primary` | oklch(0.145 0 0) | oklch(0.98 0 0) |
+| `primary-foreground` | oklch(1 0 0) | oklch(0.06 0 0) |
+| `secondary` | oklch(0.968 0 0) | oklch(0.17 0 0) |
+| `secondary-foreground` | oklch(0.145 0 0) | oklch(0.98 0 0) |
+| `muted` | oklch(0.968 0 0) | oklch(0.155 0 0) |
+| `muted-foreground` | oklch(0.49 0 0) | oklch(0.64 0 0) |
+| `accent` | oklch(0.955 0 0) | oklch(0.19 0 0) |
+| `accent-foreground` | oklch(0.145 0 0) | oklch(0.98 0 0) |
+| `destructive` | oklch(0.55 0.21 27) | oklch(0.64 0.19 24) |
+| `destructive-foreground` | oklch(1 0 0) | oklch(0.98 0 0) |
+| `border` | oklch(0.91 0 0) | oklch(0.21 0 0) |
+| `input` | oklch(0.86 0 0) | oklch(0.26 0 0) |
+| `ring` | oklch(0.145 0 0) | oklch(0.98 0 0) |
+| `ok` | oklch(0.52 0.14 150) | oklch(0.74 0.17 148) |
+| `warn` | oklch(0.6 0.14 65) | oklch(0.79 0.14 75) |
+| `info` | oklch(0.45 0.02 260) | oklch(0.74 0.02 260) |
 
 | Token | Value |
 | --- | --- |

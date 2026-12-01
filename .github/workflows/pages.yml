@@ -39,10 +39,11 @@ jobs:
       - name: Build site
         run: pnpm build
 
-      - name: Prepare Pages artifact (CNAME + .nojekyll)
+      - name: Prepare Pages artifact (CNAME + .nojekyll + SPA 404)
         shell: bash
         run: |
           printf 'nubstack.dev\n' > apps/console/dist/CNAME
+          cp apps/console/dist/index.html apps/console/dist/404.html
           touch apps/console/dist/.nojekyll
 
       - uses: actions/upload-pages-artifact@v3

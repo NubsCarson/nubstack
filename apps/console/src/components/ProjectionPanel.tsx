@@ -1,5 +1,5 @@
 import { attestProjectionText, Projection } from "@nubstack/core";
-import { Alert, Button, Card, CardTitle, Label, Textarea, cn } from "@repo/ui";
+import { Alert, Button, Card, CardTitle, EmptyState, Label, Textarea, cn } from "@repo/ui";
 import { useState } from "react";
 import type { ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
@@ -28,7 +28,7 @@ export interface ProjectionPanelProps {
 
 export function ProjectionPanel({ snapshot, actions }: ProjectionPanelProps) {
   const { projection, metadata } = snapshot;
-  const [selectedId, setSelectedId] = useState(projection.capsules[0]?.capsuleId ?? "cap-match-01");
+  const [selectedId, setSelectedId] = useState("");
   const activeCapsule =
     projection.capsules.find((c) => c.capsuleId === selectedId) ?? projection.capsules[0] ?? Projection.emptyCapsule;
   const storedPreview = metadata.capsules[activeCapsule.capsuleId];
@@ -72,36 +72,40 @@ export function ProjectionPanel({ snapshot, actions }: ProjectionPanelProps) {
       <div className="flex flex-col gap-3 lg:col-span-4">
         <Card className="gap-3 p-5">
           <div className="flex items-center justify-between gap-2">
-            <CardTitle>The Network Capsules</CardTitle>
+            <CardTitle>Projection Capsules</CardTitle>
             <span className="font-mono text-xs text-muted-foreground">{projection.capsules.length} total</span>
           </div>
-          {projection.capsules.map((capsule) => {
-            const preview = metadata.capsules[capsule.capsuleId];
-            const selected = capsule.capsuleId === activeCapsule.capsuleId;
-            return (
-              <button
-                key={capsule.capsuleId}
-                type="button"
-                aria-pressed={selected}
-                onClick={() => setSelectedId(capsule.capsuleId)}
-                className={cn(
-                  "flex flex-col gap-1.5 rounded-md border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  selected ? "border-primary bg-accent" : "border-border bg-background hover:bg-muted/50",
-                )}
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-sm font-semibold text-foreground">{capsule.kind}</span>
-                  <span className={cn("rounded-sm px-2 py-0.5 font-mono text-xs", capsuleStatusTone(capsule.status))}>
-                    {capsule.status}
+          {projection.capsules.length === 0 ? (
+            <EmptyState title="No projection capsules drafted yet." />
+          ) : (
+            projection.capsules.map((capsule) => {
+              const preview = metadata.capsules[capsule.capsuleId];
+              const selected = capsule.capsuleId === activeCapsule.capsuleId;
+              return (
+                <button
+                  key={capsule.capsuleId}
+                  type="button"
+                  aria-pressed={selected}
+                  onClick={() => setSelectedId(capsule.capsuleId)}
+                  className={cn(
+                    "flex flex-col gap-1.5 rounded-md border p-3 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    selected ? "border-primary bg-accent" : "border-border bg-background hover:bg-muted/50",
+                  )}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-semibold text-foreground">{capsule.kind}</span>
+                    <span className={cn("rounded-sm px-2 py-0.5 font-mono text-xs", capsuleStatusTone(capsule.status))}>
+                      {capsule.status}
+                    </span>
+                  </div>
+                  <span className="text-xs text-muted-foreground">{preview?.title ?? capsule.capsuleId}</span>
+                  <span className="font-mono text-xs text-muted-foreground">
+                    {capsule.targetApp} · rev {capsule.revision}
                   </span>
-                </div>
-                <span className="text-xs text-muted-foreground">{preview?.title ?? capsule.capsuleId}</span>
-                <span className="font-mono text-xs text-muted-foreground">
-                  {capsule.targetApp} · rev {capsule.revision}
-                </span>
-              </button>
-            );
-          })}
+                </button>
+              );
+            })
+          )}
         </Card>
 
         <Card className="gap-3 p-5">
@@ -127,80 +131,91 @@ export function ProjectionPanel({ snapshot, actions }: ProjectionPanelProps) {
       </div>
 
       <Card className="gap-4 p-5 lg:col-span-8">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-col gap-0.5">
-            <CardTitle>
-              {activeCapsule.kind} · {storedPreview?.title ?? activeCapsule.capsuleId}
-            </CardTitle>
-            <span className="font-mono text-xs text-muted-foreground">
-              Target: {activeCapsule.targetApp} · Hash: {activeCapsule.contentHash.slice(0, 20)} · Rev{" "}
-              {activeCapsule.revision}
-            </span>
-          </div>
-          <span className={cn("rounded-sm px-2.5 py-1 font-mono text-xs font-medium", capsuleStatusTone(activeCapsule.status))}>
-            {activeCapsule.status}
-          </span>
-        </div>
+        {projection.capsules.length === 0 ? (
+          <EmptyState title="Agents draft scrubbed external capsules via `projection_draft`. You preview and approve the exact SHA-256 hash here before anything leaves your node." />
+        ) : (
+          <>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <CardTitle>
+                  {activeCapsule.kind} · {storedPreview?.title ?? activeCapsule.capsuleId}
+                </CardTitle>
+                <span className="font-mono text-xs text-muted-foreground">
+                  Target: {activeCapsule.targetApp} · Hash: {activeCapsule.contentHash.slice(0, 20)} · Rev{" "}
+                  {activeCapsule.revision}
+                </span>
+              </div>
+              <span
+                className={cn(
+                  "rounded-sm px-2.5 py-1 font-mono text-xs font-medium",
+                  capsuleStatusTone(activeCapsule.status),
+                )}
+              >
+                {activeCapsule.status}
+              </span>
+            </div>
 
-        <Alert variant={isClean ? "ok" : "destructive"}>
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <span className="font-medium">
-              {isClean ? "Zero-Raw-Data Attestation Verified" : "PII Scrub Check Failed — Edit Blocked"}
-            </span>
-            <span className="font-mono text-xs">
-              Raw Messages: {effectiveScrub.containsRawMessages ? "FAIL" : "0"} · 3P Handles:{" "}
-              {effectiveScrub.containsThirdPartyHandles ? "FAIL" : "0"} · Secrets:{" "}
-              {effectiveScrub.containsSecrets ? "FAIL" : "0"}
-            </span>
-          </div>
-        </Alert>
+            <Alert variant={isClean ? "ok" : "destructive"}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="font-medium">
+                  {isClean ? "Zero-Raw-Data Attestation Verified" : "PII Scrub Check Failed — Edit Blocked"}
+                </span>
+                <span className="font-mono text-xs">
+                  Raw Messages: {effectiveScrub.containsRawMessages ? "FAIL" : "0"} · 3P Handles:{" "}
+                  {effectiveScrub.containsThirdPartyHandles ? "FAIL" : "0"} · Secrets:{" "}
+                  {effectiveScrub.containsSecrets ? "FAIL" : "0"}
+                </span>
+              </div>
+            </Alert>
 
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor="projection-payload-editor">Exact PII-Stripped Capsule Payload</Label>
-          <Textarea
-            id="projection-payload-editor"
-            rows={10}
-            disabled={!canEdit}
-            value={editorValue}
-            onChange={(e) =>
-              setDraftEdits((prev) => ({
-                ...prev,
-                [activeCapsule.capsuleId]: e.target.value,
-              }))
-            }
-            className="font-mono text-xs"
-          />
-        </div>
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor="projection-payload-editor">Exact PII-Stripped Capsule Payload</Label>
+              <Textarea
+                id="projection-payload-editor"
+                rows={10}
+                disabled={!canEdit}
+                value={editorValue}
+                onChange={(e) =>
+                  setDraftEdits((prev) => ({
+                    ...prev,
+                    [activeCapsule.capsuleId]: e.target.value,
+                  }))
+                }
+                className="font-mono text-xs"
+              />
+            </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
-          <div className="flex items-center gap-2">
-            {canEdit && isDirty ? (
-              <Button type="button" size="sm" variant="secondary" onClick={handleSaveEdit}>
-                Save Edit (Re-hash &amp; Clear Approval)
-              </Button>
-            ) : null}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              size="sm"
-              variant="destructive"
-              disabled={!canRevoke}
-              onClick={() => actions.revokeCapsule(activeCapsule.capsuleId)}
-            >
-              Revoke
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="primary"
-              disabled={!canApproveAndDispatch}
-              onClick={() => actions.approveAndDispatch(activeCapsule.capsuleId)}
-            >
-              Approve &amp; Dispatch
-            </Button>
-          </div>
-        </div>
+            <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-3">
+              <div className="flex items-center gap-2">
+                {canEdit && isDirty ? (
+                  <Button type="button" size="sm" variant="secondary" onClick={handleSaveEdit}>
+                    Save Edit (Re-hash &amp; Clear Approval)
+                  </Button>
+                ) : null}
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="destructive"
+                  disabled={!canRevoke}
+                  onClick={() => actions.revokeCapsule(activeCapsule.capsuleId)}
+                >
+                  Revoke
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="primary"
+                  disabled={!canApproveAndDispatch}
+                  onClick={() => actions.approveAndDispatch(activeCapsule.capsuleId)}
+                >
+                  Approve &amp; Dispatch
+                </Button>
+              </div>
+            </div>
+          </>
+        )}
       </Card>
     </div>
   );

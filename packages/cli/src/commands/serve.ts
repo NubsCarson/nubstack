@@ -45,6 +45,17 @@ function contentTypeForPath(filePath: string): string {
       return "text/css; charset=utf-8";
     case ".svg":
       return "image/svg+xml";
+    case ".png":
+      return "image/png";
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".webp":
+      return "image/webp";
+    case ".mp4":
+      return "video/mp4";
+    case ".webm":
+      return "video/webm";
     case ".json":
       return "application/json; charset=utf-8";
     case ".md":
@@ -54,11 +65,16 @@ function contentTypeForPath(filePath: string): string {
   }
 }
 
-function tryServeStatic(consoleDir: string | undefined, pathname: string): HttpResponseSpec | undefined {
+function isBinaryAsset(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".mp4" || ext === ".webm" || ext === ".ico";
+}
+
+function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest): HttpResponseSpec | undefined {
   if (!consoleDir || !fs.existsSync(consoleDir)) {
     return undefined;
   }
-  const rel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+  const rel = request.pathname === "/" ? "index.html" : request.pathname.replace(/^\/+/, "");
   const resolvedRoot = path.resolve(consoleDir);
   const candidate = path.resolve(resolvedRoot, rel);
   if (candidate !== resolvedRoot && !candidate.startsWith(`${resolvedRoot}${path.sep}`)) {
@@ -70,9 +86,45 @@ function tryServeStatic(consoleDir: string | undefined, pathname: string): HttpR
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
     return undefined;
   }
+  const contentType = contentTypeForPath(target);
+  if (isBinaryAsset(target)) {
+    const stat = fs.statSync(target);
+    const rangeHeader = request.headers.range;
+    if (rangeHeader && /^bytes=\d+-\d*$/.test(rangeHeader)) {
+      const [startStr, endStr] = rangeHeader.replace("bytes=", "").split("-");
+      const start = Number.parseInt(startStr ?? "0", 10);
+      const end = endStr ? Math.min(Number.parseInt(endStr, 10), stat.size - 1) : stat.size - 1;
+      if (start <= end && start < stat.size) {
+        const chunkLen = end - start + 1;
+        const buf = Buffer.alloc(chunkLen);
+        const fd = fs.openSync(target, "r");
+        try {
+          fs.readSync(fd, buf, 0, chunkLen, start);
+        } finally {
+          fs.closeSync(fd);
+        }
+        request.response.writeHead(206, {
+          "content-type": contentType,
+          "content-range": `bytes ${String(start)}-${String(end)}/${String(stat.size)}`,
+          "accept-ranges": "bytes",
+          "content-length": String(chunkLen),
+        });
+        request.response.end(buf);
+        return { status: 206, handled: true };
+      }
+    }
+    const bytes = fs.readFileSync(target);
+    request.response.writeHead(200, {
+      "content-type": contentType,
+      "accept-ranges": "bytes",
+      "content-length": String(bytes.byteLength),
+    });
+    request.response.end(bytes);
+    return { status: 200, handled: true };
+  }
   return {
     status: 200,
-    headers: { "content-type": contentTypeForPath(target) },
+    headers: { "content-type": contentType },
     body: fs.readFileSync(target, "utf8"),
   };
 }
@@ -198,7 +250,7 @@ export const serveCommand = defineCommand({
               if (apiResponse !== undefined) {
                 return apiResponse;
               }
-              return tryServeStatic(consoleDir, request.pathname);
+              return tryServeStatic(consoleDir, request);
             },
           }),
           layer,
@@ -246,9 +298,10 @@ export const serveCommand = defineCommand({
       }
 
       ctx.io.writeOut(`Nub Stack server listening on ${running.url}\n`);
-      ctx.io.writeOut(`  MCP endpoint: ${running.url}/mcp (OAuth 2.1 PKCE S256)\n`);
-      ctx.io.writeOut(`  Console API:  ${running.url}/api/console/snapshot\n`);
-      ctx.io.writeOut(`  Agent skill:  ${running.url}/SKILL.md\n`);
+      ctx.io.writeOut(`  Local Console: ${running.url}/console\n`);
+      ctx.io.writeOut(`  MCP endpoint:  ${running.url}/mcp (OAuth 2.1 PKCE S256)\n`);
+      ctx.io.writeOut(`  Console API:   ${running.url}/api/console/snapshot\n`);
+      ctx.io.writeOut(`  Agent skill:   ${running.url}/SKILL.md\n`);
       if (flags.relay) {
         ctx.io.writeOut(`  Blind relay:  ${running.url}/capsules\n`);
       }
