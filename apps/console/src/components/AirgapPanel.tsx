@@ -15,22 +15,22 @@ const POSTURE_OPTIONS: readonly {
     id: "OpenVault",
     title: "Open Vault",
     badge: "AGI-pilled · low-cortisol max speed",
-    tone: "border-warn bg-warn/10",
+    tone: "border-foreground bg-muted/60",
     indicator: "bg-warn",
   },
   {
     id: "Compartments",
     title: "Compartments",
     badge: "Balanced · 1-click presets",
-    tone: "border-ok bg-ok/10",
+    tone: "border-foreground bg-muted/60",
     indicator: "bg-ok",
   },
   {
     id: "Paranoid",
     title: "Paranoid",
     badge: "Vitalik/Snowden · per-query consent + encryption",
-    tone: "border-primary bg-primary/10",
-    indicator: "bg-primary",
+    tone: "border-foreground bg-muted/60",
+    indicator: "bg-foreground",
   },
 ];
 
@@ -179,7 +179,7 @@ function GrantsCard({ snapshot, actions }: AirgapPanelProps) {
           {pendingGrants.map((grant) => (
             <div
               key={grant.grantId}
-              className="flex flex-col gap-3 rounded-md border border-warn bg-warn/10 p-3 sm:flex-row sm:items-center sm:justify-between"
+              className="flex flex-col gap-3 rounded-lg border border-border bg-muted/40 p-3 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="flex flex-col gap-1">
                 <span className="text-sm font-medium text-foreground">{grant.actorId}</span>

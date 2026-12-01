@@ -1,6 +1,6 @@
 import { getAgentLink, getHermesSkillLink, type AgentId, type Platform } from "agent-deeplinks";
 import { AgentIcon, AgentLink } from "agent-deeplinks/react";
-import { Card, cn } from "@repo/ui";
+import { cn } from "@repo/ui";
 import { useRef, useState } from "react";
 
 const LAUNCHER_TARGETS: readonly {
@@ -58,89 +58,68 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
   };
 
   return (
-    <Card className="gap-5 p-6 sm:p-8">
-      <div className="mx-auto flex w-full max-w-3xl flex-col items-center gap-4 text-center">
-        <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs text-muted-foreground">
-          <span className="rounded-sm bg-muted px-2 py-0.5 text-foreground">100% MIT</span>
-          <span aria-hidden>·</span>
-          <span>313/313 Dafny Proved</span>
-          <span aria-hidden>·</span>
-          <span>Node 26 SQLite + OAuth 2.1 MCP</span>
-        </div>
+    <section className="flex flex-col items-center gap-8 pt-6 pb-4 text-center sm:pt-12">
+      <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs text-muted-foreground">
+        <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-foreground">
+          100% MIT
+        </span>
+        <span aria-hidden>·</span>
+        <span>313/313 Dafny Proved</span>
+        <span aria-hidden>·</span>
+        <span>Node 26 SQLite + OAuth 2.1 MCP</span>
+      </div>
 
-        <h2 className="text-balance text-3xl font-bold tracking-tight text-foreground sm:text-5xl">
-          Own your{" "}
-          <span className="inline-block rounded-lg bg-foreground px-3 py-0.5 text-background">
-            memory.
+      <h2 className="text-balance text-5xl font-extrabold tracking-tight text-foreground sm:text-7xl">
+        Own your{" "}
+        <span className="inline-block rounded-xl bg-foreground px-4 py-1 text-background">
+          memory.
+        </span>
+      </h2>
+
+      <p className="max-w-xl text-pretty text-base text-muted-foreground sm:text-lg">
+        Local-first personal NAS &amp; unified AI-agent memory hub. Paste one skill into any agent —
+        every secret stays behind your local airgap.
+      </p>
+
+      <div className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2.5 shadow-md">
+        <code className="min-w-0 flex-1 truncate text-left font-mono text-xs text-foreground sm:text-sm">
+          {prompt}
+        </code>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            data-copied={copyState === "copied" ? "" : undefined}
+            data-failed={copyState === "failed" ? "" : undefined}
+            onClick={() => void copyPrompt()}
+            className="inline-flex min-h-9 min-w-18 cursor-pointer items-center justify-center rounded-xl bg-foreground px-4 py-1.5 text-xs font-semibold text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {copyState === "copied" ? "Copied ✓" : copyState === "failed" ? "Retry" : "Copy"}
+          </button>
+          <span
+            role="status"
+            className={cn(
+              "font-mono text-xs text-muted-foreground transition-opacity motion-reduce:transition-none",
+              statusMessage === "" ? "sr-only opacity-0" : "opacity-100",
+            )}
+          >
+            {statusMessage}
           </span>
-        </h2>
-
-        <p className="max-w-xl text-pretty text-sm text-muted-foreground sm:text-base">
-          Your local-first personal NAS &amp; unified AI-agent memory hub — paste one skill into any
-          agent and keep every secret behind your local airgap.
-        </p>
-
-        <div className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 rounded-xl border border-input bg-background px-3 py-2 shadow-sm">
-          <code className="min-w-0 flex-1 truncate text-left font-mono text-xs text-foreground sm:text-sm">
-            {prompt}
-          </code>
-          <div className="flex shrink-0 items-center gap-2">
-            <button
-              type="button"
-              data-copied={copyState === "copied" ? "" : undefined}
-              data-failed={copyState === "failed" ? "" : undefined}
-              onClick={() => void copyPrompt()}
-              className="inline-flex min-h-8 min-w-16 cursor-pointer items-center justify-center rounded-lg bg-foreground px-3.5 py-1.5 text-xs font-semibold text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {copyState === "copied" ? "Copied ✓" : copyState === "failed" ? "Retry" : "Copy"}
-            </button>
-            <span
-              role="status"
-              className={cn(
-                "font-mono text-xs text-muted-foreground transition-opacity motion-reduce:transition-none",
-                statusMessage === "" ? "sr-only opacity-0" : "opacity-100",
-              )}
-            >
-              {statusMessage}
-            </span>
-          </div>
         </div>
+      </div>
 
-        <div className="flex w-full flex-wrap items-center justify-center gap-2">
-          {LAUNCHER_TARGETS.map((target) => {
-            const baseClasses = cn(
-              "inline-flex items-center justify-center gap-2 rounded-lg border border-input bg-background px-3 py-2 text-xs font-medium text-foreground transition-colors hover:border-foreground hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-            );
+      <div className="flex w-full max-w-3xl flex-wrap items-center justify-center gap-2">
+        {LAUNCHER_TARGETS.map((target) => {
+          const baseClasses = cn(
+            "inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          );
 
-            if (target.mode === "hermes-skill") {
-              const href =
-                getHermesSkillLink(skillUrl) ?? getAgentLink("hermes", "desktop") ?? undefined;
-              return (
-                <a
-                  key={target.id}
-                  href={href}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  aria-label={`Launch ${target.label} with Nub Stack skill`}
-                  className={baseClasses}
-                >
-                  <AgentIcon
-                    agent={target.id}
-                    width={16}
-                    height={16}
-                    className={cn(target.monochromeDark && "dark:invert")}
-                  />
-                  <span className="truncate">{target.label}</span>
-                </a>
-              );
-            }
-
+          if (target.mode === "hermes-skill") {
+            const href =
+              getHermesSkillLink(skillUrl) ?? getAgentLink("hermes", "desktop") ?? undefined;
             return (
-              <AgentLink
+              <a
                 key={target.id}
-                agent={target.id}
-                platform={target.platform}
-                options={{ prompt }}
+                href={href}
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`Launch ${target.label} with Nub Stack skill`}
@@ -153,31 +132,65 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
                   className={cn(target.monochromeDark && "dark:invert")}
                 />
                 <span className="truncate">{target.label}</span>
-              </AgentLink>
+              </a>
             );
-          })}
-        </div>
+          }
 
-        <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-muted-foreground">
-          <a
-            href="/SKILL.md"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-mono underline-offset-4 hover:text-foreground hover:underline"
-          >
-            {skillUrl}
-          </a>
-          <span aria-hidden>·</span>
-          <a
-            href="https://github.com/NubsCarson/nubstack"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="font-mono underline-offset-4 hover:text-foreground hover:underline"
-          >
-            github.com/NubsCarson/nubstack
-          </a>
+          return (
+            <AgentLink
+              key={target.id}
+              agent={target.id}
+              platform={target.platform}
+              options={{ prompt }}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label={`Launch ${target.label} with Nub Stack skill`}
+              className={baseClasses}
+            >
+              <AgentIcon
+                agent={target.id}
+                width={16}
+                height={16}
+                className={cn(target.monochromeDark && "dark:invert")}
+              />
+              <span className="truncate">{target.label}</span>
+            </AgentLink>
+          );
+        })}
+      </div>
+
+      <div className="grid w-full grid-cols-1 gap-3 pt-4 text-left sm:grid-cols-3">
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="font-mono text-xs text-muted-foreground">01 · ZERO-API CAPTURE</div>
+          <div className="mt-1.5 text-sm font-semibold text-foreground">
+            Files, Coding Sessions &amp; Signed-In Apps
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            Streams multi-GB Codex, Claude Code, Antigravity &amp; iMessage logs locally, plus
+            zero-API <code className="font-mono text-foreground">lcu</code>/browser capture.
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="font-mono text-xs text-muted-foreground">02 · VERIFIED AIRGAP</div>
+          <div className="mt-1.5 text-sm font-semibold text-foreground">
+            3-Posture Dial · 313/313 Dafny Proofs
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            Secrets never enter chat. Flip between Open Vault, Compartments, and Paranoid with
+            instant OAuth grant revocation.
+          </p>
+        </div>
+        <div className="rounded-xl border border-border bg-card p-5">
+          <div className="font-mono text-xs text-muted-foreground">03 · MULTI-DEVICE MESH</div>
+          <div className="mt-1.5 text-sm font-semibold text-foreground">
+            Phone → Mac Dispatch &amp; MIT E2EE Sync
+          </div>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            Send tasks from ChatGPT on iPhone to Claude Code on Mac and replicate encrypted HLC
+            capsules across Mac, VPS, and Pi.
+          </p>
         </div>
       </div>
-    </Card>
+    </section>
   );
 }
