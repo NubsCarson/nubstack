@@ -85,7 +85,7 @@ export async function runSyncPass(
 export const syncCommand = defineCommand({
   name: "sync",
   summary: "MIT end-to-end encrypted HLC capsule sync across Mac, VPS, Pi, Linux, Windows, and Phone",
-  usage: "pnpm cli sync <identity|status|authorize-device|revoke-device|seal|push|pull|sync-once|relay> [options] [--json]",
+  usage: "nubstack sync <identity|status|authorize-device|revoke-device|seal|push|pull|sync-once|relay> [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     relay: { kind: "string", short: "r", description: "Blind relay base URL (e.g. http://127.0.0.1:4190)" },

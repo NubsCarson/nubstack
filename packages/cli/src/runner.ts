@@ -178,7 +178,7 @@ function describeFlag(name: string, spec: FlagSpec): string {
 function formatGlobalHelp(commands: readonly RegisteredCommand[]): string {
   const width = Math.max(4, ...commands.map((cmd) => cmd.name.length)) + 2;
   const lines = [
-    "Usage: pnpm cli <command> [options]",
+    "Usage: nubstack <command> [options]",
     "",
     "Commands:",
     `  ${"help".padEnd(width)}List commands or show help for one command`,
@@ -201,7 +201,7 @@ function formatCommandHelp(command: RegisteredCommand): string {
   ];
   const width = Math.max(...flagRows.map(([label]) => label.length)) + 2;
   const lines = [
-    `Usage: ${command.usage ?? `pnpm cli ${command.name} [options]`}`,
+    `Usage: ${command.usage ?? `nubstack ${command.name} [options]`}`,
     "",
     command.summary,
     "",
@@ -216,7 +216,7 @@ function commandManifest(command: RegisteredCommand) {
   return {
     name: command.name,
     summary: command.summary,
-    usage: command.usage ?? `pnpm cli ${command.name} [options]`,
+    usage: command.usage ?? `nubstack ${command.name} [options]`,
     flags: command.flags,
   };
 }
@@ -331,7 +331,7 @@ export async function runCli(options: RunCliOptions): Promise<number> {
     }
     const target = byName.get(targetName);
     if (!target) {
-      emitFailure(options.io, json, "help", `Unknown command "${targetName}". Run "pnpm cli --help" to list commands.`);
+      emitFailure(options.io, json, "help", `Unknown command "${targetName}". Run "nubstack --help" to list commands.`);
       return 2;
     }
     emitHelp(options.io, json, options.commands, target);
@@ -345,7 +345,7 @@ export async function runCli(options: RunCliOptions): Promise<number> {
       options.io,
       leading.json || tailFlags.json,
       undefined,
-      `Unknown command "${first}". Run "pnpm cli --help" to list commands.`,
+      `Unknown command "${first}". Run "nubstack --help" to list commands.`,
     );
     return 2;
   }

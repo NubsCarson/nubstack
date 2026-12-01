@@ -102,7 +102,7 @@ function formatStatus(status: WorkspaceStatus): readonly string[] {
 export const statusCommand = defineCommand({
   name: "status",
   summary: "Inspect workspace packages, specs, generated outputs, and optional local vault state",
-  usage: "pnpm cli status [--package <name|path>] [--data-dir <dir>] [--json]",
+  usage: "nubstack status [--package <name|path>] [--data-dir <dir>] [--json]",
   flags: {
     package: {
       kind: "string",

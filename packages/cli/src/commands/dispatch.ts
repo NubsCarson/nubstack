@@ -7,7 +7,7 @@ import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 export const dispatchCommand = defineCommand({
   name: "dispatch",
   summary: "Cross-device agent task dispatch mailbox (list, send, approve, status, cancel)",
-  usage: "pnpm cli dispatch <list|send|approve|status|cancel> [options] [--json]",
+  usage: "nubstack dispatch <list|send|approve|status|cancel> [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     task: { kind: "string", short: "t", description: "Task ID" },

@@ -23,4 +23,4 @@ export {
   type RedactionResult,
 } from "./shared.vibe"
 
-export const NUBSTACK_VERSION = "0.1.0"
+export const NUBSTACK_VERSION = "0.1.1"

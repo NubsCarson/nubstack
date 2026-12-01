@@ -132,7 +132,7 @@ function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest)
 export const serveCommand = defineCommand({
   name: "serve",
   summary: "Start the nubstack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
-  usage: "pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
+  usage: "nubstack serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     host: { kind: "string", description: "Bind address (default 127.0.0.1)" },

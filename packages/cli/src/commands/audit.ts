@@ -5,7 +5,7 @@ import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 export const auditCommand = defineCommand({
   name: "audit",
   summary: "Inspect append-only Policy, Dispatch, and Storage audit logs",
-  usage: "pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--data-dir <dir>] [--json]",
+  usage: "nubstack audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--data-dir <dir>] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     kind: { kind: "string", short: "k", description: "Log filter: all, policy, dispatch, or storage" },

@@ -160,7 +160,7 @@ function tryExec(cmd: string, args: readonly string[]): { readonly ok: boolean; 
 export const daemonCommand = defineCommand({
   name: "daemon",
   summary: "Install, uninstall, or inspect the OS auto-start background daemon (macOS LaunchAgent / Linux systemd --user)",
-  usage: "pnpm cli daemon <install|uninstall|status> [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--no-relay] [--no-watch] [--label <name>] [--platform <darwin|linux>] [--out-dir <dir>] [--dry-run] [--json]",
+  usage: "nubstack daemon <install|uninstall|status> [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--no-relay] [--no-watch] [--label <name>] [--platform <darwin|linux>] [--out-dir <dir>] [--dry-run] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     host: { kind: "string", description: "Bind address (default 127.0.0.1)" },

@@ -1,6 +1,6 @@
 {
   "name": "@nubstack/sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "MIT end-to-end encrypted capsule sync and pluggable transports for nubstack.",
   "license": "MIT",
   "private": true,

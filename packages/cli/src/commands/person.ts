@@ -5,7 +5,7 @@ import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 export const personCommand = defineCommand({
   name: "person",
   summary: "Inspect and manage the unified People Graph (list, add, link, merge, timeline)",
-  usage: "pnpm cli person <list|add|link|merge|timeline> [options] [--json]",
+  usage: "nubstack person <list|add|link|merge|timeline> [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     id: { kind: "string", description: "Person ID" },

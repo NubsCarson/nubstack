@@ -53,7 +53,7 @@ function mapDispatchKindToAlias(kind: Dispatch.RunnerKind): LocalRunnerKindAlias
 export const runnerCommand = defineCommand({
   name: "runner",
   summary: "Register and operate local cross-device runners (claude-code, codex, eliza, custom)",
-  usage: "pnpm cli runner <list|register|enable|disable|run-once|start> [options] [--json]",
+  usage: "nubstack runner <list|register|enable|disable|run-once|start> [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     id: { kind: "string", description: "Runner ID (e.g. claude-mac)" },

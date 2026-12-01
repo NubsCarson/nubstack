@@ -1,6 +1,6 @@
 {
   "name": "@nubstack/core",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Spec-owned formal core and Effect domain services for nubstack.",
   "license": "MIT",
   "private": true,

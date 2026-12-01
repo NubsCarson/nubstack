@@ -163,7 +163,7 @@ export interface InMemoryMcpPair {
 export async function createInMemoryMcpPair(
   server: Server,
   clientName = "nubstack-test-client",
-  clientVersion = "0.1.0",
+  clientVersion = "0.1.1",
 ): Promise<InMemoryMcpPair> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: clientName, version: clientVersion });

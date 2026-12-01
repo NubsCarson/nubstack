@@ -33,7 +33,7 @@ function guessMime(filePath: string): string {
 export const fileCommand = defineCommand({
   name: "file",
   summary: "Nextcloud-style SHA-256 content-addressed file drop, notes, decisions, and Markdown mirror",
-  usage: "pnpm cli file <put|get|list|mirror|pin> [options] [--json]",
+  usage: "nubstack file <put|get|list|mirror|pin> [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     path: { kind: "string", short: "p", description: "Local file path to store" },
@@ -55,7 +55,7 @@ export const fileCommand = defineCommand({
         case "put": {
           const sourcePath = flags.path ?? positionals[1];
           if (!sourcePath) {
-            return { ok: false, message: "Provide a file path: pnpm cli file put <path>", exitCode: 2 };
+            return { ok: false, message: "Provide a file path: nubstack file put <path>", exitCode: 2 };
           }
           const resolved = path.isAbsolute(sourcePath) ? sourcePath : path.resolve(ctx.cwd, sourcePath);
           if (!fs.existsSync(resolved)) {

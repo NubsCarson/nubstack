@@ -20,7 +20,7 @@ function presetSources(preset: string): readonly string[] {
 export const grantCommand = defineCommand({
   name: "grant",
   summary: "Manage zero-trust agent capability grants (list, create, request, approve, activate, revoke, revoke-all)",
-  usage: "pnpm cli grant <list|create|request|approve|activate|revoke|revoke-all> [options] [--json]",
+  usage: "nubstack grant <list|create|request|approve|activate|revoke|revoke-all> [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     id: { kind: "string", description: "Grant ID" },

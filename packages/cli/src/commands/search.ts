@@ -7,7 +7,7 @@ import { resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
 export const searchCommand = defineCommand({
   name: "search",
   summary: "Search unified local memory, files, messages, and coding sessions via FTS5 + Policy firewall",
-  usage: "pnpm cli search <query> [--space <csv>] [--source <csv>] [--kind <csv>] [--person <id>] [--grant <id>] [--limit <n>] [--human-confirmed] [--data-dir <dir>] [--json]",
+  usage: "nubstack search <query> [--space <csv>] [--source <csv>] [--kind <csv>] [--person <id>] [--grant <id>] [--limit <n>] [--human-confirmed] [--data-dir <dir>] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     space: { kind: "string", description: "Filter spaces CSV (PersonalComms,Dev,Files,Notes,Restricted)" },
@@ -21,7 +21,7 @@ export const searchCommand = defineCommand({
   run: async ({ flags, positionals }, ctx) => {
     const query = positionals.join(" ").trim();
     if (query.length === 0) {
-      return { ok: false, message: "Provide a search query: pnpm cli search <query>", exitCode: 2 };
+      return { ok: false, message: "Provide a search query: nubstack search <query>", exitCode: 2 };
     }
     const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
     const limit = flags.limit ? Math.max(1, Math.min(100, Number.parseInt(flags.limit, 10) || 20)) : 20;

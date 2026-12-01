@@ -11,7 +11,7 @@ import { resolveDataDir, withVaultStore } from "../vault-context.ts";
 export const mcpCommand = defineCommand({
   name: "mcp",
   summary: "Start the local stdio MCP server for Codex, Claude Code, Antigravity, OpenClaw, and Hermes",
-  usage: "pnpm cli mcp [--data-dir <dir>] [--grant <grantId>] [--actor <actorId>] [--human-confirmed] [--describe] [--json]",
+  usage: "nubstack mcp [--data-dir <dir>] [--grant <grantId>] [--actor <actorId>] [--human-confirmed] [--describe] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     grant: { kind: "string", short: "g", description: "Active grant ID (default grant-local-owner)" },

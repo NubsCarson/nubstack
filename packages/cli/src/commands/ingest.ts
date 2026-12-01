@@ -147,7 +147,7 @@ export async function runIngestPass(
 export const ingestCommand = defineCommand({
   name: "ingest",
   summary: "Run read-only local connectors with monotonic cursors and SHA-256 deduplication",
-  usage: "pnpm cli ingest --source <files|antigravity|codex|claude-code|imessage|discord|telegram|email|all> [--path <dir|file>] [--data-dir <dir>] [--json]",
+  usage: "nubstack ingest --source <files|antigravity|codex|claude-code|imessage|discord|telegram|email|all> [--path <dir|file>] [--data-dir <dir>] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     source: { kind: "string", short: "s", description: "Connector source name or all" },

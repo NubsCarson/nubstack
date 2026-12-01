@@ -50,7 +50,7 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
   test('lists all 16 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
     const human = createRecorder();
     expect(await runCli({ argv: ["--help"], commands, rootDir: templateRoot, cwd: templateRoot, io: human.io })).toBe(0);
-    expect(human.out()).toContain("Usage: pnpm cli <command> [options]");
+    expect(human.out()).toContain("Usage: nubstack <command> [options]");
     expect(human.out()).toContain("status");
     expect(human.out()).toContain("init");
     expect(human.out()).toContain("dispatch");

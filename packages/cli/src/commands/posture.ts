@@ -14,7 +14,7 @@ import {
 export const postureCommand = defineCommand({
   name: "posture",
   summary: "Inspect or change the 3-posture Security Dial (OpenVault / Compartments / Paranoid)",
-  usage: "pnpm cli posture <get|set|configure-key> [OpenVault|Compartments|Paranoid] [--key-id <id>] [--master-key <hex>] [--data-dir <dir>] [--json]",
+  usage: "nubstack posture <get|set|configure-key> [OpenVault|Compartments|Paranoid] [--key-id <id>] [--master-key <hex>] [--data-dir <dir>] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     posture: { kind: "string", description: "Target posture (OpenVault, Compartments, Paranoid)" },
@@ -75,7 +75,7 @@ export const postureCommand = defineCommand({
           if (!Policy.canSetPosture(currentPolicy, nextPosture)) {
             return {
               ok: false,
-              message: "Paranoid posture requires an active at-rest encryption master key. Run `pnpm cli posture configure-key` first.",
+              message: "Paranoid posture requires an active at-rest encryption master key. Run `nubstack posture configure-key` first.",
               exitCode: 1,
             };
           }

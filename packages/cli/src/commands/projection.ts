@@ -12,7 +12,7 @@ import { resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
 export const projectionCommand = defineCommand({
   name: "projection",
   summary: "Consented External App Projection Gate for The Network (list, draft, preview, approve, dispatch, revoke)",
-  usage: "pnpm cli projection <list|draft|preview|approve|dispatch|revoke> [options] [--json]",
+  usage: "nubstack projection <list|draft|preview|approve|dispatch|revoke> [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     id: { kind: "string", description: "Capsule ID" },
