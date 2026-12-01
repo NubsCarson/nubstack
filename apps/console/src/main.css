@@ -1,2 +1,200 @@
 @import "@repo/design-system/theme.css";
 @import "@repo/ui/styles.css";
+
+:root {
+  --in-oklab: ;
+}
+
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
+}
+
+[data-nub="stage"] {
+  position: relative;
+  isolation: isolate;
+  background-color: var(--background);
+  background-image:
+    radial-gradient(64rem 34rem at 50% -6rem, rgb(255 255 255 / 6.5%), transparent 72%),
+    radial-gradient(40rem 26rem at 82% 28%, rgb(74 222 128 / 3.5%), transparent 70%);
+}
+
+[data-nub="dots"] {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image: radial-gradient(rgb(255 255 255 / 9%) 1px, transparent 1px);
+  background-size: 28px 28px;
+  mask-image: radial-gradient(ellipse 72% 52% at 50% 18%, #000 10%, transparent 82%);
+}
+
+[data-nub="nav"] {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 8%),
+    0 12px 40px rgb(0 0 0 / 55%);
+}
+
+[data-nub="command"] {
+  position: relative;
+  overflow: hidden;
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 18px 50px rgb(0 0 0 / 65%);
+  transition: border-color 180ms ease-out, box-shadow 180ms ease-out;
+}
+
+[data-nub="command"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    260px circle at var(--mx, 50%) var(--my, 50%),
+    rgb(255 255 255 / 9%),
+    transparent 70%
+  );
+  transition: opacity 220ms ease-out;
+}
+
+[data-nub="command"]:hover {
+  border-color: rgb(255 255 255 / 26%);
+}
+
+[data-nub="command"]:hover::before,
+[data-nub="command"]:focus-within::before {
+  opacity: 1;
+}
+
+[data-nub="agent"] {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 6%),
+    0 4px 14px rgb(0 0 0 / 40%);
+  transition:
+    transform 160ms ease-out,
+    transform 240ms linear(0, 0.45 18%, 1.04 45%, 0.99 75%, 1),
+    border-color 160ms ease-out,
+    background-color 160ms ease-out;
+}
+
+[data-nub="agent"]:hover {
+  border-color: rgb(255 255 255 / 32%);
+  background-color: rgb(255 255 255 / 7%);
+}
+
+[data-nub="agent"]:active {
+  transform: scale(0.97);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-nub="agent"]:hover {
+    transform: translateY(-2px);
+  }
+
+  [data-nub="agent"]:active {
+    transform: translateY(0) scale(0.97);
+  }
+}
+
+[data-nub="bento"] {
+  position: relative;
+  overflow: hidden;
+  background:
+    linear-gradient(
+      180deg var(--in-oklab),
+      rgb(255 255 255 / 3.5%) 0%,
+      rgb(255 255 255 / 0.8%) 100%
+    ),
+    var(--card);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 8%),
+    0 20px 50px rgb(0 0 0 / 55%);
+  transition:
+    border-color 200ms ease-out,
+    transform 220ms ease-out,
+    box-shadow 220ms ease-out;
+}
+
+[data-nub="bento"]::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    360px circle at var(--mx, 50%) var(--my, 50%),
+    rgb(255 255 255 / 8.5%),
+    transparent 68%
+  );
+  transition: opacity 240ms ease-out;
+}
+
+[data-nub="bento"]:hover {
+  border-color: rgb(255 255 255 / 26%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 13%),
+    0 26px 64px rgb(0 0 0 / 70%);
+}
+
+[data-nub="bento"]:hover::before,
+[data-nub="bento"]:focus-within::before {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  [data-nub="bento"]:hover {
+    transform: translateY(-2px);
+  }
+}
+
+[data-matrix] {
+  border-radius: 3px;
+  transition: opacity 200ms ease-out, transform 200ms ease-out;
+}
+
+[data-matrix="0"] {
+  background-color: rgb(255 255 255 / 5%);
+}
+
+[data-matrix="1"] {
+  background-color: rgb(74 222 128 / 18%);
+}
+
+[data-matrix="2"] {
+  background-color: rgb(74 222 128 / 42%);
+}
+
+[data-matrix="3"] {
+  background-color: rgb(74 222 128 / 82%);
+  box-shadow: 0 0 10px rgb(74 222 128 / 45%);
+}
+
+[data-nub="video"] {
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 9%),
+    0 30px 90px rgb(0 0 0 / 75%);
+}
+
+[data-nub="press"] {
+  transition: transform 140ms ease-out, opacity 140ms ease-out, background-color 160ms ease-out;
+}
+
+[data-nub="press"]:active {
+  transform: scale(0.97);
+}
+
+@keyframes nub-mesh-dash {
+  to {
+    stroke-dashoffset: -24;
+  }
+}
+
+[data-nub="mesh"] {
+  stroke-dasharray: 5 7;
+
+  @media (prefers-reduced-motion: no-preference) {
+    animation: nub-mesh-dash 2.2s linear infinite;
+  }
+}

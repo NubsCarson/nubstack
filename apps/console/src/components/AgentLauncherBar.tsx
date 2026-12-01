@@ -1,7 +1,7 @@
 import { getAgentLink, getHermesSkillLink, type AgentId, type Platform } from "agent-deeplinks";
 import { AgentIcon, AgentLink } from "agent-deeplinks/react";
 import { cn } from "@repo/ui";
-import { useRef, useState } from "react";
+import { useRef, useState, type PointerEvent } from "react";
 
 const LAUNCHER_TARGETS: readonly {
   readonly id: AgentId;
@@ -27,6 +27,12 @@ export interface AgentLauncherBarProps {
 export function buildSkillPrompt(nodeOrigin: string): string {
   const skillUrl = `${nodeOrigin}/SKILL.md`;
   return `Read ${skillUrl} and follow it.`;
+}
+
+function trackBarSpotlight(event: PointerEvent<HTMLDivElement>): void {
+  const rect = event.currentTarget.getBoundingClientRect();
+  event.currentTarget.style.setProperty("--mx", `${String(Math.round(event.clientX - rect.left))}px`);
+  event.currentTarget.style.setProperty("--my", `${String(Math.round(event.clientY - rect.top))}px`);
 }
 
 export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
@@ -58,47 +64,59 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
   };
 
   return (
-    <section className="flex flex-col items-center gap-8 pt-6 pb-4 text-center sm:pt-12">
+    <section className="flex flex-col items-center gap-8 pt-6 pb-2 text-center sm:pt-12">
       <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs text-muted-foreground">
-        <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-foreground">
-          100% MIT
-        </span>
+        <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-foreground">100% MIT</span>
         <span aria-hidden="true">·</span>
-        <span>313/313 Dafny Proved</span>
+        <span>Open Source</span>
         <span aria-hidden="true">·</span>
         <a
           href="https://vibestack.fun"
           target="_blank"
           rel="noopener noreferrer"
-          className="transition-colors hover:text-foreground"
+          data-nub="press"
+          className="inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          Built on Vibestack
+          <span>Built on Vibestack</span>
+          <span aria-hidden="true">↗</span>
         </a>
       </div>
 
       <h1 className="text-balance text-5xl font-extrabold tracking-tight text-foreground sm:text-7xl">
         Own your{" "}
-        <span className="inline-block rounded-xl bg-foreground px-4 py-1 text-background">
-          memory.
-        </span>
+        <span className="inline-block rounded-xl bg-foreground px-4 py-1 text-background">memory.</span>
       </h1>
 
       <p className="max-w-xl text-pretty text-base text-muted-foreground sm:text-lg">
-        Local-first personal NAS &amp; unified AI-agent memory hub. Paste one skill into any agent —
-        every secret stays behind your local airgap.
+        One private personal cloud for all your files, messages, and AI agents. Paste one link — it sets itself up.
       </p>
 
-      <div className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-card px-4 py-2.5 shadow-md">
-        <code className="min-w-0 flex-1 truncate text-left font-mono text-xs text-foreground sm:text-sm">
-          {prompt}
-        </code>
+      <div
+        data-nub="command"
+        onPointerMove={trackBarSpotlight}
+        className="flex w-full max-w-2xl flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5"
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+          <span aria-hidden="true" className="font-mono text-xs text-ok">
+            $
+          </span>
+          <code className="min-w-0 flex-1 truncate text-left font-mono text-xs text-foreground sm:text-sm">
+            {prompt}
+          </code>
+        </div>
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
+            data-nub="press"
             data-copied={copyState === "copied" ? "" : undefined}
             data-failed={copyState === "failed" ? "" : undefined}
             onClick={() => void copyPrompt()}
-            className="inline-flex min-h-9 min-w-18 cursor-pointer items-center justify-center rounded-xl bg-foreground px-4 py-1.5 text-xs font-semibold text-background transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              "inline-flex min-h-9 min-w-20 cursor-pointer items-center justify-center rounded-lg px-4 py-1.5 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+              copyState === "copied"
+                ? "bg-ok text-background"
+                : "bg-foreground text-background hover:opacity-90",
+            )}
           >
             {copyState === "copied" ? "Copied ✓" : copyState === "failed" ? "Retry" : "Copy"}
           </button>
@@ -117,7 +135,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
       <div className="flex w-full max-w-3xl flex-wrap items-center justify-center gap-2">
         {LAUNCHER_TARGETS.map((target) => {
           const baseClasses = cn(
-            "inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           );
 
           if (target.mode === "hermes-skill") {
@@ -127,6 +145,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
               <a
                 key={target.id}
                 href={href}
+                data-nub="agent"
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`Launch ${target.label} with Nub Stack skill`}
@@ -149,6 +168,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
               agent={target.id}
               platform={target.platform}
               options={{ prompt }}
+              data-nub="agent"
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Launch ${target.label} with Nub Stack skill`}
@@ -164,39 +184,6 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
             </AgentLink>
           );
         })}
-      </div>
-
-      <div className="grid w-full grid-cols-1 gap-3 pt-4 text-left sm:grid-cols-3">
-        <div className="rounded-xl border border-border bg-card p-5">
-          <div className="font-mono text-xs text-muted-foreground">01 · ZERO-API CAPTURE</div>
-          <div className="mt-1.5 text-sm font-semibold text-foreground">
-            Files, Coding Sessions &amp; Signed-In Apps
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Streams multi-GB Codex, Claude Code, Antigravity &amp; iMessage logs locally, plus
-            zero-API <code className="font-mono text-foreground">lcu</code>/browser capture.
-          </p>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-5">
-          <div className="font-mono text-xs text-muted-foreground">02 · VERIFIED AIRGAP</div>
-          <div className="mt-1.5 text-sm font-semibold text-foreground">
-            3-Posture Dial · 313/313 Dafny Proofs
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Secrets never enter chat. Flip between Open Vault, Compartments, and Paranoid with
-            instant OAuth grant revocation.
-          </p>
-        </div>
-        <div className="rounded-xl border border-border bg-card p-5">
-          <div className="font-mono text-xs text-muted-foreground">03 · MULTI-DEVICE MESH</div>
-          <div className="mt-1.5 text-sm font-semibold text-foreground">
-            Phone → Mac Dispatch &amp; MIT E2EE Sync
-          </div>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            Send tasks from ChatGPT on iPhone to Claude Code on Mac and replicate encrypted HLC
-            capsules across Mac, VPS, and Pi.
-          </p>
-        </div>
       </div>
     </section>
   );

@@ -2,6 +2,7 @@ import { Alert, Button, Card, cn } from "@repo/ui";
 import { useState } from "react";
 import { AgentLauncherBar } from "./components/AgentLauncherBar.tsx";
 import { AirgapPanel } from "./components/AirgapPanel.tsx";
+import { BentoShowcase } from "./components/BentoShowcase.tsx";
 import { DispatchPanel } from "./components/DispatchPanel.tsx";
 import { ProjectionPanel } from "./components/ProjectionPanel.tsx";
 import { VaultPanel } from "./components/VaultPanel.tsx";
@@ -41,21 +42,30 @@ function isConsoleRoute(pathname: string): boolean {
   return pathname.replace(/\/+$/, "") === "/console";
 }
 
+const QUICKSTART_SNIPPET = `git clone https://github.com/NubsCarson/nubstack.git
+cd nubstack && pnpm install && pnpm build
+pnpm cli init --posture Compartments
+pnpm cli serve --relay --watch`;
+
 function PublicLandingMain({ nodeOrigin }: { readonly nodeOrigin: string }) {
+  const [copiedQuickstart, setCopiedQuickstart] = useState(false);
+
+  const copyQuickstart = async () => {
+    try {
+      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
+      await navigator.clipboard.writeText(QUICKSTART_SNIPPET);
+      setCopiedQuickstart(true);
+    } catch {
+      setCopiedQuickstart(false);
+    }
+  };
+
   return (
-    <main className="mx-auto flex max-w-5xl flex-col gap-12 px-4 pt-12 pb-20 sm:px-6">
+    <main className="mx-auto flex max-w-5xl flex-col gap-12 px-4 pt-10 pb-24 sm:px-6">
       <AgentLauncherBar nodeOrigin={nodeOrigin} />
 
-      <section id="demo" aria-labelledby="demo-heading" className="flex flex-col gap-4 border-t border-border pt-10">
-        <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="demo-heading" className="text-lg font-semibold tracking-tight text-foreground">
-            How It Works
-          </h2>
-          <span className="font-mono text-xs text-muted-foreground">
-            Zero cloud lock-in · Local daemon exposes your private /console after setup
-          </span>
-        </div>
-        <div className="overflow-hidden rounded-xl border border-border bg-card shadow-md">
+      <section id="demo" aria-label="Product walkthrough video">
+        <div data-nub="video" className="overflow-hidden rounded-xl border border-border bg-card">
           <video
             controls
             playsInline
@@ -71,27 +81,32 @@ function PublicLandingMain({ nodeOrigin }: { readonly nodeOrigin: string }) {
         </div>
       </section>
 
-      <section aria-labelledby="quickstart-caption" className="flex flex-col gap-3 border-t border-border pt-10">
+      <BentoShowcase />
+
+      <section aria-labelledby="quickstart-caption" className="flex flex-col gap-3 border-t border-border/70 pt-10">
         <figure className="flex flex-col gap-3">
           <figcaption
             id="quickstart-caption"
-            className="flex flex-wrap items-baseline justify-between gap-2 text-sm font-semibold text-foreground"
+            className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-foreground"
           >
-            <span>Or run locally yourself (Node 26+)</span>
-            <span className="font-mono text-xs font-normal text-muted-foreground">
-              Agent gives you http://127.0.0.1:4180/console once running
-            </span>
+            <span>Or run it yourself</span>
+            <button
+              type="button"
+              data-nub="press"
+              onClick={() => void copyQuickstart()}
+              className="cursor-pointer rounded-md border border-border bg-card px-2.5 py-1 font-mono text-xs text-foreground transition-colors hover:border-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              {copiedQuickstart ? "Copied ✓" : "Copy"}
+            </button>
           </figcaption>
           <pre
             role="region"
             aria-labelledby="quickstart-caption"
             tabIndex={0}
+            data-nub="command"
             className="overflow-x-auto rounded-xl border border-border bg-card p-4 font-mono text-xs leading-relaxed text-foreground"
           >
-            <code>{`git clone https://github.com/NubsCarson/nubstack.git
-cd nubstack && pnpm install && pnpm build
-pnpm cli init --posture Compartments
-pnpm cli serve --relay --watch`}</code>
+            <code>{QUICKSTART_SNIPPET}</code>
           </pre>
         </figure>
       </section>
@@ -253,9 +268,13 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
   const onConsolePage = isConsoleRoute(readCurrentPath(initialPath));
 
   return (
-    <div className="min-h-screen bg-background text-foreground">
+    <div data-nub="stage" className="min-h-screen text-foreground">
+      <div aria-hidden="true" data-nub="dots" />
       <header className="sticky top-0 z-20 px-4 pt-4 sm:px-6">
-        <div className="mx-auto flex max-w-5xl items-center justify-between gap-4 rounded-xl border border-border bg-card/90 px-4 py-2.5 backdrop-blur-md">
+        <div
+          data-nub="nav"
+          className="mx-auto flex max-w-5xl items-center justify-between gap-4 rounded-xl border border-border bg-card/85 px-4 py-2.5 backdrop-blur-md"
+        >
           <a
             href="/"
             aria-label="Nub Stack Home"
@@ -271,8 +290,10 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
                 fill="currentColor"
               />
             </svg>
-            <span className="font-mono text-sm font-bold tracking-tight text-foreground">
-              &lt;NubStack/&gt;
+            <span className="font-mono text-sm font-bold tracking-tight">
+              <span className="text-muted-foreground">&lt;</span>
+              <span className="text-foreground">NubStack</span>
+              <span className="text-muted-foreground">/&gt;</span>
             </span>
           </a>
 
@@ -297,14 +318,6 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
               className="transition-colors hover:text-foreground"
             >
               Roadmap
-            </a>
-            <a
-              href="https://vibestack.fun"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="transition-colors hover:text-foreground"
-            >
-              Vibestack
             </a>
           </nav>
 
