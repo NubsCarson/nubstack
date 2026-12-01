@@ -141,9 +141,14 @@ function AirgapCard() {
       <div className="relative flex flex-col gap-4">
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-xs tracking-wider text-muted-foreground">02 · PRIVACY</span>
-          <span className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-xs text-foreground">
-            313/313 Proved
-          </span>
+          <a
+            href="https://github.com/NubsCarson/nubstack/blob/main/spec/lock.json"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            313/313 Proved ↗
+          </a>
         </div>
 
         <div className="flex flex-col gap-3 rounded-lg border border-border bg-background/80 p-3.5">
@@ -158,7 +163,7 @@ function AirgapCard() {
                   aria-pressed={isSelected}
                   onClick={() => setSelectedPosture(mode.id)}
                   className={cn(
-                    "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                    "flex cursor-pointer items-center justify-center gap-1.5 rounded-lg border px-2 py-2 text-xs font-semibold transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     isSelected
                       ? "border-foreground bg-foreground text-background"
                       : "border-border bg-card text-muted-foreground hover:border-foreground/40 hover:text-foreground",
@@ -166,7 +171,7 @@ function AirgapCard() {
                 >
                   <span
                     aria-hidden="true"
-                    className={cn("size-1.5 rounded-full", isSelected ? "bg-background" : mode.dotClass)}
+                    className={cn("size-1.5 shrink-0 rounded-full", isSelected ? "bg-background" : mode.dotClass)}
                   />
                   {mode.label}
                 </button>
@@ -174,14 +179,14 @@ function AirgapCard() {
             })}
           </div>
 
-          <div className="flex items-start justify-between gap-3 rounded-md border border-border/70 bg-card/80 px-3 py-2.5">
+          <div className="flex min-h-14 items-center justify-between gap-3 rounded-md border border-border/70 bg-card/80 px-3 py-2.5">
             <p className="text-xs leading-relaxed text-muted-foreground">{active.summary}</p>
             <span className="shrink-0 rounded-md bg-secondary px-2 py-0.5 font-mono text-xs text-foreground">
               {active.badge}
             </span>
           </div>
 
-          <div className="flex items-center justify-between gap-2 whitespace-nowrap font-mono text-xs text-muted-foreground">
+          <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 font-mono text-xs text-muted-foreground">
             <span>Passwords stay off chat</span>
             <span className="text-destructive">1-click Kill Switch</span>
           </div>
@@ -211,14 +216,26 @@ function MeshCard() {
           <span className="font-mono text-xs text-muted-foreground">End-to-end encrypted</span>
         </div>
 
-        <div className="relative flex flex-col items-center justify-between gap-4 rounded-lg border border-border bg-background/80 px-5 py-5 sm:flex-row">
-          <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5">
-            <span aria-hidden="true" className="size-2 rounded-full bg-ok" />
+        <div className="relative flex flex-col items-center justify-between gap-2 rounded-lg border border-border bg-background/80 px-5 py-5 sm:flex-row sm:gap-4">
+          <div className="flex w-full max-w-56 items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 sm:w-auto sm:max-w-none">
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-ok" />
             <div className="flex flex-col text-left">
               <span className="text-xs font-semibold text-foreground">iPhone · ChatGPT</span>
               <span className="font-mono text-xs text-muted-foreground">Anywhere</span>
             </div>
           </div>
+
+          <svg aria-hidden="true" viewBox="0 0 24 28" className="h-6 w-6 text-ok sm:hidden">
+            <line
+              x1="12"
+              y1="2"
+              x2="12"
+              y2="26"
+              stroke="currentColor"
+              strokeWidth="2"
+              data-nub="mesh"
+            />
+          </svg>
 
           <svg
             aria-hidden="true"
@@ -233,11 +250,12 @@ function MeshCard() {
               y2="12"
               stroke="currentColor"
               strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
               data-nub="mesh"
             />
           </svg>
 
-          <div className="flex items-center gap-3 rounded-lg border border-foreground/40 bg-card px-3.5 py-2.5">
+          <div className="flex w-full max-w-56 items-center gap-3 rounded-lg border border-foreground/40 bg-card px-3.5 py-2.5 sm:w-auto sm:max-w-none">
             <span className="rounded-md bg-foreground px-1.5 py-0.5 font-mono text-xs font-bold text-background">
               n
             </span>
@@ -246,6 +264,18 @@ function MeshCard() {
               <span className="font-mono text-xs text-muted-foreground">Your vault</span>
             </div>
           </div>
+
+          <svg aria-hidden="true" viewBox="0 0 24 28" className="h-6 w-6 text-muted-foreground sm:hidden">
+            <line
+              x1="12"
+              y1="2"
+              x2="12"
+              y2="26"
+              stroke="currentColor"
+              strokeWidth="2"
+              data-nub="mesh"
+            />
+          </svg>
 
           <svg
             aria-hidden="true"
@@ -260,12 +290,13 @@ function MeshCard() {
               y2="12"
               stroke="currentColor"
               strokeWidth="2"
+              vectorEffect="non-scaling-stroke"
               data-nub="mesh"
             />
           </svg>
 
-          <div className="flex items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5">
-            <span aria-hidden="true" className="size-2 rounded-full bg-foreground/60" />
+          <div className="flex w-full max-w-56 items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 sm:w-auto sm:max-w-none">
+            <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-foreground/60" />
             <div className="flex flex-col text-left">
               <span className="text-xs font-semibold text-foreground">VPS</span>
               <span className="font-mono text-xs text-muted-foreground">Always on</span>

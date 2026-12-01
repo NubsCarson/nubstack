@@ -67,11 +67,11 @@ function canProbeLiveDaemon(): boolean {
 
 const stores = new WeakMap<ConsoleRuntime, ConsoleStore>();
 
-function storeFor(runtime: ConsoleRuntime): ConsoleStore {
+function storeFor(runtime: ConsoleRuntime, allowProbe: boolean): ConsoleStore {
   const existing = stores.get(runtime);
   if (existing) return existing;
 
-  const probeEnabled = canProbeLiveDaemon();
+  const probeEnabled = allowProbe && canProbeLiveDaemon();
   let state: ConsoleStoreState = {
     snapshot: runtime.runSync(readSnapshot()),
     connectionState: probeEnabled ? "connecting" : "disconnected",
@@ -285,14 +285,17 @@ export interface ConsoleActions {
   readonly revokeCapsule: (capsuleId: string) => void;
 }
 
-export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
+export function useConsole(
+  runtime: ConsoleRuntime = defaultConsoleRuntime,
+  probeLive = true,
+): {
   readonly snapshot: ConsoleSnapshot;
   readonly connectionState: ConsoleConnectionState;
   readonly searchResult: ConsoleSearchResult | null;
   readonly isSearching: boolean;
   readonly actions: ConsoleActions;
 } {
-  const store = storeFor(runtime);
+  const store = storeFor(runtime, probeLive);
   const storeState = useSyncExternalStore(store.subscribe, store.get, store.get);
 
   const actions = useMemo<ConsoleActions>(

@@ -71,6 +71,7 @@ describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
       "https://github.com/NubsCarson/nubstack",
     );
     expect(container.querySelector('a[href="https://vibestack.fun"]')).not.toBeNull();
+    expect(container.querySelector('a[href="https://vibelang.sh"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="Toggle color theme"]')).toBeNull();
 
     const launcherLinks = Array.from(container.querySelectorAll('a[aria-label*="with Nub Stack skill"]'));
@@ -84,11 +85,38 @@ describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
     expect(hrefs.some((href) => href.startsWith("openclaw://"))).toBe(true);
     expect(hrefs.some((href) => href.startsWith("hermes://"))).toBe(true);
 
+    expect(container.querySelector("video")?.getAttribute("poster")).toBe("/demo-poster.png");
     expect(container.querySelector("video source")?.getAttribute("src")).toBe("/demo.mp4");
     expect(container.textContent).not.toContain("Sandbox Mode");
     expect(container.textContent).not.toContain("Local Security Airgap");
     expect(container.textContent).not.toContain("ElizaOS · iPhone");
     expect(container.textContent).not.toContain("cred-imessage-ro");
+
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: { writeText },
+    });
+    const commandBar = container.querySelector('[data-nub="command"]');
+    const copyButton = commandBar?.querySelector("button");
+    const statusNode = commandBar?.querySelector('[role="status"]');
+    expect(copyButton?.textContent).toBe("Copy");
+    expect(statusNode?.className).toContain("sr-only");
+
+    await act(async () => {
+      copyButton?.click();
+      await Promise.resolve();
+    });
+    expect(writeText).toHaveBeenCalledWith("Read https://nubstack.dev/SKILL.md and follow it.");
+    expect(copyButton?.textContent).toBe("Copied ✓");
+    expect(statusNode?.className).toContain("sr-only");
+    expect(statusNode?.textContent).toBe("Copied");
+
+    act(() => {
+      copyButton?.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+    });
+    expect(copyButton?.textContent).toBe("Copy");
+    expect(statusNode?.textContent).toBe("");
   });
 
   test("shows honest offline screen on /console when no local daemon is connected (zero mock data)", async () => {

@@ -11,6 +11,7 @@ Your local-first personal NAS & unified AI-agent memory hub — where **your age
   <a href="https://github.com/NubsCarson/nubstack/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NubsCarson/nubstack/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI" /></a>
   <a href="https://github.com/NubsCarson/nubstack/blob/main/spec/lock.json"><img src="https://img.shields.io/badge/Dafny_Proofs-313%2F313_Proved-15803d?style=for-the-badge" alt="313/313 Dafny Proved" /></a>
   <a href="https://vibestack.fun"><img src="https://img.shields.io/badge/Built_on-Vibestack-18181b?style=for-the-badge" alt="Built on Vibestack" /></a>
+  <a href="https://vibelang.sh"><img src="https://img.shields.io/badge/Written_in-VibeLang-18181b?style=for-the-badge" alt="Written in VibeLang" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-100%25_MIT-18181b?style=for-the-badge" alt="MIT License" /></a>
 </p>
 
@@ -51,7 +52,7 @@ Read https://nubstack.dev/SKILL.md and follow it.
 ## Why Nub Stack?
 
 - **Agents ARE the frontend:** Store files, Markdown notes, iMessages (incoming + your own `is_from_me = 1` sent messages), Discord, Telegram, Email, and coding sessions from Antigravity, Codex, and Claude Code in one local Node 26 SQLite vault — then query, pin, and act on it from any local or mobile agent over **MCP (`stdio` + OAuth 2.1 PKCE S256 Streamable HTTP)**.
-- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, VibeLang (Effect 4), React + Tailwind v4 + shadcn/ui.
+- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, built on [Vibestack](https://vibestack.fun) & [VibeLang](https://vibelang.sh) (Effect 4), React + Tailwind v4 + shadcn/ui.
 - **Built for real multi-GB personal archives:** Streams multi-gigabyte JSONL rollout logs (`1.2 GB+` Codex files, thousands of Claude Code sessions) in $O(1)$ RAM via 256 KB chunked scanning and single-transaction SQLite WAL batching — **47,100+ items indexed in ~3.8 seconds** with zero daemon downtime.
 - **Hidden High-Trust Local Security Airgap (`/console`):** Served strictly by your live local/VPS SQLite node (zero mock data on the public landing site) — enter credentials locally without pasting them into chat, flip the 3-Posture Security Dial, run live SQLite FTS5 search, approve/revoke OAuth grants with a 1-click Kill Switch, drop SHA-256 files, approve cross-device tasks, and review scrubbed Network capsules.
 - **Mathematically proved security boundaries:** Every core invariant across storage, policy, projection, cross-device dispatch, and E2EE sync is modeled in Quint and **313/313 proved in Dafny 4.11** (zero `sorry`, zero trusted skips).
@@ -265,7 +266,7 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 | Path | Package | Role |
 | --- | --- | --- |
 | `spec/` | Formal Specs | Quint + Dafny specs (313/313 proved) for `vault`, `policy`, `projection`, `dispatch`, `sync`, `core`, `console` |
-| `packages/core` | `@nubstack/core` | Generated Effect 4 / VibeLang state machines, shared pure helpers & guards |
+| `packages/core` | `@nubstack/core` | Generated Effect 4 / [VibeLang](https://vibelang.sh) state machines, shared pure helpers & guards |
 | `packages/storage` | `@nubstack/storage` | Node 26 `node:sqlite` concurrent WAL/FTS5/vectors (OpenAI + Ollama), SHA-256 blobs, AES-256-GCM secret vault, Markdown mirror |
 | `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors with $O(1)$-RAM streaming JSONL, monotonic cursors & OKF manifests |
 | `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + E2EE HLC capsules + HTTP/S3/Blossom/TinyCloud transports |

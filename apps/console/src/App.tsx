@@ -3,6 +3,7 @@ import { useState } from "react";
 import { AgentLauncherBar } from "./components/AgentLauncherBar.tsx";
 import { AirgapPanel } from "./components/AirgapPanel.tsx";
 import { BentoShowcase } from "./components/BentoShowcase.tsx";
+import { CopyButton } from "./components/CopyButton.tsx";
 import { DispatchPanel } from "./components/DispatchPanel.tsx";
 import { ProjectionPanel } from "./components/ProjectionPanel.tsx";
 import { VaultPanel } from "./components/VaultPanel.tsx";
@@ -42,39 +43,32 @@ function isConsoleRoute(pathname: string): boolean {
   return pathname.replace(/\/+$/, "") === "/console";
 }
 
+function isStaticPublicHost(): boolean {
+  if (typeof window === "undefined") return false;
+  const host = window.location?.hostname?.toLowerCase() ?? "";
+  return host === "nubstack.dev" || host === "www.nubstack.dev" || host.endsWith(".github.io");
+}
+
 const QUICKSTART_SNIPPET = `git clone https://github.com/NubsCarson/nubstack.git
 cd nubstack && pnpm install && pnpm build
 pnpm cli init --posture Compartments
 pnpm cli serve --relay --watch`;
 
 function PublicLandingMain({ nodeOrigin }: { readonly nodeOrigin: string }) {
-  const [copiedQuickstart, setCopiedQuickstart] = useState(false);
-
-  const copyQuickstart = async () => {
-    try {
-      if (typeof navigator === "undefined" || !navigator.clipboard?.writeText) return;
-      await navigator.clipboard.writeText(QUICKSTART_SNIPPET);
-      setCopiedQuickstart(true);
-    } catch {
-      setCopiedQuickstart(false);
-    }
-  };
-
   return (
     <main className="mx-auto flex max-w-5xl flex-col gap-12 px-4 pt-10 pb-24 sm:px-6">
       <AgentLauncherBar nodeOrigin={nodeOrigin} />
 
-      <section id="demo" aria-label="Product walkthrough video">
+      <section id="demo" aria-label="Product walkthrough video" className="scroll-mt-24">
         <div data-nub="video" className="overflow-hidden rounded-xl border border-border bg-card">
           <video
             controls
             playsInline
             preload="metadata"
-            poster="/og.png"
+            poster="/demo-poster.png"
             width={1280}
             height={720}
             className="aspect-video w-full bg-background object-cover"
-            {...({ loading: "lazy" } as Record<string, string>)}
           >
             <source src="/demo.mp4" type="video/mp4" />
           </video>
@@ -90,20 +84,13 @@ function PublicLandingMain({ nodeOrigin }: { readonly nodeOrigin: string }) {
             className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-foreground"
           >
             <span>Or run it yourself</span>
-            <button
-              type="button"
-              data-nub="press"
-              onClick={() => void copyQuickstart()}
-              className="cursor-pointer rounded-md border border-border bg-card px-2.5 py-1 font-mono text-xs text-foreground transition-colors hover:border-foreground/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-            >
-              {copiedQuickstart ? "Copied ✓" : "Copy"}
-            </button>
+            <CopyButton text={QUICKSTART_SNIPPET} variant="subtle" />
           </figcaption>
           <pre
             role="region"
             aria-labelledby="quickstart-caption"
             tabIndex={0}
-            data-nub="command"
+            data-nub="code"
             className="overflow-x-auto rounded-xl border border-border bg-card p-4 font-mono text-xs leading-relaxed text-foreground"
           >
             <code>{QUICKSTART_SNIPPET}</code>
@@ -264,8 +251,11 @@ function LiveConsoleMain({
 }
 
 export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigin(), initialPath }: AppProps) {
-  const { snapshot, connectionState, searchResult, isSearching, actions } = useConsole(runtime);
   const onConsolePage = isConsoleRoute(readCurrentPath(initialPath));
+  const { snapshot, connectionState, searchResult, isSearching, actions } = useConsole(
+    runtime,
+    onConsolePage || !isStaticPublicHost(),
+  );
 
   return (
     <div data-nub="stage" className="min-h-screen text-foreground">
@@ -381,7 +371,7 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
       )}
 
       <footer className="border-t border-border px-4 py-6 text-center font-mono text-xs text-muted-foreground sm:px-6">
-        Nub Stack · 100% MIT · 313/313 Dafny Proved · Built on{" "}
+        Nub Stack · 100% MIT · Built on{" "}
         <a
           href="https://vibestack.fun"
           target="_blank"
@@ -389,6 +379,15 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
           className="text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
         >
           Vibestack
+        </a>
+        {" · Written in "}
+        <a
+          href="https://vibelang.sh"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
+        >
+          VibeLang
         </a>
       </footer>
     </div>
