@@ -20,7 +20,7 @@ Your local-first personal NAS & unified AI-agent memory hub — where **your age
 
 <sub>
   <a href="docs/media/nubstack-demo.mp4">Watch full 1080p MP4 walkthrough</a> ·
-  <a href="https://nubstack.dev">Try the live Sandbox &amp; 1-click launcher at nubstack.dev</a> ·
+  <a href="https://nubstack.dev">Open 1-click agent launcher at nubstack.dev</a> ·
   <a href="https://nubstack.dev/SKILL.md">Read SKILL.md</a>
 </sub>
 
@@ -44,7 +44,7 @@ Read https://nubstack.dev/SKILL.md and follow it.
   <a href="https://cursor.com/link/prompt?text=Read%20https%3A%2F%2Fnubstack.dev%2FSKILL.md%20and%20follow%20it."><img src="https://img.shields.io/badge/Launch-Cursor-1D4ED8?style=for-the-badge" alt="Launch in Cursor" /></a>
 </p>
 
-> Visit **[nubstack.dev](https://nubstack.dev)** for 1-click native desktop/mobile `agent-deeplinks` (`antigravity://`, `codex://`, `claude://`, `cursor://`, `openclaw://`, `hermes://`) and an interactive in-browser Security Airgap Sandbox.
+> Visit **[nubstack.dev](https://nubstack.dev)** for 1-click native desktop/mobile `agent-deeplinks` (`antigravity://`, `codex://`, `claude://`, `cursor://`, `openclaw://`, `hermes://`). Once your agent starts your local daemon, it hands you your private live console at `http://127.0.0.1:4180/console` (zero static mock data).
 
 ---
 
@@ -52,8 +52,8 @@ Read https://nubstack.dev/SKILL.md and follow it.
 
 - **Agents ARE the frontend:** Store files, Markdown notes, iMessages (incoming + your own `is_from_me = 1` sent messages), Discord, Telegram, Email, and coding sessions from Antigravity, Codex, and Claude Code in one local Node 26 SQLite vault — then query, pin, and act on it from any local or mobile agent over **MCP (`stdio` + OAuth 2.1 PKCE S256 Streamable HTTP)**.
 - **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, VibeLang (Effect 4), React + Tailwind v4 + shadcn/ui.
-- **Built for real multi-GB personal archives:** Streams multi-gigabyte JSONL rollout logs (`1.2 GB+` Codex files, thousands of Claude Code sessions) in $O(1)$ RAM via 256 KB chunked scanning and single-transaction SQLite WAL batching — **41,800+ items indexed in ~3.8 seconds** with zero daemon downtime.
-- **Tiny High-Trust Local Security Airgap (`apps/console`):** Enter credentials locally without pasting them into chat, flip the 3-Posture Security Dial, approve/revoke OAuth grants with a 1-click Kill Switch, drag-and-drop SHA-256 files, approve cross-device tasks, and review scrubbed Network capsules.
+- **Built for real multi-GB personal archives:** Streams multi-gigabyte JSONL rollout logs (`1.2 GB+` Codex files, thousands of Claude Code sessions) in $O(1)$ RAM via 256 KB chunked scanning and single-transaction SQLite WAL batching — **47,100+ items indexed in ~3.8 seconds** with zero daemon downtime.
+- **Hidden High-Trust Local Security Airgap (`/console`):** Served strictly by your live local/VPS SQLite node (zero mock data on the public landing site) — enter credentials locally without pasting them into chat, flip the 3-Posture Security Dial, run live SQLite FTS5 search, approve/revoke OAuth grants with a 1-click Kill Switch, drop SHA-256 files, approve cross-device tasks, and review scrubbed Network capsules.
 - **Mathematically proved security boundaries:** Every core invariant across storage, policy, projection, cross-device dispatch, and E2EE sync is modeled in Quint and **313/313 proved in Dafny 4.11** (zero `sorry`, zero trusted skips).
 
 <p align="center">
@@ -89,8 +89,8 @@ flowchart LR
   subgraph Core["Nub Stack Node (Node 26 + Verified Core: 313/313 Dafny)"]
     DB["@nubstack/storage\nSQLite WAL + FTS5 + Vectors\nSHA-256 Blobs + Markdown Mirror"]
     FW["@nubstack/core\nVault · Policy · Projection · Dispatch · Sync"]
-    MCP["@nubstack/mcp\nstdio + OAuth 2.1 PKCE HTTP\n13 Ajv-validated Tools + Runner"]
-    UI["apps/console\nLocal Airgap + File Drop + /SKILL.md"]
+    MCP["@nubstack/mcp\nstdio + OAuth 2.1 PKCE HTTP\n14 Ajv-validated Tools + Runner"]
+    UI["apps/console\nPublic / Launcher + Live /console Airgap"]
   end
 
   subgraph Agents["Agents (The Frontend)"]
@@ -223,10 +223,11 @@ pnpm cli sync sync-once --relay http://127.0.0.1:4190 --json
 ## v2 Roadmap (Building in Public)
 
 See the full architecture and phased plan in **[ROADMAP.md](ROADMAP.md)**:
-- **Phase 2.0 — One-Daemon Autopilot (Shipped!):** `pnpm cli serve --watch --watch-sources codex,antigravity,claude-code,imessage --sync-relay <url> --runner <id>` runs live local ingestion, automatic E2EE HLC delta sealing/sync, and dispatch runner ticks in one background process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)).
-- **Phase 2.1 — Zero-API Universal Agent Capture (Shipped tool / In Progress):** New audited `vault_ingest_items` MCP tool lets any agent with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index apps you're already signed into (Gmail, Discord DMs, Slack, X, Notes) with zero API keys or manual exports, plus optional headless API pollers for VPS/Pi ([Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
-- **Phase 2.2 — Frictionless Distribution & Offline Intelligence:** `npx nubstack` npm release + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`, shipped!).
-- **Phase 2.3 — Seamless Remote & P2P Mesh:** Zero-config LAN HTTPS, optional `@nubstack/sync-tinycloud` plugin, optional `tailcat`/`Iroh` P2P sidecar, and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
+- **Phase 2.0 — One-Daemon Autopilot & OS Installer (Shipped!):** `nubstack serve --relay --watch` runs live local ingestion, automatic E2EE HLC delta sync, and runner ticks in one process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)), plus `nubstack daemon install / uninstall / status` for macOS LaunchAgent & Linux `systemd --user`.
+- **Phase 2.1 — Zero-API Universal Agent Capture (Shipped!):** Audited `vault_ingest_items` MCP tool lets desktop agents with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index apps you're already signed into (Gmail, Discord DMs, Slack, X, Notes) with zero API keys or manual exports. VPS nodes stay focused on server-native CLI sessions, repos, blind E2EE relay, and always-on HTTPS `/mcp` (headless API pollers deferred in [Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
+- **Phase 2.2 — Frictionless Distribution & Offline Intelligence:** Standalone `nubstack` npm package (`pnpm pack:npm` + `.github/workflows/release.yml`, ready to publish in [Issue #4](https://github.com/NubsCarson/nubstack/issues/4)) + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`, shipped!).
+- **Phase 2.3 — Zero-Config Remote HTTPS & Full Blob Mesh:** `nubstack tunnel` 1-command HTTPS wrapper for ChatGPT/Claude Mobile MCP, full E2EE photo/file blob replication, optional `@nubstack/sync-tinycloud` plugin, and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
+- **Phase 2.4 — Native Mobile Companion (iOS/Android):** Encrypted Camera Roll backup (Immich-style), 1-tap Share Sheet from any app, voice-memo Whisper transcription, Face ID `Paranoid` / Kill Switch approvals, and offline pocket search.
 
 ---
 
@@ -239,6 +240,7 @@ pnpm cli --help
 pnpm cli init [--data-dir <dir>] [--posture <OpenVault|Compartments|Paranoid>] [--json]
 pnpm cli status [--package <name|path>] [--data-dir <dir>] [--json]
 pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--smoke] [--json]
+pnpm cli daemon <install|uninstall|status> [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--sync-relay <url>] [--runner <id>] [--dry-run] [--json]
 pnpm cli mcp [--data-dir <dir>] [--grant <id>] [--actor <name>] [--human-confirmed] [--describe] [--json]
 pnpm cli ingest --source <files|antigravity|codex|claude-code|imessage|discord|telegram|email|all> [--path <path>] [--json]
 pnpm cli search <query> [--space <csv>] [--source <csv>] [--kind <csv>] [--person <id>] [--grant <id>] [--human-confirmed] [--json]
@@ -264,13 +266,13 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 | --- | --- | --- |
 | `spec/` | Formal Specs | Quint + Dafny specs (313/313 proved) for `vault`, `policy`, `projection`, `dispatch`, `sync`, `core`, `console` |
 | `packages/core` | `@nubstack/core` | Generated Effect 4 / VibeLang state machines, shared pure helpers & guards |
-| `packages/storage` | `@nubstack/storage` | Node 26 `node:sqlite` concurrent WAL/FTS5/vectors, SHA-256 blobs, AES-256-GCM secret vault, Markdown mirror |
+| `packages/storage` | `@nubstack/storage` | Node 26 `node:sqlite` concurrent WAL/FTS5/vectors (OpenAI + Ollama), SHA-256 blobs, AES-256-GCM secret vault, Markdown mirror |
 | `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors with $O(1)$-RAM streaming JSONL, monotonic cursors & OKF manifests |
 | `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + E2EE HLC capsules + HTTP/S3/Blossom/TinyCloud transports |
-| `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP MCP server, 13 Ajv-validated tools, local runner daemon |
-| `packages/cli` | `@nubstack/cli` | 15 typed CLI subcommands (`pnpm cli <cmd> --json` / `nubstack`) + live Console API |
+| `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP MCP server, 14 Ajv-validated tools, local runner daemon |
+| `packages/cli` | `@nubstack/cli` | 16 typed CLI subcommands (`pnpm cli <cmd> --json` / `npx nubstack`), OS daemon installer, npm bundler & live Console FTS5 API |
 | `packages/eliza-bridge` | `@elizaos/plugin-nubstack` | Thin ElizaOS v4 Memory/File provider & Actions bridge |
-| `apps/console` | `@nubstack/console` | Local browser Security Airgap, `nubstack.dev` `agent-deeplinks` launcher, File Drop, People Graph, Dispatch & Projection UI |
+| `apps/console` | `@nubstack/console` | Clean `nubstack.dev` skill launcher + hidden live `/console` Security Airgap, FTS5 Search, File Drop, People Graph, Dispatch & Projection UI |
 | `skills/nubstack/SKILL.md` | Agent Skill | Canonical zero-touch skill served at `/SKILL.md` and `/.well-known/agent-skills/nubstack/SKILL.md` |
 
 Run full verification locally (requires Node 26+, pnpm 10+, and Dafny 4.11 via `pnpm doctor --install-dafny`):
