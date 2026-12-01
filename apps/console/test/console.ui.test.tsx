@@ -113,8 +113,10 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
     expect(statusNode?.className).toContain("sr-only");
     expect(statusNode?.textContent).toBe("Copied");
 
+    const timerSpan = copyButton?.querySelector('[data-nub="copy-timer"]');
+    expect(timerSpan).not.toBeNull();
     act(() => {
-      copyButton?.dispatchEvent(new FocusEvent("focusout", { bubbles: true }));
+      timerSpan?.dispatchEvent(new Event("animationend", { bubbles: true }));
     });
     expect(copyButton?.textContent).toBe("Copy");
     expect(statusNode?.textContent).toBe("");

@@ -8,6 +8,7 @@ export interface CopyButtonProps {
 
 export function CopyButton({ text, variant = "primary" }: CopyButtonProps) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
+  const [copyCycle, setCopyCycle] = useState(0);
   const [statusMessage, setStatusMessage] = useState("");
   const lastAnnouncementRef = useRef("");
 
@@ -15,6 +16,7 @@ export function CopyButton({ text, variant = "primary" }: CopyButtonProps) {
     const base = ok ? "Copied" : "Copy failed";
     const announcement = base === lastAnnouncementRef.current ? `${base}\u00A0` : base;
     lastAnnouncementRef.current = announcement;
+    setCopyCycle((n) => n + 1);
     setCopyState(ok ? "copied" : "failed");
     setStatusMessage(announcement);
   };
@@ -33,10 +35,8 @@ export function CopyButton({ text, variant = "primary" }: CopyButtonProps) {
   };
 
   const resetFeedback = () => {
-    if (copyState !== "idle") {
-      setCopyState("idle");
-      setStatusMessage("");
-    }
+    setCopyState("idle");
+    setStatusMessage("");
   };
 
   return (
@@ -47,7 +47,6 @@ export function CopyButton({ text, variant = "primary" }: CopyButtonProps) {
         data-copied={copyState === "copied" ? "" : undefined}
         data-failed={copyState === "failed" ? "" : undefined}
         onClick={() => void handleCopy()}
-        onBlur={resetFeedback}
         className={cn(
           "inline-flex cursor-pointer items-center justify-center font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           variant === "primary"
@@ -66,7 +65,13 @@ export function CopyButton({ text, variant = "primary" }: CopyButtonProps) {
                 : "border-border bg-card text-foreground transition-colors hover:border-foreground/40",
         )}
       >
-        {copyState === "copied" ? "Copied ✓" : copyState === "failed" ? "Copy failed" : "Copy"}
+        {copyState === "idle" ? (
+          "Copy"
+        ) : (
+          <span key={copyCycle} data-nub="copy-timer" onAnimationEnd={resetFeedback}>
+            {copyState === "copied" ? "Copied ✓" : "Copy failed"}
+          </span>
+        )}
       </button>
       <span role="status" className="sr-only">
         {statusMessage}

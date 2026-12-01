@@ -188,11 +188,30 @@
 }
 
 [data-nub="press"] {
-  transition: transform 140ms ease-out, opacity 140ms ease-out, background-color 160ms ease-out;
+  transition:
+    transform 140ms ease-out,
+    opacity 140ms ease-out,
+    background-color 180ms ease-out,
+    color 180ms ease-out,
+    border-color 180ms ease-out;
 }
 
 [data-nub="press"]:active {
   transform: scale(0.97);
+}
+
+@keyframes nub-copy-hold {
+  from {
+    opacity: 0.99;
+  }
+
+  to {
+    opacity: 1;
+  }
+}
+
+[data-nub="copy-timer"] {
+  animation: nub-copy-hold 1.8s linear 1 forwards;
 }
 
 @keyframes nub-mesh-dash {
