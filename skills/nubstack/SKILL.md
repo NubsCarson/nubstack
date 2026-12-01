@@ -16,9 +16,9 @@ You are acting as the user's frontend to their Nub Stack vault. Follow this skil
 When the user pastes this skill and asks you to set up or connect Nub Stack, **do all the heavy lifting yourself — never make the user run terminal commands manually**:
 
 1. **Locate or install Node 26+ and pnpm 10+:**
-   - Check `node -v`. If `< 26`, check common local installs first (e.g. `export PATH="$HOME/.local/share/node-v26.13.0/bin:$PATH"` or `ls ~/.local/share/node-v26*/bin`) and prefix every shell command with that Node 26 `PATH`. If Node 26 is not installed on the machine, install Node 26 cleanly under `~/.local/share/` (without breaking system Node).
+   - Check `node -v`. If `< 26`, check common local installs first (e.g. `ls ~/.local/share/node-v26*/bin`) and prefix every shell command with that Node 26 `PATH`. If Node 26 is not installed on the machine, install Node 26 cleanly under `~/.local/share/` (without breaking system Node).
 2. **Locate or clone the Nub Stack repo:**
-   - Check existing local paths (e.g. current working directory, `~/nubstack`, or `~/.gemini/antigravity/scratch/nubstack`). If not present yet, clone `https://github.com/NubsCarson/nubstack.git` (or the configured repo URL) and run `pnpm install && pnpm build`.
+   - Check existing local paths (e.g. current working directory or `~/nubstack`). If not present yet, clone `https://github.com/NubsCarson/nubstack.git` and run `pnpm install && pnpm build`.
 3. **Ask the user 2 quick plain-English questions before ingesting:**
    - **Security Posture:** *Open Vault* (AGI-pilled, low-cortisol max speed), *Compartments* (balanced 1-click presets, recommended), or *Paranoid* (Vitalik/Snowden strict encryption + per-query approval)?
    - **Initial Sources:** Which local sources should we connect now? (e.g. Codex sessions, Claude Code sessions, Antigravity transcripts, macOS iMessage `chat.db`, and/or specific local folders/repos.)

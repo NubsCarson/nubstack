@@ -1,0 +1,61 @@
+name: Deploy nubstack.dev
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+
+      - name: Install Node 26
+        shell: bash
+        run: |
+          NODE_VER="v26.13.0"
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-x64.tar.xz" -o /tmp/node26.tar.xz
+          mkdir -p "$HOME/.local/share/node26"
+          tar -xJf /tmp/node26.tar.xz -C "$HOME/.local/share/node26" --strip-components=1
+          echo "$HOME/.local/share/node26/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build site
+        run: pnpm build
+
+      - name: Prepare Pages artifact (CNAME + .nojekyll)
+        shell: bash
+        run: |
+          printf 'nubstack.dev\n' > apps/console/dist/CNAME
+          touch apps/console/dist/.nojekyll
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: apps/console/dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    needs: build
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

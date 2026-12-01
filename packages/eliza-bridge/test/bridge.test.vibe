@@ -68,7 +68,7 @@ describe('ElizaOS v4 Nub Stack Bridge (spec/policy/index.md, "Story: Authorize e
         runnerId: "claude-mac",
         deviceDid: "did:key:z6MkMacBookPro",
         kind: "claude-code",
-        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+        allowedWorkspaces: ["/workspace/nubstack"],
       })
       try dispatch.send({
         type: "registerDispatchGrant",
@@ -86,7 +86,7 @@ describe('ElizaOS v4 Nub Stack Bridge (spec/policy/index.md, "Story: Authorize e
       const plugin = createNubStackElizaPlugin({
         invoker: localInvoker,
         defaultRunnerId: "claude-mac",
-        defaultWorkspace: "/Users/nubs/repos/nubstack",
+        defaultWorkspace: "/workspace/nubstack",
         defaultTargetApp: "the-network",
       })
       const fakeRuntime = { agentId: "eliza-alpha-phone" }
@@ -133,7 +133,7 @@ describe('ElizaOS v4 Nub Stack Bridge (spec/policy/index.md, "Story: Authorize e
           runnerId: "claude-mac",
           deviceDid: "did:key:z6MkMacBookPro",
           kind: "claude-code",
-          allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+          allowedWorkspaces: ["/workspace/nubstack"],
         },
         effect () => ({ ok: true, output: "Mac build green" }),
       )

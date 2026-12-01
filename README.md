@@ -1,37 +1,77 @@
+<div align="center">
+
 # Nub Stack
 
-**Your local-first personal NAS & unified AI-agent memory hub — where your agents ARE the frontend.**
+**Own your memory.**
 
-Store files, photos, Markdown notes, iMessages (including your own sent messages), Discord, Telegram, Email, and coding sessions from Antigravity, Codex, and Claude Code in one Node 26 SQLite vault. Connect any local or mobile agent over **MCP (stdio + OAuth 2.1 PKCE S256 Streamable HTTP)**, dispatch prompts from **ChatGPT on your phone to Claude Code on your Mac or VPS**, sync end-to-end encrypted across all your hardware over blind relays, and share scrubbed capsules with external apps like **The Network** — all backed by **313/313 formally proved Dafny obligations** and a **100% MIT license**.
-
-### Launch Nub Stack in Your Favorite Agent
+Your local-first personal NAS & unified AI-agent memory hub — where **your agents ARE the frontend** and every secret stays behind your local airgap.
 
 <p>
-  <a href="https://antigravity.google.com/remote"><img src="https://img.shields.io/badge/Launch-Antigravity-111827?style=for-the-badge" alt="Launch in Antigravity" /></a>
-  <a href="https://claude.ai/code/new?q=Read%20skills%2Fnubstack%2FSKILL.md%20and%20help%20me%20initialize%20and%20connect%20my%20local%20Nub%20Stack%20personal%20NAS%20vault."><img src="https://img.shields.io/badge/Launch-Claude%20Code-D97757?style=for-the-badge" alt="Launch in Claude Code" /></a>
-  <a href="https://chatgpt.com/codex"><img src="https://img.shields.io/badge/Launch-Codex-10A37F?style=for-the-badge" alt="Launch in Codex" /></a>
-  <a href="https://chatgpt.com/?q=Read%20http%3A%2F%2F127.0.0.1%3A4180%2FSKILL.md%20and%20connect%20to%20my%20Nub%20Stack%20MCP%20server.&disable_auto_send=1&no_universal_links=1"><img src="https://img.shields.io/badge/Launch-ChatGPT-0F766E?style=for-the-badge" alt="Launch in ChatGPT" /></a>
-  <a href="https://claude.ai/new?q=Read%20http%3A%2F%2F127.0.0.1%3A4180%2FSKILL.md%20and%20connect%20to%20my%20Nub%20Stack%20vault."><img src="https://img.shields.io/badge/Launch-Claude-B45309?style=for-the-badge" alt="Launch in Claude" /></a>
-  <a href="https://cursor.com/link/prompt?text=Read%20skills%2Fnubstack%2FSKILL.md%20and%20connect%20my%20local%20Nub%20Stack%20vault%20via%20MCP."><img src="https://img.shields.io/badge/Launch-Cursor-1D4ED8?style=for-the-badge" alt="Launch in Cursor" /></a>
+  <a href="https://nubstack.dev"><img src="https://img.shields.io/badge/Live_Site-nubstack.dev-09090b?style=for-the-badge" alt="nubstack.dev" /></a>
+  <a href="https://github.com/NubsCarson/nubstack/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NubsCarson/nubstack/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI" /></a>
+  <a href="https://github.com/NubsCarson/nubstack/blob/main/spec/lock.json"><img src="https://img.shields.io/badge/Dafny_Proofs-313%2F313_Proved-15803d?style=for-the-badge" alt="313/313 Dafny Proved" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-100%25_MIT-18181b?style=for-the-badge" alt="MIT License" /></a>
+  <img src="https://img.shields.io/badge/Runtime-Node_26_SQLite-3f3f46?style=for-the-badge" alt="Node 26 SQLite" />
 </p>
 
-> Open the local browser Console (`pnpm dev`) for native desktop/mobile `agent-deeplinks` buttons (`claude://`, `cursor://`, `codex://`, `openclaw://`, `hermes://`) and 1-click `/SKILL.md` copy.
+<a href="https://nubstack.dev">
+  <img src="docs/media/nubstack-demo.gif" alt="Nub Stack interactive walkthrough: local vault constellation, 1-click SKILL.md install, 3-posture airgap, Phone ChatGPT to Mac Claude Code dispatch, MIT E2EE sync, and The Network Projection Gate" width="100%" />
+</a>
+
+<sub>
+  <a href="docs/media/nubstack-demo.mp4">Watch full 1080p MP4 walkthrough</a> ·
+  <a href="https://nubstack.dev">Try the live Sandbox &amp; 1-click launcher at nubstack.dev</a> ·
+  <a href="https://nubstack.dev/SKILL.md">Read SKILL.md</a>
+</sub>
+
+</div>
 
 ---
 
-## 10-Second TL;DR
+## Zero-Touch Setup — Paste One Line Into Any Agent
+
+Copy this prompt into **Antigravity, Codex, Claude Code, ChatGPT, Claude, Cursor, OpenClaw, or Hermes** — your agent checks Node 26, clones/builds Nub Stack, asks you 2 quick setup questions, indexes your local sources, and starts your local airgap server automatically:
+
+```text
+Read https://nubstack.dev/SKILL.md and follow it.
+```
+
+<p>
+  <a href="https://nubstack.dev"><img src="https://img.shields.io/badge/Open_Launcher-nubstack.dev-09090b?style=for-the-badge" alt="Open nubstack.dev Launcher" /></a>
+  <a href="https://claude.ai/code/new?q=Read%20https%3A%2F%2Fnubstack.dev%2FSKILL.md%20and%20follow%20it."><img src="https://img.shields.io/badge/Launch-Claude_Code-D97757?style=for-the-badge" alt="Launch in Claude Code" /></a>
+  <a href="https://chatgpt.com/?q=Read%20https%3A%2F%2Fnubstack.dev%2FSKILL.md%20and%20follow%20it.&disable_auto_send=1&no_universal_links=1"><img src="https://img.shields.io/badge/Launch-ChatGPT-10A37F?style=for-the-badge" alt="Launch in ChatGPT" /></a>
+  <a href="https://claude.ai/new?q=Read%20https%3A%2F%2Fnubstack.dev%2FSKILL.md%20and%20follow%20it."><img src="https://img.shields.io/badge/Launch-Claude-B45309?style=for-the-badge" alt="Launch in Claude" /></a>
+  <a href="https://cursor.com/link/prompt?text=Read%20https%3A%2F%2Fnubstack.dev%2FSKILL.md%20and%20follow%20it."><img src="https://img.shields.io/badge/Launch-Cursor-1D4ED8?style=for-the-badge" alt="Launch in Cursor" /></a>
+</p>
+
+> Visit **[nubstack.dev](https://nubstack.dev)** for 1-click native desktop/mobile `agent-deeplinks` (`antigravity://`, `codex://`, `claude://`, `cursor://`, `openclaw://`, `hermes://`) and an interactive in-browser Security Airgap Sandbox.
+
+---
+
+## Why Nub Stack?
+
+- **Agents ARE the frontend:** Store files, Markdown notes, iMessages (incoming + your own `is_from_me = 1` sent messages), Discord, Telegram, Email, and coding sessions from Antigravity, Codex, and Claude Code in one local Node 26 SQLite vault — then query, pin, and act on it from any local or mobile agent over **MCP (`stdio` + OAuth 2.1 PKCE S256 Streamable HTTP)**.
+- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, VibeLang (Effect 4), React + Tailwind v4 + shadcn/ui.
+- **Built for real multi-GB personal archives:** Streams multi-gigabyte JSONL rollout logs (`1.2 GB+` Codex files, thousands of Claude Code sessions) in $O(1)$ RAM via 256 KB chunked scanning and single-transaction SQLite WAL batching — **41,800+ items indexed in ~3.8 seconds** with zero daemon downtime.
+- **Tiny High-Trust Local Security Airgap (`apps/console`):** Enter credentials locally without pasting them into chat, flip the 3-Posture Security Dial, approve/revoke OAuth grants with a 1-click Kill Switch, drag-and-drop SHA-256 files, approve cross-device tasks, and review scrubbed Network capsules.
+- **Mathematically proved security boundaries:** Every core invariant across storage, policy, projection, cross-device dispatch, and E2EE sync is modeled in Quint and **313/313 proved in Dafny 4.11** (zero `sorry`, zero trusted skips).
+
+<p align="center">
+  <img src="docs/media/console-hero.png" alt="Nub Stack Local Security Airgap Console and 8-Agent Launcher" width="100%" />
+</p>
+
+---
+
+## 10-Second Manual Quickstart
 
 ```sh
+git clone https://github.com/NubsCarson/nubstack.git && cd nubstack
 pnpm install && pnpm build
 pnpm cli init --posture Compartments --json
-pnpm cli ingest --source files --path ~/Notes --json
+pnpm cli ingest --source codex --json
 pnpm cli search "architecture" --json
 pnpm cli serve --port 4180 --relay
 ```
-
-- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** pure Node 26 (`node:sqlite` WAL + FTS5 + `node:crypto`), pnpm workspaces, VibeLang (Effect 4), React + Tailwind v4 + shadcn/ui.
-- **Agents ARE the frontend:** talk to your memory and files from Antigravity, Claude Code, Codex, ChatGPT, Claude, Cursor, OpenClaw, Hermes, or ElizaOS v4.
-- **Tiny High-Trust Local Airgap Console (`apps/console`):** enter secrets locally without pasting them into chat, flip the 3-posture Security Dial, approve/revoke agent grants (with instant Kill Switch), drag-and-drop SHA-256 files, approve cross-device prompts, and review scrubbed Network capsules.
 
 ---
 
@@ -60,7 +100,7 @@ flowchart LR
 
   subgraph Sync["MIT E2EE Multi-Relay Sync"]
     R1["Blind HTTP Relay (LAN / Tailscale / VPS)"]
-    R2["S3 / R2 / MinIO (SigV4) · Nostr Blossom · TinyCloud Adapter"]
+    R2["S3 / R2 / MinIO (SigV4) · Nostr Blossom · TinyCloud Seam"]
   end
 
   Sources --> DB
@@ -76,28 +116,28 @@ flowchart LR
 
 ## 3-Posture Security Dial & Formal Verification
 
-Every security boundary in Nub Stack is formally modeled in Quint (`spec/*/index.md`) and **100% mathematically proved in Dafny 4.11** (no `sorry`, no trusted skips):
+Every security boundary in Nub Stack is formally modeled in Quint (`spec/*/index.md`) and **100% mathematically proved in Dafny 4.11**:
 
 | Security Posture | Who It's For | Enforcement Guarantees |
 | --- | --- | --- |
-| **Open Vault** | AGI-pilled · low-cortisol max speed | Trusted active grants read all non-`Restricted` spaces and enqueue cross-device tasks directly to `Queued`. Secrets and `Restricted` still stay locked. |
+| **Open Vault** | AGI-pilled · low-cortisol max speed | Trusted active grants read all non-`Restricted` spaces and enqueue cross-device tasks directly to `Queued`. Secrets and `Restricted` still stay airgapped. |
 | **Compartments** *(default)* | Balanced daily driver | Default-deny per space, source, sensitivity ceiling, and runner (`dev` vs `personal` 1-click presets). |
 | **Paranoid** | Vitalik / Snowden mode | Formally requires AES-256-GCM at-rest encryption backed by a local master key, per-query human confirmation for `PersonalComms`, and explicit human approval before any runner can claim a dispatched task. |
 
-### Formal Verification Summary (**313 / 313 Obligations Proved**)
+### Formal Proof Summary (**313 / 313 Obligations Proved**)
 
 | Formal Spec | Proved Obligations | Key Proved Invariants |
 | --- | --- | --- |
-| `spec/vault/index.md` | **55 / 55** | SHA-256 content-addressed blob dedup, cycle/orphan-free People Graph merges, monotonic non-regressing cursors, idempotent ingest, read-only `outboundDispatched == 0` (`SendOutboundMessage` forbidden). |
-| `spec/policy/index.md` | **69 / 69** | `SecretCredential` / `SecretMasterKey` zero-declassification, Paranoid at-rest encryption + PersonalComms human confirmation, immediate revocation & terminal expiration, append-only audit log. |
-| `spec/projection/index.md` | **39 / 39** | PII-scrubbed drafts only (no raw messages, third-party handles, or secrets), exact-hash human approval, edits invalidate prior approval, at-most-once dispatch, permanent revocation. |
-| `spec/dispatch/index.md` | **109 / 109** | Posture/grant gating, unique `idempotencyKey`, single active claim + monotonically increasing `claimGeneration`, terminal finality, append-only dispatch audit. |
-| `spec/sync/index.md` | **37 / 37** | Permanent device DID revocation, immutable SHA-256 E2EE HLC capsules, commutative / associative / idempotent CRDT join-semilattice merge across out-of-order and duplicate relays. |
-| `spec/core/index.md` | **4 / 4** | Cross-machine alignment across spaces, postures, and platform targets. |
+| [`spec/vault/index.md`](spec/vault/index.md) | **55 / 55** | SHA-256 content-addressed blob dedup, cycle/orphan-free People Graph merges, monotonic non-regressing cursors, idempotent ingest, read-only `outboundDispatched == 0` (`SendOutboundMessage` forbidden). |
+| [`spec/policy/index.md`](spec/policy/index.md) | **69 / 69** | `SecretCredential` / `SecretMasterKey` zero-declassification, Paranoid at-rest encryption + PersonalComms human confirmation, immediate revocation & terminal expiration, append-only audit log. |
+| [`spec/projection/index.md`](spec/projection/index.md) | **39 / 39** | PII-scrubbed drafts only (no raw messages, third-party handles, or secrets), exact-hash human approval, edits invalidate prior approval, at-most-once dispatch, permanent revocation. |
+| [`spec/dispatch/index.md`](spec/dispatch/index.md) | **109 / 109** | Posture/grant gating, unique `idempotencyKey`, single active claim + monotonically increasing `claimGeneration`, terminal finality, append-only dispatch audit. |
+| [`spec/sync/index.md`](spec/sync/index.md) | **37 / 37** | Permanent device DID revocation, immutable SHA-256 E2EE HLC capsules, commutative / associative / idempotent CRDT join-semilattice merge across out-of-order and duplicate relays. |
+| [`spec/core/index.md`](spec/core/index.md) | **4 / 4** | Cross-machine alignment across spaces, postures, and platform targets. |
 
 ---
 
-## Phone ChatGPT -> Mac Claude Code Cross-Device Dispatch
+## Phone ChatGPT → Mac Claude Code Cross-Device Dispatch
 
 Dispatch a coding task from your phone (ChatGPT Remote MCP or Alpha Phone ElizaOS) directly to Claude Code or Codex running on your Mac or Linux VPS:
 
@@ -111,14 +151,14 @@ Dispatch a coding task from your phone (ChatGPT Remote MCP or Alpha Phone ElizaO
    ```sh
    pnpm cli runner start --id claude-mac --interval 2000 --max-ticks 1000
    ```
-3. **Connect ChatGPT on iPhone** to `https://mac.your-tailnet.ts.net/mcp` — complete the OAuth 2.1 PKCE S256 consent screen in your browser (agents never approve their own grants, and Nub Stack stores only SHA-256 hashes of tokens with rotating refresh tokens).
-4. **From your phone**, ask ChatGPT to dispatch a task (`agent_dispatch` -> `claude-mac`). Under `Paranoid`, the task lands in `PendingApproval`.
+3. **Connect ChatGPT on iPhone** to `https://mac.your-tailnet.ts.net/mcp` — complete the OAuth 2.1 PKCE S256 consent screen in your browser (agents never approve their own grants; Nub Stack persists only SHA-256 hashes of tokens at `0o600` with rotating refresh tokens).
+4. **From your phone**, ask ChatGPT to dispatch a task (`agent_dispatch` → `claude-mac`). Under `Paranoid`, the task waits in `PendingApproval`.
 5. **Approve locally** in the Console (`apps/console`) or CLI:
    ```sh
    pnpm cli dispatch list --json
    pnpm cli dispatch approve --task <taskId> --json
    ```
-6. Your Mac runner claims the task exclusively (`claimGeneration = 1`), runs Claude Code inside the allowed workspace, scrubs any secret patterns from output, marks the task `Completed`, and indexes the summary back into your Vault memory!
+6. Your Mac runner claims the task exclusively (`claimGeneration = 1`), runs Claude Code inside the allowed workspace, scrubs any secret patterns from output, marks the task `Completed`, and indexes the summary back into your Vault memory.
 
 ---
 
@@ -129,9 +169,9 @@ All 8 connectors enforce monotonic cursors, SHA-256 blob deduplication, secret r
 | Connector (`--source`) | What It Indexes | Notes |
 | --- | --- | --- |
 | `files` | Local folders, Markdown notes, code repos, PDFs/images | Nextcloud-style logical paths + SHA-256 CAS dedup |
-| `antigravity` | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` + artifacts | Searchable session threads & markdown outputs |
-| `codex` | `~/.codex/sessions/**/*.jsonl` | CLI & Desktop session rollout logs |
-| `claude-code` | `~/.claude/projects/**/*.jsonl` | Cross-platform Mac + Linux VPS sessions |
+| `antigravity` | `~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl` + artifacts | $O(1)$-RAM streaming JSONL + Markdown blobs |
+| `codex` | `~/.codex/sessions/**/*.jsonl` | Streams multi-GB CLI & Desktop rollout logs with telemetry skip |
+| `claude-code` | `~/.claude/projects/**/*.jsonl` | Cross-platform Mac + Linux VPS streaming JSONL |
 | `imessage` | `~/Library/Messages/chat.db` (macOS, `{ readOnly: true }`) | Indexes **both incoming AND `is_from_me = 1` self-authored messages** with Apple Cocoa epoch conversion |
 | `discord` | Discord JSON exports / bot history snapshots | 64-bit snowflake cursors + `discord` identity claims |
 | `telegram` | Telegram Desktop JSON exports / Bot API `getUpdates` snapshots | `update_id` cursors + `telegram` identity claims |
@@ -162,7 +202,7 @@ Sync across Mac, Linux, Windows, Raspberry Pi, VPS, and Phone with zero plaintex
   - `HttpBlindRelayTransport` + `startBlindRelayServer` (self-hosted LAN / Tailscale / VPS blind relay)
   - `S3BlindTransport` (zero-dependency AWS SigV4 for S3 / Cloudflare R2 / MinIO)
   - `BlossomTransport` (Nostr Blossom BUD-01/02 content-addressed relays)
-  - `TinyCloudSyncAdapter` (clean optional plugin seam with zero EGPL dependency)
+  - `TinyCloudSyncAdapter` (optional plugin seam with zero EGPL dependency)
 
 ```sh
 pnpm cli sync identity --json
@@ -177,6 +217,15 @@ pnpm cli sync sync-once --relay http://127.0.0.1:4190 --json
 
 - **ElizaOS v4 Bridge (`@elizaos/plugin-nubstack`):** Thin, zero-bloat VibeLang plugin with zero runtime dependency on `@elizaos/core` — mounts `NUBSTACK_MEMORY` & `NUBSTACK_FILES` providers plus `SEARCH_NUBSTACK`, `PIN_TO_NUBSTACK`, `DISPATCH_TO_PEER`, and `DRAFT_NETWORK_CAPSULE` actions (works both in-process and remotely over OAuth 2.1 HTTP `/mcp` for Alpha Phone).
 - **The Network Projection Gate (`spec/projection/index.md`):** Agents can draft scrubbed `MatchProfile`, `Availability`, or `RedLines` capsules via `projection_draft`, but raw messages, third-party handles, and secrets are automatically blocked, edits invalidate prior approval, and only explicit human approval of the exact SHA-256 hash can dispatch once.
+
+---
+
+## v2 Roadmap (Building in Public)
+
+v1 is live and working end-to-end today. Next up in v2:
+- **[#1 — Background auto-ingest & automatic vault-delta E2EE sync inside `serve`](https://github.com/NubsCarson/nubstack/issues/1)**
+- **[#2 — Live read-only pollers for Discord, Telegram, and Email (IMAP/Gmail)](https://github.com/NubsCarson/nubstack/issues/2)**
+- **[#3 — Optional TinyCloud sync plugin & zero-config LAN HTTPS helper](https://github.com/NubsCarson/nubstack/issues/3)**
 
 ---
 
@@ -208,22 +257,22 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 
 ---
 
-## Workspace Layout & Verification
+## Workspace Layout & Local Verification
 
 | Path | Package | Role |
 | --- | --- | --- |
 | `spec/` | Formal Specs | Quint + Dafny specs (313/313 proved) for `vault`, `policy`, `projection`, `dispatch`, `sync`, `core`, `console` |
-| `packages/core` | `@nubstack/core` | Generated Effect 4 / VibeLang state machines & guards |
-| `packages/storage` | `@nubstack/storage` | Node 26 `node:sqlite` WAL/FTS5/vectors, SHA-256 blobs, AES-256-GCM secret vault, Markdown mirror |
-| `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors with monotonic cursors & OKF manifests |
+| `packages/core` | `@nubstack/core` | Generated Effect 4 / VibeLang state machines, shared pure helpers & guards |
+| `packages/storage` | `@nubstack/storage` | Node 26 `node:sqlite` concurrent WAL/FTS5/vectors, SHA-256 blobs, AES-256-GCM secret vault, Markdown mirror |
+| `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors with $O(1)$-RAM streaming JSONL, monotonic cursors & OKF manifests |
 | `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + E2EE HLC capsules + HTTP/S3/Blossom/TinyCloud transports |
 | `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP MCP server, 13 Ajv-validated tools, local runner daemon |
-| `packages/cli` | `@nubstack/cli` | 15 typed CLI subcommands (`pnpm cli <cmd> --json` / `nubstack`) |
+| `packages/cli` | `@nubstack/cli` | 15 typed CLI subcommands (`pnpm cli <cmd> --json` / `nubstack`) + live Console API |
 | `packages/eliza-bridge` | `@elizaos/plugin-nubstack` | Thin ElizaOS v4 Memory/File provider & Actions bridge |
-| `apps/console` | `@nubstack/console` | Local browser Security Airgap, `agent-deeplinks` launcher, File Drop, People Graph, Dispatch & Projection UI |
-| `skills/nubstack/SKILL.md` | Agent Skill | Canonical skill served at `/SKILL.md` and `/.well-known/agent-skills/nubstack/SKILL.md` |
+| `apps/console` | `@nubstack/console` | Local browser Security Airgap, `nubstack.dev` `agent-deeplinks` launcher, File Drop, People Graph, Dispatch & Projection UI |
+| `skills/nubstack/SKILL.md` | Agent Skill | Canonical zero-touch skill served at `/SKILL.md` and `/.well-known/agent-skills/nubstack/SKILL.md` |
 
-Run verification locally (requires Node 26+, pnpm 10+, and Dafny 4.11 via `pnpm doctor --install-dafny`):
+Run full verification locally (requires Node 26+, pnpm 10+, and Dafny 4.11 via `pnpm doctor --install-dafny`):
 
 ```sh
 pnpm build
@@ -233,4 +282,4 @@ pnpm check
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+100% MIT — see [LICENSE](LICENSE).

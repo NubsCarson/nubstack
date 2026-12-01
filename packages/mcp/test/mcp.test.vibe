@@ -478,7 +478,7 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         runnerId: "claude-mac",
         deviceDid: "did:key:z6MkMacStudio",
         kind: "claude-code",
-        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+        allowedWorkspaces: ["/workspace/nubstack"],
       })
       try dispatch.send({
         type: "registerDispatchGrant",
@@ -561,7 +561,7 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         name: "agent_dispatch",
         arguments: {
           targetRunnerId: "claude-mac",
-          workspace: "/Users/nubs/repos/nubstack",
+          workspace: "/workspace/nubstack",
           prompt: "Use sk-secret1234567890abcdef to deploy",
           idempotencyKey: "idem-secret-1",
         },
@@ -573,7 +573,7 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         arguments: {
           taskId: "task-mac-1",
           targetRunnerId: "claude-mac",
-          workspace: "/Users/nubs/repos/nubstack",
+          workspace: "/workspace/nubstack",
           prompt: "Run pnpm quick and summarize test results",
           idempotencyKey: "idem-phone-1",
         },
@@ -587,7 +587,7 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         arguments: {
           taskId: "task-mac-2-ignored",
           targetRunnerId: "claude-mac",
-          workspace: "/Users/nubs/repos/nubstack",
+          workspace: "/workspace/nubstack",
           prompt: "Run pnpm quick and summarize test results",
           idempotencyKey: "idem-phone-1",
         },
@@ -600,7 +600,7 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         runnerId: "claude-mac",
         deviceDid: "did:key:z6MkMacStudio",
         kind: "claude-code" as const,
-        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+        allowedWorkspaces: ["/workspace/nubstack"],
       }
       const unapprovedTick = try pollAndExecuteOnce(runnerCfg, effect () => ({ ok: true, output: "should not run" }))
       try Effect.try(() => assert.strictEqual(unapprovedTick.claimed, false))
@@ -634,7 +634,7 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         arguments: {
           taskId: "task-cancel-1",
           targetRunnerId: "claude-mac",
-          workspace: "/Users/nubs/repos/nubstack",
+          workspace: "/workspace/nubstack",
           prompt: "Temporary check",
           idempotencyKey: "idem-cancel-1",
         },
@@ -653,12 +653,12 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         runnerId: "custom-no-cmd",
         deviceDid: "did:key:z6MkMacStudio",
         kind: "custom",
-        allowedWorkspaces: ["/Users/nubs/repos/nubstack"],
+        allowedWorkspaces: ["/workspace/nubstack"],
       })
       const noShellOutcome = try noShellExecutor({
         task: Dispatch.emptyDispatchTask,
         prompt: "echo should-not-run-in-shell",
-        workspace: "/Users/nubs/repos/nubstack",
+        workspace: "/workspace/nubstack",
         runnerId: "custom-no-cmd",
         generation: 1,
       })
