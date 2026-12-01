@@ -1,7 +1,6 @@
 node_modules/
 gen/
 dist/
-dist-npm/
 .spec-cache/
 .studio/
 *.tgz

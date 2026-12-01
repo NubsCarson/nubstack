@@ -4,7 +4,7 @@ import path from "node:path";
 import { build } from "vite";
 
 const rootDir = path.resolve(import.meta.dirname, "../../..");
-const outDir = path.join(rootDir, "dist-npm/nubstack");
+const outDir = path.join(rootDir, "dist/npm-nubstack");
 const consoleDistDir = path.join(rootDir, "apps/console/dist");
 const skillSrc = path.join(rootDir, "skills/nubstack/SKILL.md");
 const rootPkg = JSON.parse(fs.readFileSync(path.join(rootDir, "package.json"), "utf8")) as {

@@ -39,7 +39,7 @@ jobs:
         run: pnpm pack:npm
 
       - name: Publish to npm
-        working-directory: dist-npm/nubstack
+        working-directory: dist/npm-nubstack
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: npm publish --access public --provenance
