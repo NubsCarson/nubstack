@@ -8,7 +8,7 @@ import {
   openDeltaCapsule,
   sealDeltaCapsule,
 } from "./capsule.vibe"
-import { type CapsuleError, type CryptoError, type TransportError } from "./errors.vibe"
+import { CapsuleError, type CryptoError, type TransportError } from "./errors.vibe"
 import { type DeviceKeypair, type PublicDeviceKey, toPublicDeviceKey } from "./identity.vibe"
 import { type SyncTransport } from "./transports.vibe"
 
@@ -106,7 +106,6 @@ export interface SyncNode {
     readonly state: SyncSpec.SyncState
   }!(TransportError | CryptoError | CapsuleError | SyncSpec.Rejected)
   getState(): SyncSpec.SyncState!!
-  getLocalEnvelope(sha256: string): SealedCapsuleEnvelope | undefined
   getMergedSnapshot(): MergedReplicaSnapshot!!
 }
 
@@ -289,6 +288,12 @@ export effect function createSyncNode(options: CreateSyncNodeOptions): SyncNode!
       const env = try transport.getCapsule(sha)
       if (env === undefined) continue
       const plaintext = try openDeltaCapsule(options.identity, env, { authorizedDids })
+      if (plaintext.vaultId !== options.vaultId) {
+        throw new CapsuleError({
+          reason: "vault_mismatch",
+          detail: `Capsule vaultId ${plaintext.vaultId} does not match replica vaultId ${options.vaultId}`,
+        })
+      }
       envelopes.set(env.sha256, env)
       state = try options.machine.send({
         type: "receivePeerCapsule",
@@ -312,20 +317,22 @@ export effect function createSyncNode(options: CreateSyncNodeOptions): SyncNode!
     publicKey,
 
     effect authorizePeer(peer: PublicDeviceKey): SyncSpec.SyncState!SyncSpec.Rejected {
-      peers.set(peer.did, peer)
-      return try options.machine.send({
+      const next = try options.machine.send({
         type: "authorizeDevice",
         deviceDid: peer.did,
         platform: peer.platform,
       })
+      peers.set(peer.did, peer)
+      return next
     },
 
     effect revokePeer(deviceDid: string): SyncSpec.SyncState!SyncSpec.Rejected {
-      peers.delete(deviceDid)
-      return try options.machine.send({
+      const next = try options.machine.send({
         type: "revokeDevice",
         deviceDid,
       })
+      peers.delete(deviceDid)
+      return next
     },
 
     effect stageAndSealDelta(
@@ -383,10 +390,6 @@ export effect function createSyncNode(options: CreateSyncNodeOptions): SyncNode!
 
     effect getState(): SyncSpec.SyncState!! {
       return try options.machine.get()
-    },
-
-    getLocalEnvelope(sha256: string): SealedCapsuleEnvelope | undefined {
-      return envelopes.get(sha256)
     },
 
     effect getMergedSnapshot(): MergedReplicaSnapshot!! {

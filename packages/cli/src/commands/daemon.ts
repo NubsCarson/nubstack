@@ -15,15 +15,23 @@ function xmlEscape(value: string): string {
 }
 
 function systemdQuote(value: string): string {
-  if (/^[A-Za-z0-9_./:@=-]+$/.test(value)) {
-    return value;
+  const escapedSpecifiers = value.replaceAll("%", "%%");
+  if (/^[A-Za-z0-9_./:@=%-]+$/.test(escapedSpecifiers)) {
+    return escapedSpecifiers;
   }
-  return `"${value.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+  return `"${escapedSpecifiers.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
 }
 
-function buildServeArgs(flags: Readonly<Record<string, string | boolean | undefined>>, dataDir: string): readonly string[] {
-  const host = typeof flags.host === "string" && flags.host.trim() !== "" ? flags.host.trim() : "127.0.0.1";
-  const port = typeof flags.port === "string" && flags.port.trim() !== "" ? flags.port.trim() : "4180";
+function currentUid(): string {
+  return typeof process.getuid === "function" ? String(process.getuid()) : "501";
+}
+
+function buildServeArgs(
+  flags: Readonly<Record<string, string | boolean | undefined>>,
+  dataDir: string,
+  host: string,
+  port: string,
+): readonly string[] {
   const args: string[] = ["serve", "--data-dir", dataDir, "--host", host, "--port", port];
   if (flags["no-relay"] !== true) {
     args.push("--relay");
@@ -198,7 +206,7 @@ export const daemonCommand = defineCommand({
     if (action === "install") {
       const nodeExec = process.execPath;
       const cliScript = resolveCliEntrypoint(ctx.rootDir);
-      const serveArgs = buildServeArgs(flags, dataDir);
+      const serveArgs = buildServeArgs(flags, dataDir, host, port);
       const programArguments = [nodeExec, cliScript, ...serveArgs];
       const logDir = path.join(dataDir, "logs");
       const content =
@@ -220,7 +228,7 @@ export const daemonCommand = defineCommand({
 
         if (!customOut) {
           if (platform === "darwin") {
-            const uid = typeof process.getuid === "function" ? String(process.getuid()) : "501";
+            const uid = currentUid();
             tryExec("launchctl", ["bootout", `gui/${uid}/${label}`]);
             const boot = tryExec("launchctl", ["bootstrap", `gui/${uid}`, servicePath]);
             activated = boot.ok;
@@ -268,7 +276,7 @@ export const daemonCommand = defineCommand({
       if (!dryRun) {
         if (!customOut) {
           if (platform === "darwin") {
-            const uid = typeof process.getuid === "function" ? String(process.getuid()) : "501";
+            const uid = currentUid();
             unloaded = tryExec("launchctl", ["bootout", `gui/${uid}/${label}`]).ok;
           } else {
             const unitName = path.basename(servicePath);

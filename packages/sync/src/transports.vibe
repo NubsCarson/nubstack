@@ -1,4 +1,5 @@
 // spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
+import { toErrorMessage } from "@nubstack/core"
 import { type SealedCapsuleEnvelope, parseSealedCapsuleEnvelope } from "./capsule.vibe"
 import { TransportError } from "./errors.vibe"
 import { type UcanCapability } from "./ucan.vibe"
@@ -166,9 +167,11 @@ module node {
     }
   }
 
+  const MAX_RELAY_BODY_BYTES = 10 * 1024 * 1024
+
   /** @throws {never} */
-  export function extractXmlTagValues(xml: string, tagName: string): readonly string[] {
-    const pattern = new RegExp(`<${tagName}>([^<]+)</${tagName}>`, "g")
+  export function extractXmlKeyValues(xml: string): readonly string[] {
+    const pattern = /<Key>([^<]+)<\/Key>/g
     const values: string[] = []
     let match = pattern.exec(xml)
     while (match !== null) {
@@ -182,10 +185,23 @@ module node {
   function readRequestBody(req: http.IncomingMessage): Promise<string> {
     return new Promise((resolve, reject) => {
       const chunks: Buffer[] = []
+      let totalBytes = 0
+      let tooLarge = false
       req.on("data", (chunk: Buffer | string) => {
-        chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk)
+        if (tooLarge) return
+        const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk
+        totalBytes += buf.byteLength
+        if (totalBytes > MAX_RELAY_BODY_BYTES) {
+          tooLarge = true
+          reject(Object.assign(new Error("Request body exceeds 10 MB limit"), { statusCode: 413 }))
+          req.resume()
+          return
+        }
+        chunks.push(buf)
       })
-      req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")))
+      req.on("end", () => {
+        if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"))
+      })
       req.on("error", reject)
     })
   }
@@ -274,7 +290,14 @@ module node {
           return
         }
         if (method === "PUT") {
-          const rawBody = await readRequestBody(req)
+          let rawBody: string
+          try {
+            rawBody = await readRequestBody(req)
+          } catch (err) {
+            const status = typeof err === "object" && err !== null && "statusCode" in err ? Number((err as { statusCode: unknown }).statusCode) : 400
+            sendJson(res, status, { error: err instanceof Error ? err.message : "Failed to read body" })
+            return
+          }
           let parsed: unknown
           try {
             parsed = JSON.parse(rawBody) as unknown
@@ -338,6 +361,7 @@ module node {
           closeServer: () =>
             new Promise<void>((resClose) => {
               server.close(() => resClose())
+              server.closeAllConnections?.()
             }),
         })
       })
@@ -353,6 +377,7 @@ module node {
       method: init.method,
       headers: init.headers,
       body: init.body,
+      signal: AbortSignal.timeout(30_000),
     })
     const text = init.method === "HEAD" ? "" : await response.text()
     return { status: response.status, text }
@@ -360,12 +385,35 @@ module node {
 }
 
 import {
-  extractXmlTagValues,
+  extractXmlKeyValues,
   httpRequestNode,
   makeBlindRelayHandlerNode,
   signAwsSigV4Node,
   startBlindRelayServerNode,
 } from node
+
+function extractCapsuleHashes(keys: readonly string[], prefix: string): readonly string[] {
+  const hashes: string[] = []
+  for (const key of keys) {
+    const trimmed = key.startsWith(prefix) ? key.slice(prefix.length) : key
+    if (trimmed.endsWith(".json")) {
+      const sha = trimmed.slice(0, -".json".length)
+      if (/^[0-9a-f]{64}$/.test(sha)) hashes.push(sha)
+    }
+  }
+  return hashes.sort()
+}
+
+effect function transportHttp(
+  transport: string,
+  url: string,
+  init: { readonly method: string; readonly headers?: Record<string, string>; readonly body?: string },
+): { readonly status: number; readonly text: string }!TransportError {
+  return try tryPromise({
+    try: () => httpRequestNode(url, init),
+    catch: (cause) => new TransportError({ transport, detail: toErrorMessage(cause) }),
+  })
+}
 
 export effect function signAwsSigV4Request(input: AwsSigV4Input): Record<string, string>!TransportError {
   return try Effect.try({
@@ -373,7 +421,7 @@ export effect function signAwsSigV4Request(input: AwsSigV4Input): Record<string,
     catch: (cause) =>
       new TransportError({
         transport: "s3-blind",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }
@@ -394,7 +442,7 @@ export effect function startBlindRelayServer(options?: BlindRelayOptions): Blind
     catch: (cause) =>
       new TransportError({
         transport: "blind-relay",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
   return {
@@ -432,18 +480,10 @@ export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportCon
     kind,
 
     effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/capsules/${encodeURIComponent(envelope.sha256)}`, {
-            method: "PUT",
-            headers: { "content-type": "application/json", ...authHeaders() },
-            body: JSON.stringify(envelope),
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodeURIComponent(envelope.sha256)}`, {
+        method: "PUT",
+        headers: { "content-type": "application/json", ...authHeaders() },
+        body: JSON.stringify(envelope),
       })
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
@@ -456,17 +496,9 @@ export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportCon
     },
 
     effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
-            method: "GET",
-            headers: authHeaders(),
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
+        method: "GET",
+        headers: authHeaders(),
       })
       if (res.status === 404) return undefined
       if (res.status < 200 || res.status >= 300) {
@@ -480,17 +512,9 @@ export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportCon
     },
 
     effect hasCapsule(sha256: string): boolean!TransportError {
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
-            method: "HEAD",
-            headers: authHeaders(),
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
+        method: "HEAD",
+        headers: authHeaders(),
       })
       if (res.status === 200) return true
       if (res.status === 404) return false
@@ -502,17 +526,9 @@ export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportCon
     },
 
     effect listCapsuleHashes(): readonly string[]!TransportError {
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/capsules`, {
-            method: "GET",
-            headers: authHeaders(),
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/capsules`, {
+        method: "GET",
+        headers: authHeaders(),
       })
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
@@ -564,14 +580,7 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
         payload: body,
         extraHeaders: { "content-type": "application/json" },
       })
-      const res = try tryPromise({
-        try: () => httpRequestNode(url, { method: "PUT", headers, body }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
-      })
+      const res = try transportHttp(config.relayId, url, { method: "PUT", headers, body })
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
           transport: config.relayId,
@@ -593,14 +602,7 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
         secretAccessKey: config.secretAccessKey,
         payload: "",
       })
-      const res = try tryPromise({
-        try: () => httpRequestNode(url, { method: "GET", headers }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
-      })
+      const res = try transportHttp(config.relayId, url, { method: "GET", headers })
       if (res.status === 404) return undefined
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
@@ -623,14 +625,7 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
         secretAccessKey: config.secretAccessKey,
         payload: "",
       })
-      const res = try tryPromise({
-        try: () => httpRequestNode(url, { method: "HEAD", headers }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
-      })
+      const res = try transportHttp(config.relayId, url, { method: "HEAD", headers })
       if (res.status === 200) return true
       if (res.status === 404) return false
       throw new TransportError({
@@ -651,14 +646,7 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
         secretAccessKey: config.secretAccessKey,
         payload: "",
       })
-      const res = try tryPromise({
-        try: () => httpRequestNode(url, { method: "GET", headers }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
-      })
+      const res = try transportHttp(config.relayId, url, { method: "GET", headers })
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
           transport: config.relayId,
@@ -666,16 +654,7 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
           statusCode: res.status,
         })
       }
-      const keys = extractXmlTagValues(res.text, "Key")
-      const hashes: string[] = []
-      for (const key of keys) {
-        const trimmed = key.startsWith(prefix) ? key.slice(prefix.length) : key
-        if (trimmed.endsWith(".json")) {
-          const sha = trimmed.slice(0, -".json".length)
-          if (/^[0-9a-f]{64}$/.test(sha)) hashes.push(sha)
-        }
-      }
-      return hashes.sort()
+      return extractCapsuleHashes(extractXmlKeyValues(res.text), prefix)
     },
   }
 }
@@ -693,22 +672,14 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
 
     effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
       const body = JSON.stringify(envelope)
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/upload`, {
-            method: "PUT",
-            headers: {
-              "content-type": "application/json",
-              "x-sha-256": envelope.sha256,
-              ...authHeaders(),
-            },
-            body,
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/upload`, {
+        method: "PUT",
+        headers: {
+          "content-type": "application/json",
+          "x-sha-256": envelope.sha256,
+          ...authHeaders(),
+        },
+        body,
       })
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
@@ -721,17 +692,9 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
     },
 
     effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/${encodeURIComponent(sha256)}`, {
-            method: "GET",
-            headers: authHeaders(),
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/${encodeURIComponent(sha256)}`, {
+        method: "GET",
+        headers: authHeaders(),
       })
       if (res.status === 404) return undefined
       if (res.status < 200 || res.status >= 300) {
@@ -745,17 +708,9 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
     },
 
     effect hasCapsule(sha256: string): boolean!TransportError {
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/${encodeURIComponent(sha256)}`, {
-            method: "HEAD",
-            headers: authHeaders(),
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/${encodeURIComponent(sha256)}`, {
+        method: "HEAD",
+        headers: authHeaders(),
       })
       if (res.status === 200) return true
       if (res.status === 404) return false
@@ -767,17 +722,9 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
     },
 
     effect listCapsuleHashes(): readonly string[]!TransportError {
-      const res = try tryPromise({
-        try: () =>
-          httpRequestNode(`${baseUrl}/list/${encodeURIComponent(config.pubkeyHex)}`, {
-            method: "GET",
-            headers: authHeaders(),
-          }),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+      const res = try transportHttp(config.relayId, `${baseUrl}/list/${encodeURIComponent(config.pubkeyHex)}`, {
+        method: "GET",
+        headers: authHeaders(),
       })
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
@@ -815,11 +762,7 @@ export function createTinyCloudSyncTransport(config: TinyCloudSyncAdapterConfig)
     effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
       try tryPromise({
         try: () => config.client.put(keyFor(envelope.sha256), JSON.stringify(envelope)),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+        catch: (cause) => new TransportError({ transport: config.relayId, detail: toErrorMessage(cause) }),
       })
       return { sha256: envelope.sha256, acked: true }
     },
@@ -827,11 +770,7 @@ export function createTinyCloudSyncTransport(config: TinyCloudSyncAdapterConfig)
     effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
       const raw = try tryPromise({
         try: () => config.client.get(keyFor(sha256)),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+        catch: (cause) => new TransportError({ transport: config.relayId, detail: toErrorMessage(cause) }),
       })
       if (raw === undefined) return undefined
       return try parseEnvelopeJson(raw, config.relayId)
@@ -840,11 +779,7 @@ export function createTinyCloudSyncTransport(config: TinyCloudSyncAdapterConfig)
     effect hasCapsule(sha256: string): boolean!TransportError {
       const raw = try tryPromise({
         try: () => config.client.get(keyFor(sha256)),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+        catch: (cause) => new TransportError({ transport: config.relayId, detail: toErrorMessage(cause) }),
       })
       return raw !== undefined
     },
@@ -852,21 +787,9 @@ export function createTinyCloudSyncTransport(config: TinyCloudSyncAdapterConfig)
     effect listCapsuleHashes(): readonly string[]!TransportError {
       const keys = try tryPromise({
         try: () => config.client.list(prefix),
-        catch: (cause) =>
-          new TransportError({
-            transport: config.relayId,
-            detail: cause instanceof Error ? cause.message : String(cause),
-          }),
+        catch: (cause) => new TransportError({ transport: config.relayId, detail: toErrorMessage(cause) }),
       })
-      const hashes: string[] = []
-      for (const key of keys) {
-        const trimmed = key.startsWith(prefix) ? key.slice(prefix.length) : key
-        if (trimmed.endsWith(".json")) {
-          const sha = trimmed.slice(0, -".json".length)
-          if (/^[0-9a-f]{64}$/.test(sha)) hashes.push(sha)
-        }
-      }
-      return hashes.sort()
+      return extractCapsuleHashes(keys, prefix)
     },
   }
 }

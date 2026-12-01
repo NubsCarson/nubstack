@@ -2,13 +2,12 @@ import {
   ALL_STANDARD_SOURCES,
   attestProjectionText,
   CoreSpec,
-  DEV_AND_FILE_SOURCES,
   Dispatch,
+  GRANT_PRESETS,
   NUBSTACK_VERSION,
   Policy,
   Projection,
   readVaultCursor,
-  sha256Bytes,
   sha256Hex,
   Vault,
 } from "@nubstack/core"
@@ -22,15 +21,6 @@ export interface ConsoleItemMeta {
   readonly fileName: string
   readonly createdAt: string
   readonly sensitivity: Policy.Sensitivity
-}
-
-export interface ConsoleStats {
-  readonly totalItems: number
-  readonly totalBlobs: number
-  readonly totalPeople: number
-  readonly totalThreads: number
-  readonly totalAudit: number
-  readonly totalSecrets: number
 }
 
 export interface ConsoleMetadata {
@@ -101,7 +91,14 @@ export interface ConsoleSnapshot {
   readonly mode: "live" | "disconnected"
   readonly dataDir?: string
   readonly version: string
-  readonly stats?: ConsoleStats
+  readonly stats?: {
+    readonly totalItems: number
+    readonly totalBlobs: number
+    readonly totalPeople: number
+    readonly totalThreads: number
+    readonly totalAudit: number
+    readonly totalSecrets: number
+  }
   readonly policy: Policy.PolicyState
   readonly vault: Vault.VaultState
   readonly dispatch: Dispatch.DispatchState
@@ -150,7 +147,7 @@ export type ConsoleActionRequest =
   | { readonly action: "approveGrant"; readonly payload: { readonly grantId: string; readonly preset: GrantPresetId } }
   | { readonly action: "issueGrant"; readonly payload: CustomGrantSpec }
   | { readonly action: "revokeGrant"; readonly payload: { readonly grantId: string } }
-  | { readonly action: "killSwitch"; readonly payload?: Readonly<Record<string, never>> }
+  | { readonly action: "killSwitch" }
   | {
       readonly action: "storeCredential"
       readonly payload: { readonly credId: string; readonly provider: string; readonly secretToken: string }
@@ -262,8 +259,8 @@ effect function appendConsoleAudit(
   })
 }
 
-effect function sendIfEnabled<S, Ev, Err>(
-  machine: { readonly get: () => S!!; readonly send: (event: Ev) => S!Err },
+effect function sendIfEnabled<S, Ev>(
+  machine: { readonly get: () => S!!; readonly send: (event: Ev) => S!unknown },
   isEnabled: (state: S, event: Ev) => boolean,
   event: Ev,
 ): S!! {
@@ -315,11 +312,7 @@ export effect function approveGrantWithPreset(grantId: string, preset: GrantPres
   const nextCounter = try SubscriptionRef.modify(metaStore.ref, (m) => [m.counter + 1, { ...m, counter: m.counter + 1 }] as const)
   const newGrantId = `${grantId}-${preset}-${nextCounter}`
   const isFullPersonal = preset === "full-personal"
-  const allowedSpaces: Policy.PolicySpace[] = isFullPersonal
-    ? ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"]
-    : ["SpaceDev", "SpaceFiles"]
-  const allowedSources: string[] = isFullPersonal ? [...ALL_STANDARD_SOURCES] : [...DEV_AND_FILE_SOURCES]
-  const maxSensitivity: Policy.Sensitivity = isFullPersonal ? "PersonalLevel" : "StandardLevel"
+  const presetConfig = GRANT_PRESETS[isFullPersonal ? "personal" : "dev"]
 
   try sendIfEnabled(policyMachine, Policy.enabled, { type: "revokeGrant", grantId })
   try sendIfEnabled(policyMachine, Policy.enabled, {
@@ -327,9 +320,9 @@ export effect function approveGrantWithPreset(grantId: string, preset: GrantPres
     grantId: newGrantId,
     actorId: existing.actorId,
     trustedAgent: isFullPersonal,
-    allowedSpaces,
-    allowedSources,
-    maxSensitivity,
+    allowedSpaces: [...presetConfig.allowedSpaces],
+    allowedSources: [...presetConfig.allowedSources],
+    maxSensitivity: presetConfig.maxSensitivity,
     restrictedElevated: false,
     expiresAt: current.clock + 1000,
   })
@@ -534,7 +527,7 @@ export effect function dropFileToVault(input: DropFileInput) {
       },
     }))
   }
-  const digest = sha256Bytes(input.bytes)
+  const digest = sha256Hex(input.bytes)
   const existed = currentVault.blobHashes.includes(digest)
   const mimeKind = input.mimeKind.trim() !== "" ? input.mimeKind.trim() : "application/octet-stream"
   try sendIfEnabled(vaultMachine, Vault.enabled, { type: "putBlob", sha256: digest, byteSize: input.bytes.length, mimeKind })

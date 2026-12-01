@@ -1,5 +1,6 @@
-import { cn } from "@repo/ui";
-import { useState, type PointerEvent } from "react";
+import { cn, focusRing } from "@repo/ui";
+import { useState } from "react";
+import { BrandMark, trackSpotlight } from "./shared.tsx";
 
 type DemoPostureId = "open" | "balanced" | "paranoid";
 
@@ -43,10 +44,31 @@ const POSTURE_MODES: readonly {
   },
 ];
 
-function trackSpotlight(event: PointerEvent<HTMLElement>): void {
-  const rect = event.currentTarget.getBoundingClientRect();
-  event.currentTarget.style.setProperty("--mx", `${String(Math.round(event.clientX - rect.left))}px`);
-  event.currentTarget.style.setProperty("--my", `${String(Math.round(event.clientY - rect.top))}px`);
+function MeshConnector({ toneClass }: { readonly toneClass: string }) {
+  return (
+    <>
+      <svg aria-hidden="true" viewBox="0 0 24 28" className={cn("h-6 w-6 sm:hidden", toneClass)}>
+        <line x1="12" y1="2" x2="12" y2="26" stroke="currentColor" strokeWidth="2" data-nub="mesh" />
+      </svg>
+      <svg
+        aria-hidden="true"
+        viewBox="0 0 140 24"
+        className={cn("hidden h-6 flex-1 sm:block", toneClass)}
+        preserveAspectRatio="none"
+      >
+        <line
+          x1="4"
+          y1="12"
+          x2="136"
+          y2="12"
+          stroke="currentColor"
+          strokeWidth="2"
+          vectorEffect="non-scaling-stroke"
+          data-nub="mesh"
+        />
+      </svg>
+    </>
+  );
 }
 
 function CaptureCard() {
@@ -142,10 +164,13 @@ function AirgapCard() {
         <div className="flex items-center justify-between gap-2">
           <span className="font-mono text-xs tracking-wider text-muted-foreground">02 · PRIVACY</span>
           <a
-            href="https://github.com/NubsCarson/nubstack/blob/main/spec/lock.json"
+            href="https://github.com/NubsCarson/nubstack#formal-proof-summary-313--313-obligations-proved"
             target="_blank"
             rel="noopener noreferrer"
-            className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:border-foreground/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn(
+              "rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-xs text-foreground transition-colors hover:border-foreground/50",
+              focusRing,
+            )}
           >
             313/313 Proved ↗
           </a>
@@ -225,35 +250,7 @@ function MeshCard() {
             </div>
           </div>
 
-          <svg aria-hidden="true" viewBox="0 0 24 28" className="h-6 w-6 text-ok sm:hidden">
-            <line
-              x1="12"
-              y1="2"
-              x2="12"
-              y2="26"
-              stroke="currentColor"
-              strokeWidth="2"
-              data-nub="mesh"
-            />
-          </svg>
-
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 140 24"
-            className="hidden h-6 flex-1 text-ok sm:block"
-            preserveAspectRatio="none"
-          >
-            <line
-              x1="4"
-              y1="12"
-              x2="136"
-              y2="12"
-              stroke="currentColor"
-              strokeWidth="2"
-              vectorEffect="non-scaling-stroke"
-              data-nub="mesh"
-            />
-          </svg>
+          <MeshConnector toneClass="text-ok" />
 
           <div className="flex w-full max-w-56 items-center gap-3 rounded-lg border border-foreground/40 bg-card px-3.5 py-2.5 sm:w-auto sm:max-w-none">
             <span className="rounded-md bg-foreground px-1.5 py-0.5 font-mono text-xs font-bold text-background">
@@ -265,35 +262,7 @@ function MeshCard() {
             </div>
           </div>
 
-          <svg aria-hidden="true" viewBox="0 0 24 28" className="h-6 w-6 text-muted-foreground sm:hidden">
-            <line
-              x1="12"
-              y1="2"
-              x2="12"
-              y2="26"
-              stroke="currentColor"
-              strokeWidth="2"
-              data-nub="mesh"
-            />
-          </svg>
-
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 140 24"
-            className="hidden h-6 flex-1 text-muted-foreground sm:block"
-            preserveAspectRatio="none"
-          >
-            <line
-              x1="4"
-              y1="12"
-              x2="136"
-              y2="12"
-              stroke="currentColor"
-              strokeWidth="2"
-              vectorEffect="non-scaling-stroke"
-              data-nub="mesh"
-            />
-          </svg>
+          <MeshConnector toneClass="text-muted-foreground" />
 
           <div className="flex w-full max-w-56 items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 sm:w-auto sm:max-w-none">
             <span aria-hidden="true" className="size-2 shrink-0 rounded-full bg-foreground/60" />
@@ -324,18 +293,12 @@ function OpenSourceTile() {
       rel="noopener noreferrer"
       data-nub="bento"
       onPointerMove={trackSpotlight}
-      className="group flex flex-col justify-between gap-6 rounded-xl border border-border p-6 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring lg:col-span-4"
+      className={cn(
+        "group flex flex-col justify-between gap-6 rounded-xl border border-border p-6 text-left lg:col-span-4",
+        focusRing,
+      )}
     >
-      <svg
-        aria-hidden="true"
-        viewBox="0 0 32 32"
-        className="pointer-events-none absolute -right-5 -bottom-5 size-40 -rotate-12 text-foreground opacity-[0.05] transition-transform duration-300 group-hover:scale-105"
-      >
-        <path
-          d="M9 7V25H13.5V15C13.5 13.5 14.5 12.5 16 12.5C17.5 12.5 18.5 13.5 18.5 15V25H23V14C23 10 20.5 8 17.5 8C15.5 8 14 8.8 12.5 10.5V7H9Z"
-          fill="currentColor"
-        />
-      </svg>
+      <BrandMark className="pointer-events-none absolute -right-5 -bottom-5 size-40 -rotate-12 text-foreground opacity-[0.05] transition-transform duration-300 group-hover:scale-105" />
 
       <div className="relative flex items-center justify-between gap-2">
         <span className="rounded-full border border-border bg-secondary px-2.5 py-0.5 font-mono text-xs text-foreground">

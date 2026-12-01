@@ -2,34 +2,34 @@ import path from "node:path";
 import {
   ALL_STANDARD_SOURCES,
   CoreSpec,
-  DEV_AND_FILE_SOURCES,
   Dispatch,
+  GRANT_PRESETS,
   NUBSTACK_VERSION,
   Policy,
   Projection,
   Vault,
   attestProjectionText,
+  formatBlobPreview,
   readVaultCursor,
+  scrubSecrets,
   sha256Hex,
-  utf8Decode,
 } from "@nubstack/core";
 import {
+  hashProjectionPayload,
+  jsonResponse,
   makeStorageVaultBackend,
   type HttpResponseSpec,
   type RawHttpRequest,
 } from "@nubstack/mcp";
-import { generateMasterKey, type VaultStoreHandle } from "@nubstack/storage";
+import type { ItemRecord, VaultStoreHandle } from "@nubstack/storage";
 import { Effect } from "effect";
 import {
-  readNodeMetadata,
+  configureAndPersistMasterKey,
+  ensureLocalOwner,
   readPersistedMasterKey,
-  writeNodeMetadata,
-  writePersistedMasterKey,
 } from "./vault-context.ts";
 
 type StorageBackendHandle = Effect.Success<ReturnType<typeof makeStorageVaultBackend>>;
-
-type GrantPresetId = "full-personal" | "dev-only" | "custom";
 type AuditCategory = "policy" | "vault" | "dispatch" | "projection";
 
 interface ConsoleMetadata {
@@ -108,30 +108,23 @@ interface ConsoleMetadata {
   readonly counter: number;
 }
 
-export interface LiveConsoleStats {
-  readonly totalItems: number;
-  readonly totalBlobs: number;
-  readonly totalPeople: number;
-  readonly totalThreads: number;
-  readonly totalAudit: number;
-  readonly totalSecrets: number;
-}
-
 export interface LiveConsoleSnapshot {
   readonly mode: "live";
   readonly dataDir: string;
   readonly version: string;
-  readonly stats: LiveConsoleStats;
+  readonly stats: {
+    readonly totalItems: number;
+    readonly totalBlobs: number;
+    readonly totalPeople: number;
+    readonly totalThreads: number;
+    readonly totalAudit: number;
+    readonly totalSecrets: number;
+  };
   readonly policy: Policy.PolicyState;
   readonly vault: Vault.VaultState;
   readonly dispatch: Dispatch.DispatchState;
   readonly projection: Projection.ProjectionState;
   readonly metadata: ConsoleMetadata;
-}
-
-interface ConsoleActionPayload {
-  readonly action: string;
-  readonly payload?: Readonly<Record<string, unknown>>;
 }
 
 interface ConsoleSessionState {
@@ -140,14 +133,14 @@ interface ConsoleSessionState {
   readonly capsuleOverrides: Map<string, string>;
 }
 
-function jsonResponse(status: number, body: unknown): HttpResponseSpec {
+function toConsoleItemMeta(stored: ItemRecord, snippetOverride?: string): ConsoleMetadata["items"][string] {
   return {
-    status,
-    headers: {
-      "content-type": "application/json; charset=utf-8",
-      "cache-control": "no-store",
-    },
-    body: JSON.stringify(body),
+    itemId: stored.itemId,
+    title: stored.title || stored.itemId,
+    snippet: snippetOverride || stored.body.slice(0, 280),
+    fileName: stored.logicalPath ? path.basename(stored.logicalPath) : stored.title || stored.itemId,
+    createdAt: new Date(stored.createdAt).toISOString(),
+    sensitivity: stored.sensitivity,
   };
 }
 
@@ -186,19 +179,12 @@ function readNumberArray(obj: Readonly<Record<string, unknown>> | undefined, key
   return value.filter((entry): entry is number => typeof entry === "number" && Number.isFinite(entry));
 }
 
-async function ensureMasterKeyReady(store: VaultStoreHandle, dataDir: string, preferredKeyId?: string): Promise<void> {
+async function ensureMasterKeyReady(store: VaultStoreHandle, dataDir: string): Promise<void> {
   const current = await Effect.runPromise(store.policyMachine.get());
   if (current.encryptionAtRest && current.masterKeyId !== "" && readPersistedMasterKey(dataDir) !== undefined) {
     return;
   }
-  const keyId = preferredKeyId && preferredKeyId.trim() !== "" ? preferredKeyId.trim() : "mk-console-local";
-  const generated = await Effect.runPromise(generateMasterKey());
-  const configured = await Effect.runPromise(store.configureMasterKey(keyId, generated));
-  writePersistedMasterKey(dataDir, configured.masterKeyHex);
-  const nodeMeta = readNodeMetadata(dataDir);
-  if (nodeMeta) {
-    writeNodeMetadata(dataDir, { ...nodeMeta, masterKeyId: configured.keyId });
-  }
+  await configureAndPersistMasterKey(store, dataDir, "mk-console-local");
 }
 
 async function buildLiveSnapshot(
@@ -221,14 +207,7 @@ async function buildLiveSnapshot(
 
   const items: Record<string, ConsoleMetadata["items"][string]> = {};
   for (const stored of recentItems) {
-    items[stored.itemId] = {
-      itemId: stored.itemId,
-      title: stored.title || stored.itemId,
-      snippet: stored.body.slice(0, 280),
-      fileName: stored.logicalPath ? path.basename(stored.logicalPath) : stored.title || stored.itemId,
-      createdAt: new Date(stored.createdAt).toISOString(),
-      sensitivity: stored.sensitivity,
-    };
+    items[stored.itemId] = toConsoleItemMeta(stored);
   }
   for (const vItem of vault.items) {
     if (!(vItem.itemId in items)) {
@@ -396,7 +375,7 @@ async function handlePolicyAction(
     }
     case "approveGrant": {
       const grantId = readString(payload, "grantId");
-      const preset = (readString(payload, "preset") || "custom") as GrantPresetId;
+      const preset = readString(payload, "preset") || "custom";
       const cur = await Effect.runPromise(store.policyMachine.get());
       const existing = Policy.findGrant(cur.grants, grantId);
       if (existing.grantId === "" || existing.status !== "GrantPending") {
@@ -411,6 +390,7 @@ async function handlePolicyAction(
       session.counter += 1;
       const newGrantId = `${grantId}-${preset}-${String(session.counter)}`;
       const isFull = preset === "full-personal";
+      const presetConfig = GRANT_PRESETS[isFull ? "personal" : "dev"];
       await Effect.runPromise(store.policyMachine.send({ type: "revokeGrant", grantId }));
       await Effect.runPromise(
         store.policyMachine.send({
@@ -418,11 +398,9 @@ async function handlePolicyAction(
           grantId: newGrantId,
           actorId: existing.actorId,
           trustedAgent: isFull,
-          allowedSpaces: isFull
-            ? ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"]
-            : ["SpaceDev", "SpaceFiles"],
-          allowedSources: isFull ? [...ALL_STANDARD_SOURCES] : [...DEV_AND_FILE_SOURCES],
-          maxSensitivity: isFull ? "PersonalLevel" : "StandardLevel",
+          allowedSpaces: [...presetConfig.allowedSpaces],
+          allowedSources: [...presetConfig.allowedSources],
+          maxSensitivity: presetConfig.maxSensitivity,
           restrictedElevated: false,
           expiresAt: cur.clock + 86400,
         }),
@@ -539,12 +517,7 @@ async function handlePolicyAction(
         return true;
       }
       const keyHex = /^[0-9a-fA-F]{64}$/.test(secretKey) ? secretKey : sha256Hex(secretKey);
-      const configured = await Effect.runPromise(store.configureMasterKey(keyId, keyHex));
-      writePersistedMasterKey(dataDir, configured.masterKeyHex);
-      const nodeMeta = readNodeMetadata(dataDir);
-      if (nodeMeta) {
-        writeNodeMetadata(dataDir, { ...nodeMeta, masterKeyId: configured.keyId });
-      }
+      const configured = await configureAndPersistMasterKey(store, dataDir, keyId, keyHex);
       session.counter += 1;
       session.lastNotice = `Master key ${configured.keyId} active`;
       return true;
@@ -606,16 +579,13 @@ async function handleVaultAndGraphAction(
       const kind = (readString(payload, "kind") || "FileItem") as Vault.ItemKind;
       const sensitivity = (readString(payload, "sensitivity") || "StandardLevel") as Policy.Sensitivity;
       const blob = await Effect.runPromise(store.putBlob({ bytes, mimeKind, logicalPath: fileName }));
-      const owner = await Effect.runPromise(store.getPerson("local-owner"));
-      if (!owner) {
-        await Effect.runPromise(store.addPerson({ personId: "local-owner", displayName: "Owner" }));
-      }
+      await ensureLocalOwner(store);
       const sourceId = kind === "NoteItem" ? "notes" : "file-drop";
       const vaultState = await Effect.runPromise(store.vaultMachine.get());
       const nextSeq = Math.max(await Effect.runPromise(store.getCursor(sourceId)), readVaultCursor(vaultState.cursors, sourceId)) + 1;
       session.counter += 1;
       const itemId = `item-drop-${String(Date.now())}-${String(session.counter)}`;
-      const body = snippet !== "" ? snippet : mimeKind.startsWith("text/") ? utf8Decode(bytes) : `${fileName} (${String(bytes.length)} bytes)`;
+      const body = snippet !== "" ? snippet : formatBlobPreview(mimeKind, bytes);
       await Effect.runPromise(
         store.ingestItem({
           itemId,
@@ -705,7 +675,7 @@ async function handleDispatchAndProjectionAction(
       const callerGrantId = readString(payload, "callerGrantId");
       const targetRunnerId = readString(payload, "targetRunnerId");
       const workspace = readString(payload, "workspace");
-      const promptPreview = readString(payload, "promptPreview").trim() || title;
+      const promptPreview = scrubSecrets(readString(payload, "promptPreview").trim() || title).text;
       if (title === "" || callerGrantId === "" || targetRunnerId === "" || workspace === "") {
         return true;
       }
@@ -801,14 +771,17 @@ async function handleDispatchAndProjectionAction(
         await recordAction(store, session, "projection", "editCapsuleRejected", `Rejected unclean edit to ${capsuleId}`, capsuleId);
         return true;
       }
-      const newHash = sha256Hex(trimmed);
       const cur = await Effect.runPromise(store.projectionMachine.get());
+      const cap = Projection.findCapsule(cur.capsules, capsuleId);
+      if (cap.capsuleId === "") {
+        return true;
+      }
+      const newHash = hashProjectionPayload(cap.targetApp, cap.kind, { summary: trimmed });
       if (Projection.enabled(cur, { type: "editDraft", capsuleId, newContentHash: newHash, scrub })) {
         await Effect.runPromise(
           store.projectionMachine.send({ type: "editDraft", capsuleId, newContentHash: newHash, scrub }),
         );
         session.capsuleOverrides.set(capsuleId, trimmed);
-        const cap = Projection.findCapsule(cur.capsules, capsuleId);
         await Effect.runPromise(
           backend.saveProjectionDraft({
             capsuleId,
@@ -878,10 +851,15 @@ export function createLiveConsoleApiHandler(
     lastNotice: `Live nubstack daemon connected (${dataDir})`,
     capsuleOverrides: new Map(),
   };
+  let cachedBackend: Promise<StorageBackendHandle> | undefined;
+  const getBackend = (): Promise<StorageBackendHandle> => {
+    cachedBackend ??= Effect.runPromise(makeStorageVaultBackend(store));
+    return cachedBackend;
+  };
 
   return async (request: RawHttpRequest): Promise<HttpResponseSpec | undefined> => {
     if (request.pathname === "/api/console/snapshot" && request.method.toUpperCase() === "GET") {
-      const backend = await Effect.runPromise(makeStorageVaultBackend(store));
+      const backend = await getBackend();
       const snapshot = await buildLiveSnapshot(store, backend, dataDir, session);
       return jsonResponse(200, snapshot);
     }
@@ -901,14 +879,7 @@ export function createLiveConsoleApiHandler(
       const items: Record<string, ConsoleMetadata["items"][string]> = {};
       const vaultItems: Vault.VaultItem[] = hits.map((hit) => {
         const stored = hit.item;
-        items[stored.itemId] = {
-          itemId: stored.itemId,
-          title: stored.title || stored.itemId,
-          snippet: hit.snippet || stored.body.slice(0, 280),
-          fileName: stored.logicalPath ? path.basename(stored.logicalPath) : stored.title || stored.itemId,
-          createdAt: new Date(stored.createdAt).toISOString(),
-          sensitivity: stored.sensitivity,
-        };
+        items[stored.itemId] = toConsoleItemMeta(stored, hit.snippet);
         return {
           itemId: stored.itemId,
           threadId: stored.threadId,
@@ -945,11 +916,11 @@ export function createLiveConsoleApiHandler(
       if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
         return jsonResponse(400, { error: "INVALID_ACTION", message: "Action request must be a JSON object" });
       }
-      const req = parsed as ConsoleActionPayload;
+      const req = parsed as { readonly action: unknown; readonly payload?: Readonly<Record<string, unknown>> };
       if (typeof req.action !== "string" || req.action.length === 0) {
         return jsonResponse(400, { error: "INVALID_ACTION", message: "Missing action field" });
       }
-      const backend = await Effect.runPromise(makeStorageVaultBackend(store));
+      const backend = await getBackend();
       const handled =
         (await handlePolicyAction(store, dataDir, session, req.action, req.payload)) ||
         (await handleVaultAndGraphAction(store, session, req.action, req.payload)) ||

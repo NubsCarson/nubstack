@@ -16,6 +16,7 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 import AjvImport, { type ValidateFunction } from "ajv";
+import { NUBSTACK_VERSION } from "@nubstack/core";
 
 const execFileAsync = promisify(execFile);
 
@@ -67,7 +68,7 @@ export function sha256Base64Url(value: string): string {
   return createHash("sha256").update(value, "utf8").digest("base64url");
 }
 
-export function randomOpaqueToken(bytes = 32): string {
+export function randomOpaqueToken(bytes: number): string {
   return randomBytes(bytes).toString("base64url");
 }
 
@@ -98,6 +99,7 @@ export function writeUtf8Atomic(filePath: string, content: string): void {
   fs.renameSync(tmpPath, filePath);
 }
 
+/** @throws {never} */
 export function tryParseJsonRecord(raw: string): Readonly<Record<string, unknown>> | undefined {
   try {
     const parsed: unknown = JSON.parse(raw);
@@ -118,15 +120,13 @@ export function tryParseJsonValue(raw: string): { readonly ok: true; readonly va
   }
 }
 
-export interface SdkToolHandler {
-  readonly listTools: () => Promise<readonly Tool[]>;
-  readonly callTool: (name: string, args: unknown) => Promise<CallToolResult>;
-}
-
 export function createMcpSdkServer(
   name: string,
   version: string,
-  handler: SdkToolHandler,
+  handler: {
+    readonly listTools: () => Promise<readonly Tool[]>;
+    readonly callTool: (name: string, args: unknown) => Promise<CallToolResult>;
+  },
 ): Server {
   const server = new Server(
     { name, version },
@@ -162,11 +162,10 @@ export interface InMemoryMcpPair {
 
 export async function createInMemoryMcpPair(
   server: Server,
-  clientName = "nubstack-test-client",
-  clientVersion = "0.1.1",
+  clientName: string,
 ): Promise<InMemoryMcpPair> {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: clientName, version: clientVersion });
+  const client = new Client({ name: clientName, version: NUBSTACK_VERSION });
   await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
   return {
     client,
@@ -195,6 +194,23 @@ export interface HttpResponseSpec {
   readonly handled?: boolean;
 }
 
+/** @throws {never} */
+export function jsonResponse(
+  status: number,
+  body: unknown,
+  extraHeaders?: Readonly<Record<string, string>>,
+): HttpResponseSpec {
+  return {
+    status,
+    headers: {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+      ...(extraHeaders ?? {}),
+    },
+    body: JSON.stringify(body),
+  };
+}
+
 export interface RunningHttpServer {
   readonly host: string;
   readonly port: number;
@@ -202,14 +218,30 @@ export interface RunningHttpServer {
   readonly close: () => Promise<void>;
 }
 
+const MAX_HTTP_BODY_BYTES = 10 * 1024 * 1024;
+
+class BodyTooLargeError extends Error {
+  readonly statusCode = 413;
+  constructor() {
+    super("Request body exceeds 10 MB limit");
+  }
+}
+
 async function readIncomingBody(req: IncomingMessage): Promise<string> {
   const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
   for await (const chunk of req) {
-    if (typeof chunk === "string") {
-      chunks.push(Buffer.from(chunk, "utf8"));
-    } else if (chunk instanceof Uint8Array) {
-      chunks.push(chunk);
+    const buf = typeof chunk === "string"
+      ? Buffer.from(chunk, "utf8")
+      : chunk instanceof Uint8Array
+        ? chunk
+        : undefined;
+    if (!buf) continue;
+    totalBytes += buf.byteLength;
+    if (totalBytes > MAX_HTTP_BODY_BYTES) {
+      throw new BodyTooLargeError();
     }
+    chunks.push(buf);
   }
   return Buffer.concat(chunks).toString("utf8");
 }
@@ -295,9 +327,13 @@ export async function startNodeHttpServer(
         res.end(result.body ?? "");
       } catch (error: unknown) {
         if (!res.writableEnded) {
-          const message = error instanceof Error ? error.message : String(error);
-          res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
-          res.end(JSON.stringify({ error: "internal_error", message }));
+          if (error instanceof BodyTooLargeError) {
+            res.writeHead(413, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ error: "payload_too_large", message: error.message }));
+          } else {
+            res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+            res.end(JSON.stringify({ error: "internal_error", message: "Internal server error" }));
+          }
         }
       }
     })();
@@ -333,19 +369,17 @@ export async function startNodeHttpServer(
   };
 }
 
-export interface CommandExecutionOutput {
-  readonly stdout: string;
-  readonly stderr: string;
-  readonly exitCode: number;
-}
-
 export async function execRunnerCommand(
   command: string,
   args: readonly string[],
   cwd: string,
   stdinText?: string,
   timeoutMs = 120_000,
-): Promise<CommandExecutionOutput> {
+): Promise<{
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+}> {
   const result = await execFileAsync(command, [...args], {
     cwd,
     encoding: "utf8",
@@ -360,15 +394,7 @@ export async function execRunnerCommand(
   };
 }
 
-export function parseFormUrlEncoded(raw: string): Readonly<Record<string, string>> {
-  const params = new URLSearchParams(raw);
-  const out: Record<string, string> = {};
-  params.forEach((value, key) => {
-    out[key] = value;
-  });
-  return out;
-}
-
+/** @throws {never} */
 export function escapeHtml(value: string): string {
   return value
     .replaceAll("&", "&amp;")

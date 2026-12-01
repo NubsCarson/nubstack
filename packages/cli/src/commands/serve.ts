@@ -1,38 +1,28 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Dispatch } from "@nubstack/core";
 import {
   createCommandRunnerExecutor,
   makeVaultStoreMcpLayer,
+  mapDispatchKindToAlias,
   pollAndExecuteOnce,
   startHttpMcpServer,
   type HttpResponseSpec,
   type LocalRunnerConfig,
-  type LocalRunnerKindAlias,
   type RawHttpRequest,
 } from "@nubstack/mcp";
 import { createBlindRelayHandler, type DeltaOperation } from "@nubstack/sync";
 import { Effect, Fiber } from "effect";
 import { createLiveConsoleApiHandler } from "../console-api.ts";
 import { defineCommand } from "../runner.ts";
-import { ensureNodeIdentity, resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
+import {
+  ensureNodeIdentity,
+  resolveDataDir,
+  splitCsv,
+  waitForShutdownSignal,
+  withVaultStore,
+} from "../vault-context.ts";
 import { expandIngestSources, runIngestPass } from "./ingest.ts";
 import { runSyncPass } from "./sync.ts";
-
-function mapDispatchKindToAlias(kind: Dispatch.RunnerKind): LocalRunnerKindAlias {
-  switch (kind) {
-    case "RunnerClaudeCode":
-      return "claude-code";
-    case "RunnerCodex":
-      return "codex";
-    case "RunnerEliza":
-      return "eliza";
-    case "RunnerOpenClaw":
-      return "openclaw";
-    case "RunnerHermes":
-      return "hermes";
-  }
-}
 
 function contentTypeForPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -50,8 +40,24 @@ function contentTypeForPath(filePath: string): string {
     case ".jpg":
     case ".jpeg":
       return "image/jpeg";
+    case ".gif":
+      return "image/gif";
     case ".webp":
       return "image/webp";
+    case ".avif":
+      return "image/avif";
+    case ".ico":
+      return "image/x-icon";
+    case ".woff":
+      return "font/woff";
+    case ".woff2":
+      return "font/woff2";
+    case ".ttf":
+      return "font/ttf";
+    case ".pdf":
+      return "application/pdf";
+    case ".wasm":
+      return "application/wasm";
     case ".mp4":
       return "video/mp4";
     case ".webm":
@@ -65,13 +71,32 @@ function contentTypeForPath(filePath: string): string {
   }
 }
 
+const BINARY_EXTENSIONS = new Set([
+  ".png",
+  ".jpg",
+  ".jpeg",
+  ".gif",
+  ".webp",
+  ".avif",
+  ".ico",
+  ".mp4",
+  ".webm",
+  ".woff",
+  ".woff2",
+  ".ttf",
+  ".pdf",
+  ".wasm",
+]);
+
 function isBinaryAsset(filePath: string): boolean {
-  const ext = path.extname(filePath).toLowerCase();
-  return ext === ".png" || ext === ".jpg" || ext === ".jpeg" || ext === ".webp" || ext === ".mp4" || ext === ".webm" || ext === ".ico";
+  return BINARY_EXTENSIONS.has(path.extname(filePath).toLowerCase());
 }
 
 function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest): HttpResponseSpec | undefined {
   if (!consoleDir || !fs.existsSync(consoleDir)) {
+    return undefined;
+  }
+  if (request.pathname === "/api" || request.pathname.startsWith("/api/")) {
     return undefined;
   }
   const rel = request.pathname === "/" ? "index.html" : request.pathname.replace(/^\/+/, "");
@@ -80,9 +105,11 @@ function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest)
   if (candidate !== resolvedRoot && !candidate.startsWith(`${resolvedRoot}${path.sep}`)) {
     return undefined;
   }
-  const target = fs.existsSync(candidate) && fs.statSync(candidate).isFile()
-    ? candidate
-    : path.join(resolvedRoot, "index.html");
+  const candidateIsFile = fs.existsSync(candidate) && fs.statSync(candidate).isFile();
+  if (!candidateIsFile && path.extname(rel) !== "") {
+    return undefined;
+  }
+  const target = candidateIsFile ? candidate : path.join(resolvedRoot, "index.html");
   if (!fs.existsSync(target) || !fs.statSync(target).isFile()) {
     return undefined;
   }
@@ -323,15 +350,7 @@ export const serveCommand = defineCommand({
           })()
         : undefined;
 
-      await new Promise<void>((resolve) => {
-        const stop = () => {
-          process.off("SIGINT", stop);
-          process.off("SIGTERM", stop);
-          resolve();
-        };
-        process.on("SIGINT", stop);
-        process.on("SIGTERM", stop);
-      });
+      await waitForShutdownSignal();
       if (watchFiber !== undefined) {
         await Effect.runPromise(Fiber.interrupt(watchFiber));
       }

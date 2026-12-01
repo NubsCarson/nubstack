@@ -150,12 +150,19 @@ function readParamStringArray(
   data: Readonly<Record<string, unknown>> | undefined,
   key: string,
 ): readonly string[] | undefined {
-  const candidate = options?.[key] ?? data?.[key]
-  if (!Array.isArray(candidate)) {
-    return undefined
+  for (const candidate of [options?.[key], data?.[key]]) {
+    if (!Array.isArray(candidate)) continue
+    const filtered = candidate.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
+    if (filtered.length > 0) return filtered
   }
-  const filtered = candidate.filter((entry): entry is string => typeof entry === "string" && entry.length > 0)
-  return filtered.length > 0 ? filtered : undefined
+  return undefined
+}
+
+function toActionResult(res: NubStackBridgeInvocationResult, fallbackError: string): ElizaActionResult {
+  if (!res.ok) {
+    return { success: false, text: res.error ?? fallbackError, error: res.error }
+  }
+  return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
 }
 
 function makeMemoryProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
@@ -206,8 +213,8 @@ function makeFilesProvider(invoker: NubStackBridgeInvoker): ElizaProvider {
         invoker.invoke("vault_sources", {}),
         invoker.invoke("vault_recent_sessions", { limit: 5 }),
       ])
-      const sourcesData = (sourcesRes.ok ? sourcesRes.data : {}) as { readonly sources?: readonly { readonly sourceId: string; readonly permittedItemCount: number }[] }
-      const sessionsData = (sessionsRes.ok ? sessionsRes.data : {}) as { readonly sessions?: readonly { readonly title: string; readonly sourceId: string }[] }
+      const sourcesData = (sourcesRes.ok && typeof sourcesRes.data === "object" && sourcesRes.data !== null ? sourcesRes.data : {}) as { readonly sources?: readonly { readonly sourceId: string; readonly permittedItemCount: number }[] }
+      const sessionsData = (sessionsRes.ok && typeof sessionsRes.data === "object" && sessionsRes.data !== null ? sessionsRes.data : {}) as { readonly sessions?: readonly { readonly title: string; readonly sourceId: string }[] }
       const sources = sourcesData.sources ?? []
       const sessions = sessionsData.sessions ?? []
       const summary = [
@@ -231,7 +238,13 @@ function makeSearchAction(invoker: NubStackBridgeInvoker): ElizaAction {
     name: "SEARCH_NUBSTACK",
     similes: ["QUERY_VAULT", "FIND_MEMORY", "SEARCH_PERSONAL_NAS"],
     description: "Search nubstack unified memory, files, coding sessions, and People Graph under Policy enforcement.",
-    validate: async (_runtime, message) => Boolean((message.content.text ?? "").trim() || message.content.data?.query),
+    validate: async (_runtime, message) =>
+      Boolean(
+        (message.content.text ?? "").trim() ||
+          message.content.data?.query ||
+          message.content.data?.personId ||
+          (message.content.data?.namespace && message.content.data?.handle),
+      ),
     handler: async (_runtime, message, _state, options) => {
       const data = message.content.data
       const personId = readParamString(options, data, "personId")
@@ -243,10 +256,7 @@ function makeSearchAction(invoker: NubStackBridgeInvoker): ElizaAction {
           ...(namespace ? { namespace } : {}),
           ...(handle ? { handle } : {}),
         })
-        if (!timelineRes.ok) {
-          return { success: false, text: timelineRes.error ?? "Timeline lookup failed", error: timelineRes.error }
-        }
-        return { success: true, text: JSON.stringify(timelineRes.data, null, 2), data: timelineRes.data }
+        return toActionResult(timelineRes, "Timeline lookup failed")
       }
       const query = readParamString(options, data, "query") ?? (message.content.text ?? "").trim()
       const spaces = readParamStringArray(options, data, "spaces")
@@ -257,10 +267,7 @@ function makeSearchAction(invoker: NubStackBridgeInvoker): ElizaAction {
         ...(sources ? { sources } : {}),
         limit: 10,
       })
-      if (!res.ok) {
-        return { success: false, text: res.error ?? "Vault search failed", error: res.error }
-      }
-      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
+      return toActionResult(res, "Vault search failed")
     },
   }
 }
@@ -284,10 +291,7 @@ function makePinAction(invoker: NubStackBridgeInvoker): ElizaAction {
           mimeType,
           space,
         })
-        if (!res.ok) {
-          return { success: false, text: res.error ?? "File upload failed", error: res.error }
-        }
-        return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
+        return toActionResult(res, "File upload failed")
       }
       const title = readParamString(options, data, "title") ?? "Pinned Decision"
       const decision = readParamString(options, data, "decision") ?? (message.content.text ?? "").trim()
@@ -299,10 +303,7 @@ function makePinAction(invoker: NubStackBridgeInvoker): ElizaAction {
         ...(rationale ? { rationale } : {}),
         ...(tags ? { tags } : {}),
       })
-      if (!res.ok) {
-        return { success: false, text: res.error ?? "Pin decision failed", error: res.error }
-      }
-      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
+      return toActionResult(res, "Pin decision failed")
     },
   }
 }
@@ -338,10 +339,7 @@ function makeDispatchAction(
         prompt,
         idempotencyKey,
       })
-      if (!res.ok) {
-        return { success: false, text: res.error ?? "Peer dispatch rejected", error: res.error }
-      }
-      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
+      return toActionResult(res, "Peer dispatch rejected")
     },
   }
 }
@@ -379,10 +377,7 @@ function makeDraftCapsuleAction(
         kind,
         payload,
       })
-      if (!res.ok) {
-        return { success: false, text: res.error ?? "Projection draft rejected", error: res.error }
-      }
-      return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
+      return toActionResult(res, "Projection draft rejected")
     },
   }
 }

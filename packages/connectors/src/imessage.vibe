@@ -1,19 +1,17 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
-import { scrubSecrets, utf8Decode } from "@nubstack/core"
+import { utf8Decode } from "@nubstack/core"
 import {
-  DEFAULT_SELF_DISPLAY_NAME,
-  DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
+  createPersonCollector,
   emptySkippedBatch,
+  maybeScrubSecrets,
   normalizeImessageHandle,
   resolveHomeSubpath,
-  resolvePersonIdentity,
+  resolveIngestParams,
   type ConnectorManifest,
   type IngestContext,
-  type NormalizedIdentity,
   type NormalizedIngestBatch,
   type NormalizedItem,
-  type NormalizedPerson,
   type ReadOnlyConnector,
 } from "./registry.vibe"
 
@@ -180,10 +178,6 @@ function extractTextFromAttributedBody(blob: Uint8Array | null): string {
   return decoded.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s+/g, " ").trim()
 }
 
-export function defaultImessageDbPath(): string {
-  return resolveHomeSubpath("Library", "Messages", "chat.db")
-}
-
 export interface ImessageConnectorConfig {
   readonly dbPath?: string
   readonly sourceId?: string
@@ -199,7 +193,6 @@ export const imessageConnectorManifest: ConnectorManifest = createConnectorManif
   defaultSpace: "PersonalComms",
   defaultItemKind: "MessageItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only SQLite connector over macOS ~/Library/Messages/chat.db indexing both incoming and is_from_me=1 self-authored messages with Cocoa epoch conversion and handle normalization.",
     dataSources: ["~/Library/Messages/chat.db (macOS Messages SQLite database, readOnly: true)"],
@@ -224,12 +217,12 @@ export effect function ingestImessage(
   config: ImessageConnectorConfig = {},
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? imessageConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
-  const dbPath = config.dbPath ?? defaultImessageDbPath()
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    imessageConnectorManifest,
+    config.sourceId,
+    context,
+  )
+  const dbPath = config.dbPath ?? resolveHomeSubpath("Library", "Messages", "chat.db")
   const mergedContacts: Record<string, string> = {
     ...(context?.contactNames ?? {}),
     ...(config.contactNames ?? {}),
@@ -237,17 +230,10 @@ export effect function ingestImessage(
 
   const queried = queryImessageRowsReadOnly(dbPath, previousCursor, config.limit ?? 10000)
   if (!queried.ok) {
-    return emptySkippedBatch(
-      imessageConnectorManifest.id,
-      imessageConnectorManifest.kind,
-      sourceId,
-      previousCursor,
-      queried.reason,
-    )
+    return emptySkippedBatch(imessageConnectorManifest, sourceId, previousCursor, queried.reason)
   }
 
-  const peopleById = new Map<string, NormalizedPerson>()
-  const identityByKey = new Map<string, NormalizedIdentity>()
+  const collector = createPersonCollector(selfPersonId, selfDisplayName, mergedContacts)
   const items: NormalizedItem[] = []
   let maxRowId = previousCursor
 
@@ -261,39 +247,22 @@ export effect function ingestImessage(
     const rawPeerHandle = row.handleId || row.chatIdentifier
     const normalizedPeerHandle =
       rawPeerHandle.length > 0 ? normalizeImessageHandle(rawPeerHandle) : ""
+    const isGroupChat = row.chatGuid.includes(";+;") || /^chat\d+$/i.test(row.chatIdentifier)
 
     let peerPersonId = ""
     let peerDisplayName = ""
     if (rawPeerHandle.length > 0) {
-      const resolved = resolvePersonIdentity(
+      const resolved = collector.recordPeer(
         "imessage",
         rawPeerHandle,
-        row.chatDisplayName,
-        mergedContacts,
+        isGroupChat ? "" : row.chatDisplayName,
       )
-      peerPersonId = resolved.person.personId
-      peerDisplayName = resolved.person.displayName
-      if (!peopleById.has(resolved.person.personId)) {
-        peopleById.set(resolved.person.personId, resolved.person)
-      }
-      const idKey = `${resolved.identity.namespace}:${resolved.identity.handle}:${resolved.identity.personId}`
-      if (!identityByKey.has(idKey)) {
-        identityByKey.set(idKey, resolved.identity)
-      }
+      peerPersonId = resolved.personId
+      peerDisplayName = resolved.displayName
     }
 
-    if (isFromMe && !peopleById.has(selfPersonId)) {
-      peopleById.set(selfPersonId, {
-        personId: selfPersonId,
-        displayName: selfDisplayName,
-        isSelf: true,
-      })
-    }
-
-    const authorPersonId = isFromMe ? selfPersonId : peerPersonId
-    const scrubbed = shouldScrub
-      ? scrubSecrets(rawBody)
-      : { text: rawBody, redactedCount: 0, kinds: [] }
+    const authorPersonId = isFromMe ? collector.recordSelf() : peerPersonId
+    const scrubbed = maybeScrubSecrets(rawBody, shouldScrub)
     const threadKey = row.chatGuid || normalizedPeerHandle || `row-${String(row.rowid)}`
 
     items.push({
@@ -333,8 +302,8 @@ export effect function ingestImessage(
     skipped: false,
     skipReason: "",
     blobs: [],
-    people: [...peopleById.values()],
-    identities: [...identityByKey.values()],
+    people: collector.people(),
+    identities: collector.identities(),
     items,
   }
 }

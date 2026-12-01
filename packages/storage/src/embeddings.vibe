@@ -90,6 +90,7 @@ module node {
       method: "POST",
       headers,
       body: JSON.stringify({ model, input: [...texts] }),
+      signal: AbortSignal.timeout(30_000),
     })
     if (!response.ok) {
       const bodyText = await response.text()

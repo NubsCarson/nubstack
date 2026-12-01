@@ -5,6 +5,7 @@ import {
   createInMemoryMcpPair,
   createMcpSdkServer,
   handleStreamableHttpMcp,
+  jsonResponse,
   readUtf8IfExists,
   startNodeHttpServer,
   tryParseJsonValue,
@@ -26,7 +27,7 @@ import {
   handleOAuthRequest,
   OAuthServerStore,
 } from "./oauth.vibe"
-import { toSdkTools } from "./tools.vibe"
+import { MCP_SDK_TOOLS } from "./tools.vibe"
 
 export type NubStackMcpServices =
   | Vault.Machine
@@ -49,7 +50,7 @@ export interface HttpMcpServerOptions {
 export effect function buildScopedSdkServer(ctx: McpCallContext) {
   const layer = try captureMcpLayer()
   return try Effect.try(() => createMcpSdkServer("nubstack", NUBSTACK_VERSION, {
-    listTools: async () => toSdkTools(),
+    listTools: async () => MCP_SDK_TOOLS,
     callTool: async (name: string, args: unknown): Promise<CallToolResult> =>
       runPromise(Effect.provide(executeMcpToolAsCallResult(ctx, name, args), layer)),
   }))
@@ -67,7 +68,7 @@ export effect function connectInMemoryMcpClient(
   Vault.Machine | Policy.Machine | Projection.Machine | Dispatch.Machine | McpVaultBackend | HumanConfirmationStore
 ) {
   const server = try buildScopedSdkServer(ctx)
-  return try tryPromise(() => createInMemoryMcpPair(server, clientName, NUBSTACK_VERSION))
+  return try tryPromise(() => createInMemoryMcpPair(server, clientName))
 }
 
 export effect function startHttpMcpServer(
@@ -87,17 +88,14 @@ export effect function startHttpMcpServer(
     if (request.pathname === "/health" && request.method === "GET") {
       const policyState = await runPromise(Effect.provide(effect { return try (try Policy.Machine).get() }, runtimeLayer))
       const dispatchState = await runPromise(Effect.provide(effect { return try (try Dispatch.Machine).get() }, runtimeLayer))
-      return {
-        status: 200,
-        body: JSON.stringify({
-          ok: true,
-          service: "nubstack-mcp",
-          version: NUBSTACK_VERSION,
-          posture: policyState.posture,
-          activeGrants: policyState.grants.filter((g) => g.status === "GrantActive").length,
-          runners: dispatchState.runners.length,
-        }),
-      }
+      return jsonResponse(200, {
+        ok: true,
+        service: "nubstack-mcp",
+        version: NUBSTACK_VERSION,
+        posture: policyState.posture,
+        activeGrants: policyState.grants.filter((g) => g.status === "GrantActive").length,
+        runners: dispatchState.runners.length,
+      })
     }
 
     if (
@@ -112,10 +110,7 @@ export effect function startHttpMcpServer(
           body: content,
         }
       }
-      return {
-        status: 404,
-        body: JSON.stringify({ error: "not_found", message: "SKILL.md not configured" }),
-      }
+      return jsonResponse(404, { error: "not_found", message: "SKILL.md not configured" })
     }
 
     const oauthResp = await runPromise(Effect.provide(handleOAuthRequest(activeIssuer, request), runtimeLayer))
@@ -128,32 +123,22 @@ export effect function startHttpMcpServer(
         Effect.provide(authenticateBearerHeader(request.headers.authorization), runtimeLayer),
       )
       if (!callCtx) {
-        return {
-          status: 401,
-          headers: {
+        return jsonResponse(
+          401,
+          { error: "unauthorized", message: "Valid OAuth 2.1 Bearer token required for /mcp" },
+          {
             "www-authenticate": `Bearer realm="nubstack", resource_metadata="${activeIssuer.replace(/\/$/, "")}/.well-known/oauth-protected-resource"`,
           },
-          body: JSON.stringify({
-            error: "unauthorized",
-            message: "Valid OAuth 2.1 Bearer token required for /mcp",
-          }),
-        }
+        )
       }
       if (request.method !== "POST") {
-        return {
-          status: 405,
-          headers: { allow: "POST" },
-          body: JSON.stringify({ error: "method_not_allowed" }),
-        }
+        return jsonResponse(405, { error: "method_not_allowed" }, { allow: "POST" })
       }
       let parsedBody: unknown = undefined
       if (request.rawBody.trim().length > 0) {
         const parsed = tryParseJsonValue(request.rawBody)
         if (!parsed.ok) {
-          return {
-            status: 400,
-            body: JSON.stringify({ error: "invalid_json" }),
-          }
+          return jsonResponse(400, { error: "invalid_json" })
         }
         parsedBody = parsed.value
       }
@@ -169,10 +154,7 @@ export effect function startHttpMcpServer(
       }
     }
 
-    return {
-      status: 404,
-      body: JSON.stringify({ error: "not_found", pathname: request.pathname }),
-    }
+    return jsonResponse(404, { error: "not_found", pathname: request.pathname })
   }, options?.rawHandler))
 
   if (resolvedIssuer === "") {

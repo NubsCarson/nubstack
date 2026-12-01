@@ -5,7 +5,7 @@ import {
   sqliteCountRows,
   sqliteDeleteMirrorMeta,
   sqliteGetPersonTimeline,
-  sqliteListItemsByKindAndPathPrefix,
+  sqliteListNoteItemsByPathPrefix,
   sqliteListPeople,
   sqliteRecordMirrorMeta,
   sqliteRemoveMirrorFile,
@@ -136,25 +136,25 @@ export effect function syncCuratedMarkdownMirror(
     entries.push({ kind: "person", relativePath: rel, title: person.displayName, updatedAt: now })
   }
 
-  const decisionItems = try sqliteListItemsByKindAndPathPrefix(handle, "NoteItem", "decisions/")
-  for (const dec of decisionItems) {
-    const slug = slugify(dec.title !== "" ? dec.title : dec.itemId)
-    const rel = `decisions/${slug}.md`
-    const md = renderItemMarkdown(dec, "Decision: ")
-    try sqliteWriteMirrorFile(handle, rel, md)
-    try sqliteRecordMirrorMeta(handle, rel, "decision", dec.title !== "" ? dec.title : dec.itemId, sha256Hex(md), now)
-    entries.push({ kind: "decision", relativePath: rel, title: dec.title !== "" ? dec.title : dec.itemId, updatedAt: now })
+  effect function mirrorCuratedItems(
+    kind: "decision" | "note",
+    prefix: string,
+    titlePrefix: string,
+  ): readonly ItemRecord[]!StorageError {
+    const items = try sqliteListNoteItemsByPathPrefix(handle, prefix)
+    for (const item of items) {
+      const title = item.title !== "" ? item.title : item.itemId
+      const rel = `${prefix}${slugify(title)}.md`
+      const md = renderItemMarkdown(item, titlePrefix)
+      try sqliteWriteMirrorFile(handle, rel, md)
+      try sqliteRecordMirrorMeta(handle, rel, kind, title, sha256Hex(md), now)
+      entries.push({ kind, relativePath: rel, title, updatedAt: now })
+    }
+    return items
   }
 
-  const noteItems = try sqliteListItemsByKindAndPathPrefix(handle, "NoteItem", "notes/")
-  for (const note of noteItems) {
-    const slug = slugify(note.title !== "" ? note.title : note.itemId)
-    const rel = `notes/${slug}.md`
-    const md = renderItemMarkdown(note, "")
-    try sqliteWriteMirrorFile(handle, rel, md)
-    try sqliteRecordMirrorMeta(handle, rel, "note", note.title !== "" ? note.title : note.itemId, sha256Hex(md), now)
-    entries.push({ kind: "note", relativePath: rel, title: note.title !== "" ? note.title : note.itemId, updatedAt: now })
-  }
+  const decisionItems = try mirrorCuratedItems("decision", "decisions/", "Decision: ")
+  const noteItems = try mirrorCuratedItems("note", "notes/", "")
 
   const stats = {
     blobs: try sqliteCountRows(handle, "blobs"),

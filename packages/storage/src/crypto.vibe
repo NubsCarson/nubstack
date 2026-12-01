@@ -1,4 +1,9 @@
+import { toErrorMessage } from "@nubstack/core"
 import { SecretVaultError } from "./errors.vibe"
+
+export function isValidMasterKeyHex(value: string): boolean {
+  return /^[0-9a-fA-F]{64}$/.test(value)
+}
 
 module node {
   import * as crypto from "node:crypto"
@@ -28,7 +33,7 @@ module node {
   /** @throws {Error} */
   export function aes256GcmEncrypt(plaintext: Uint8Array, keyBytes: Uint8Array, aad: string): AesGcmBox {
     const iv = crypto.randomBytes(12)
-    const cipher = crypto.createCipheriv("aes-256-gcm", keyBytes, iv)
+    const cipher = crypto.createCipheriv("aes-256-gcm", keyBytes, iv, { authTagLength: 16 })
     cipher.setAAD(Buffer.from(aad, "utf8"))
     const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()])
     const tag = cipher.getAuthTag()
@@ -49,7 +54,13 @@ module node {
   ): Uint8Array {
     const iv = Buffer.from(ivHex, "hex")
     const tag = Buffer.from(tagHex, "hex")
-    const decipher = crypto.createDecipheriv("aes-256-gcm", keyBytes, iv)
+    if (iv.length !== 12) {
+      throw new Error("AES-256-GCM IV must be 12 bytes")
+    }
+    if (tag.length !== 16) {
+      throw new Error("AES-256-GCM auth tag must be 16 bytes")
+    }
+    const decipher = crypto.createDecipheriv("aes-256-gcm", keyBytes, iv, { authTagLength: 16 })
     decipher.setAAD(Buffer.from(aad, "utf8"))
     decipher.setAuthTag(tag)
     const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()])
@@ -81,7 +92,7 @@ export effect function encryptWithMasterKey(
     catch: (cause) =>
       new SecretVaultError({
         operation: "encrypt",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }
@@ -102,7 +113,7 @@ export effect function decryptWithMasterKey(
     catch: (cause) =>
       new SecretVaultError({
         operation: "decrypt",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }

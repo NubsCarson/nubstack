@@ -32,12 +32,23 @@ function nextLifecycleLabel(status: Dispatch.DispatchStatus): string | null {
   return null;
 }
 
-export interface DispatchPanelProps {
+const STATUS_RANK: Readonly<Record<Dispatch.DispatchStatus, number>> = {
+  PendingApproval: 0,
+  Claimed: 1,
+  Running: 1,
+  Queued: 2,
+  Completed: 3,
+  Failed: 3,
+  Cancelled: 3,
+};
+
+export function DispatchPanel({
+  snapshot,
+  actions,
+}: {
   readonly snapshot: ConsoleSnapshot;
   readonly actions: ConsoleActions;
-}
-
-export function DispatchPanel({ snapshot, actions }: DispatchPanelProps) {
+}) {
   const { dispatch, metadata } = snapshot;
   const activeDispatchGrants = dispatch.grants.filter((g) => g.status === "DGrantActive" && g.dispatchEnabled);
   const [title, setTitle] = useState("");
@@ -75,7 +86,7 @@ export function DispatchPanel({ snapshot, actions }: DispatchPanelProps) {
     <div className="flex flex-col gap-6">
       {dispatch.runners.length === 0 ? (
         <Card className="p-5">
-          <EmptyState title="No peer runners registered yet. Run `pnpm cli runner register` on a Mac, VPS, or Pi to enable cross-device dispatch." />
+          <EmptyState title="No peer runners registered yet. Run `npx @nubstack/cli runner register` on a Mac, VPS, or Pi to enable cross-device dispatch." />
         </Card>
       ) : (
         <section aria-label="Registered Runners" className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -125,15 +136,7 @@ export function DispatchPanel({ snapshot, actions }: DispatchPanelProps) {
           ) : (
             dispatch.tasks
               .slice()
-              .sort((a, b) => {
-                const rank = (s: Dispatch.DispatchStatus): number => {
-                  if (s === "PendingApproval") return 0;
-                  if (s === "Running" || s === "Claimed") return 1;
-                  if (s === "Queued") return 2;
-                  return 3;
-                };
-                return rank(a.status) - rank(b.status);
-              })
+              .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status])
               .map((task) => {
                 const meta = metadata.tasks[task.taskId];
                 const canApprove =

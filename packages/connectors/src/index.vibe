@@ -29,7 +29,7 @@ import {
 } from "./imessage.vibe"
 import {
   createConnectorRegistry,
-  renderKnowledgeMarkdown,
+  toKnowledgeEntry,
   type ConnectorKnowledgeEntry,
   type ConnectorManifest,
   type ConnectorRegistry,
@@ -83,7 +83,6 @@ export {
 export {
   antigravityConnector,
   antigravityConnectorManifest,
-  defaultAntigravityBrainDir,
   ingestAntigravity,
   type AntigravityConnectorConfig,
 } from "./antigravity.vibe"
@@ -91,7 +90,6 @@ export {
 export {
   codexConnector,
   codexConnectorManifest,
-  defaultCodexSessionsDir,
   ingestCodex,
   type CodexConnectorConfig,
 } from "./codex.vibe"
@@ -99,7 +97,6 @@ export {
 export {
   claudeCodeConnector,
   claudeCodeConnectorManifest,
-  defaultClaudeProjectsDir,
   ingestClaudeCode,
   type ClaudeCodeConnectorConfig,
 } from "./claude-code.vibe"
@@ -107,7 +104,6 @@ export {
 export {
   COCOA_EPOCH_MS,
   cocoaDateToUnixMs,
-  defaultImessageDbPath,
   imessageConnector,
   imessageConnectorManifest,
   ingestImessage,
@@ -129,6 +125,7 @@ export {
   type DiscordConnectorConfig,
   type EmailConnectorConfig,
   type ParsedEmailMessage,
+  type SocialExportConnectorConfig,
   type TelegramConnectorConfig,
 } from "./comms.vibe"
 
@@ -158,10 +155,5 @@ export effect function createDefaultConnectorRegistry(): ConnectorRegistry!Outbo
 }
 
 export function describeAllConnectors(): readonly ConnectorKnowledgeEntry[] {
-  return ALL_CONNECTOR_MANIFESTS.map((manifest) => ({
-    id: manifest.id,
-    kind: manifest.kind,
-    manifest,
-    knowledgeMarkdown: renderKnowledgeMarkdown(manifest),
-  }))
+  return ALL_CONNECTOR_MANIFESTS.map(toKnowledgeEntry)
 }

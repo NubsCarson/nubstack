@@ -1,16 +1,6 @@
 @import "@repo/design-system/theme.css";
 @import "@repo/ui/styles.css";
 
-:root {
-  --in-oklab: ;
-}
-
-@supports (background: linear-gradient(in oklab, white, black)) {
-  :root {
-    --in-oklab: in oklab;
-  }
-}
-
 [data-nub="stage"] {
   position: relative;
   isolation: isolate;
@@ -37,6 +27,9 @@
 }
 
 [data-nub="command"] {
+  --spot-r: 260px;
+  --spot-a: 9%;
+
   position: relative;
   overflow: hidden;
   box-shadow:
@@ -45,26 +38,29 @@
   transition: border-color 180ms ease-out, box-shadow 180ms ease-out;
 }
 
-[data-nub="command"]::before {
+[data-nub="command"]:hover {
+  border-color: rgb(255 255 255 / 26%);
+}
+
+[data-nub="command"]::before,
+[data-nub="bento"]::before {
   content: "";
   position: absolute;
   inset: 0;
   pointer-events: none;
   opacity: 0;
   background: radial-gradient(
-    260px circle at var(--mx, 50%) var(--my, 50%),
-    rgb(255 255 255 / 9%),
+    var(--spot-r) circle at var(--mx, 50%) var(--my, 50%),
+    rgb(255 255 255 / var(--spot-a)),
     transparent 70%
   );
   transition: opacity 220ms ease-out;
 }
 
-[data-nub="command"]:hover {
-  border-color: rgb(255 255 255 / 26%);
-}
-
 [data-nub="command"]:hover::before,
-[data-nub="command"]:focus-within::before {
+[data-nub="command"]:focus-within::before,
+[data-nub="bento"]:hover::before,
+[data-nub="bento"]:focus-within::before {
   opacity: 1;
 }
 
@@ -109,11 +105,14 @@
 }
 
 [data-nub="bento"] {
+  --spot-r: 360px;
+  --spot-a: 8.5%;
+
   position: relative;
   overflow: hidden;
   background:
     linear-gradient(
-      180deg var(--in-oklab),
+      180deg,
       rgb(255 255 255 / 3.5%) 0%,
       rgb(255 255 255 / 0.8%) 100%
     ),
@@ -127,30 +126,11 @@
     box-shadow 220ms ease-out;
 }
 
-[data-nub="bento"]::before {
-  content: "";
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  opacity: 0;
-  background: radial-gradient(
-    360px circle at var(--mx, 50%) var(--my, 50%),
-    rgb(255 255 255 / 8.5%),
-    transparent 68%
-  );
-  transition: opacity 240ms ease-out;
-}
-
 [data-nub="bento"]:hover {
   border-color: rgb(255 255 255 / 26%);
   box-shadow:
     inset 0 1px 0 rgb(255 255 255 / 13%),
     0 26px 64px rgb(0 0 0 / 70%);
-}
-
-[data-nub="bento"]:hover::before,
-[data-nub="bento"]:focus-within::before {
-  opacity: 1;
 }
 
 @media (prefers-reduced-motion: no-preference) {

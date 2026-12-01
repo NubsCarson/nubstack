@@ -1,7 +1,7 @@
-import type { Dispatch } from "@nubstack/core";
 import {
   createCommandRunnerExecutor,
   makeVaultStoreMcpLayer,
+  mapDispatchKindToAlias,
   pollAndExecuteOnce,
   registerLocalRunner,
   runRunnerDaemonLoop,
@@ -32,21 +32,6 @@ function parseRunnerKind(raw: string | undefined): LocalRunnerKindAlias {
       return "custom";
     default:
       return "claude-code";
-  }
-}
-
-function mapDispatchKindToAlias(kind: Dispatch.RunnerKind): LocalRunnerKindAlias {
-  switch (kind) {
-    case "RunnerClaudeCode":
-      return "claude-code";
-    case "RunnerCodex":
-      return "codex";
-    case "RunnerEliza":
-      return "eliza";
-    case "RunnerOpenClaw":
-      return "openclaw";
-    case "RunnerHermes":
-      return "hermes";
   }
 }
 

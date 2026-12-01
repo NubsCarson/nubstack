@@ -21,12 +21,13 @@ function capsuleStatusTone(status: Projection.CapsuleStatus): string {
   }
 }
 
-export interface ProjectionPanelProps {
+export function ProjectionPanel({
+  snapshot,
+  actions,
+}: {
   readonly snapshot: ConsoleSnapshot;
   readonly actions: ConsoleActions;
-}
-
-export function ProjectionPanel({ snapshot, actions }: ProjectionPanelProps) {
+}) {
   const { projection, metadata } = snapshot;
   const [selectedId, setSelectedId] = useState("");
   const activeCapsule =
@@ -58,7 +59,7 @@ export function ProjectionPanel({ snapshot, actions }: ProjectionPanelProps) {
   const handleSaveEdit = () => {
     if (!canEdit || !isDirty) return;
     actions.editCapsule(activeCapsule.capsuleId, editorValue);
-    if (Projection.scrubIsClean(attestProjectionText(editorValue))) {
+    if (isClean) {
       setDraftEdits((prev) => {
         const copy = { ...prev };
         delete copy[activeCapsule.capsuleId];

@@ -19,7 +19,6 @@
   },
   "dependencies": {
     "@nubstack/core": "workspace:*",
-    "@nubstack/storage": "workspace:*",
     "effect": "catalog:",
     "vibelang-runtime": "catalog:"
   },

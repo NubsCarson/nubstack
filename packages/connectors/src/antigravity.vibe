@@ -1,14 +1,16 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
-import { base64Encode, scrubSecrets, sha256Hex } from "@nubstack/core"
+import { base64Encode, sha256Hex } from "@nubstack/core"
 import {
-  DEFAULT_SELF_DISPLAY_NAME,
-  DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
+  cursorLookbackMtimeMs,
   emptySkippedBatch,
   forEachFileLine,
+  maybeScrubSecrets,
   parseJsonLine,
   parseTimestampMs,
   resolveHomeSubpath,
+  resolveIngestParams,
+  toMicrosecondSeq,
   truncateTranscriptBody,
   type ConnectorManifest,
   type IngestContext,
@@ -148,10 +150,6 @@ export interface AntigravityConnectorConfig {
   readonly includeArtifacts?: boolean
 }
 
-export function defaultAntigravityBrainDir(): string {
-  return resolveHomeSubpath(".gemini", "antigravity", "brain")
-}
-
 function extractAntigravityText(value: unknown): string {
   if (typeof value === "string") return value
   if (Array.isArray(value)) {
@@ -182,7 +180,6 @@ export const antigravityConnectorManifest: ConnectorManifest = createConnectorMa
   defaultSpace: "Dev",
   defaultItemKind: "CodingSessionItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only parser for Antigravity session logs (~/.gemini/antigravity/brain/*/.system_generated/logs/transcript.jsonl) and Markdown artifacts.",
     dataSources: [
@@ -208,20 +205,19 @@ export effect function ingestAntigravity(
   config: AntigravityConnectorConfig = {},
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? antigravityConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    antigravityConnectorManifest,
+    config.sourceId,
+    context,
+  )
   const agentPersonId = "person:agent:antigravity"
-  const brainDir = config.brainDir ?? defaultAntigravityBrainDir()
+  const brainDir = config.brainDir ?? resolveHomeSubpath(".gemini", "antigravity", "brain")
 
-  const minMtimeMs = previousCursor > 0 ? Math.max(1, Math.floor(previousCursor / 1000) - 86_400_000) : undefined
+  const minMtimeMs = cursorLookbackMtimeMs(previousCursor)
   const scanned = scanAntigravityBrain(brainDir, config.includeArtifacts ?? true, minMtimeMs)
   if (!scanned.exists) {
     return emptySkippedBatch(
-      antigravityConnectorManifest.id,
-      antigravityConnectorManifest.kind,
+      antigravityConnectorManifest,
       sourceId,
       previousCursor,
       `antigravity brain directory not found at ${brainDir}`,
@@ -259,12 +255,10 @@ export effect function ingestAntigravity(
         rec["created_at"] ?? rec["timestamp"] ?? rec["time"],
         transcript.fallbackMs + (lineIndex - 1),
       )
-      const rawSeq = Math.max(1, timestampMs * 1000 + (lineIndex % 1000))
+      const rawSeq = toMicrosecondSeq(timestampMs, lineIndex)
       if (rawSeq <= previousCursor) return
       const isFromMe = role === "user" || role === "human"
-      const scrubbed = shouldScrub
-        ? scrubSecrets(text)
-        : { text, redactedCount: 0, kinds: [] }
+      const scrubbed = maybeScrubSecrets(text, shouldScrub)
       const digest = sha256Hex(`${transcript.conversationId}:${String(lineIndex)}:${text}`).slice(
         0,
         16,
@@ -300,9 +294,7 @@ export effect function ingestAntigravity(
   for (const artifact of scanned.artifacts) {
     if (artifact.mtimeUs <= previousCursor) continue
     const sha256 = sha256Hex(artifact.bytes)
-    const scrubbed = shouldScrub
-      ? scrubSecrets(artifact.text)
-      : { text: artifact.text, redactedCount: 0, kinds: [] }
+    const scrubbed = maybeScrubSecrets(artifact.text, shouldScrub)
     candidates.push({
       seq: artifact.mtimeUs,
       blob: {
@@ -344,7 +336,6 @@ export effect function ingestAntigravity(
   let maxSeq = previousCursor
 
   for (const candidate of candidates) {
-    if (candidate.seq <= previousCursor) continue
     const sourceSeq = candidate.seq > maxSeq ? candidate.seq : maxSeq + 1
     maxSeq = sourceSeq
     if (candidate.blob && !blobsByHash.has(candidate.blob.sha256)) {

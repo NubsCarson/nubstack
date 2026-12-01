@@ -37,13 +37,12 @@ const SOURCE_LABELS: Readonly<Record<string, string>> = {
 export interface VaultPanelProps {
   readonly snapshot: ConsoleSnapshot;
   readonly actions: ConsoleActions;
-  readonly searchResult?: ConsoleSearchResult | null;
-  readonly isSearching?: boolean;
+  readonly searchResult: ConsoleSearchResult | null;
+  readonly isSearching: boolean;
 }
 
 function PeopleGraphDialog({ snapshot, actions }: Pick<VaultPanelProps, "snapshot" | "actions">) {
   const { vault, metadata } = snapshot;
-  const [open, setOpen] = useState(false);
   const [mergeSource, setMergeSource] = useState("");
   const [mergeTarget, setMergeTarget] = useState("");
   const [linkPersonId, setLinkPersonId] = useState("");
@@ -60,9 +59,7 @@ function PeopleGraphDialog({ snapshot, actions }: Pick<VaultPanelProps, "snapsho
   const canMergeSelected =
     effectiveMergeSource !== "" &&
     effectiveMergeTarget !== "" &&
-    effectiveMergeSource !== effectiveMergeTarget &&
-    vault.people.includes(effectiveMergeSource) &&
-    vault.people.includes(effectiveMergeTarget);
+    effectiveMergeSource !== effectiveMergeTarget;
 
   const handleLinkIdentity = (event: FormEvent) => {
     event.preventDefault();
@@ -72,7 +69,7 @@ function PeopleGraphDialog({ snapshot, actions }: Pick<VaultPanelProps, "snapsho
   };
 
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    <Dialog>
       <DialogTrigger asChild>
         <Button type="button" variant="outline" size="sm">
           People Graph ({(snapshot.stats?.totalPeople ?? vault.people.length).toLocaleString()})
@@ -186,7 +183,12 @@ function PeopleGraphDialog({ snapshot, actions }: Pick<VaultPanelProps, "snapsho
                   value={linkHandle}
                   onChange={(e) => setLinkHandle(e.target.value)}
                 />
-                <Button type="submit" size="sm" variant="outline" disabled={linkHandle.trim() === ""}>
+                <Button
+                  type="submit"
+                  size="sm"
+                  variant="outline"
+                  disabled={linkNamespace.trim() === "" || linkHandle.trim() === ""}
+                >
                   Link Handle
                 </Button>
               </form>
@@ -341,7 +343,7 @@ function FileDropCard({ snapshot, actions }: Pick<VaultPanelProps, "snapshot" | 
   );
 }
 
-export function VaultPanel({ snapshot, actions, searchResult = null, isSearching = false }: VaultPanelProps) {
+export function VaultPanel({ snapshot, actions, searchResult, isSearching }: VaultPanelProps) {
   const { vault, policy, metadata } = snapshot;
   const [searchQuery, setSearchQuery] = useState("");
   const [sourceFilter, setSourceFilter] = useState("all");

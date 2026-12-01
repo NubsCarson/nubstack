@@ -3,34 +3,27 @@ import { Alert, Button, Card, CardTitle, Checkbox, Input, Label, cn } from "@rep
 import { useState, type FormEvent } from "react";
 import { ALL_POLICY_SPACES, type ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
+import { POSTURE_INDICATOR } from "./shared.tsx";
 
 const POSTURE_OPTIONS: readonly {
   readonly id: Policy.VaultPosture;
   readonly title: string;
   readonly badge: string;
-  readonly tone: string;
-  readonly indicator: string;
 }[] = [
   {
     id: "OpenVault",
     title: "Open Vault",
     badge: "AGI-pilled · low-cortisol max speed",
-    tone: "border-foreground bg-muted/60",
-    indicator: "bg-warn",
   },
   {
     id: "Compartments",
     title: "Compartments",
     badge: "Balanced · 1-click presets",
-    tone: "border-foreground bg-muted/60",
-    indicator: "bg-ok",
   },
   {
     id: "Paranoid",
     title: "Paranoid",
     badge: "Vitalik/Snowden · per-query consent + encryption",
-    tone: "border-foreground bg-muted/60",
-    indicator: "bg-foreground",
   },
 ];
 
@@ -50,15 +43,7 @@ const SENSITIVITIES: readonly Policy.Sensitivity[] = [
 ];
 
 function parseSensitivity(value: string): Policy.Sensitivity {
-  if (value === "PublicLevel") return "PublicLevel";
-  if (value === "StandardLevel") return "StandardLevel";
-  if (value === "PersonalLevel") return "PersonalLevel";
-  if (value === "RestrictedLevel") return "RestrictedLevel";
-  return "StandardLevel";
-}
-
-function spaceLabel(space: Policy.PolicySpace): string {
-  return SPACE_LABELS[space];
+  return SENSITIVITIES.find((level) => level === value) ?? "StandardLevel";
 }
 
 export interface AirgapPanelProps {
@@ -157,7 +142,7 @@ function GrantsCard({ snapshot, actions }: AirgapPanelProps) {
             {ALL_POLICY_SPACES.map((space) => (
               <Label key={space} className="cursor-pointer text-xs">
                 <Checkbox checked={customSpaces.includes(space)} onCheckedChange={() => toggleCustomSpace(space)} />
-                {spaceLabel(space)}
+                {SPACE_LABELS[space]}
               </Label>
             ))}
             <Label className="cursor-pointer text-xs">
@@ -184,7 +169,7 @@ function GrantsCard({ snapshot, actions }: AirgapPanelProps) {
               <div className="flex flex-col gap-1">
                 <span className="text-sm font-medium text-foreground">{grant.actorId}</span>
                 <span className="font-mono text-xs text-muted-foreground">
-                  {grant.allowedSpaces.map(spaceLabel).join(" · ")}
+                  {grant.allowedSpaces.map((space) => SPACE_LABELS[space]).join(" · ")}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-1.5">
@@ -238,7 +223,7 @@ function GrantsCard({ snapshot, actions }: AirgapPanelProps) {
                   <span className="font-mono text-xs text-muted-foreground">{grant.maxSensitivity}</span>
                 </div>
                 <span className="font-mono text-xs text-muted-foreground">
-                  {grant.allowedSpaces.map(spaceLabel).join(" · ")}
+                  {grant.allowedSpaces.map((space) => SPACE_LABELS[space]).join(" · ")}
                 </span>
               </div>
               <Button type="button" size="sm" variant="outline" onClick={() => actions.revokeGrant(grant.grantId)}>
@@ -272,7 +257,8 @@ function GrantsCard({ snapshot, actions }: AirgapPanelProps) {
 
 function AuditLogCard({ snapshot }: { readonly snapshot: ConsoleSnapshot }) {
   const { policy, dispatch, metadata } = snapshot;
-  const unifiedAuditCount = policy.auditLog.length + dispatch.auditLog.length + metadata.auditEvents.length;
+  const unifiedAuditCount =
+    snapshot.stats?.totalAudit ?? policy.auditLog.length + dispatch.auditLog.length + metadata.auditEvents.length;
 
   return (
     <Card className="gap-3 p-5">
@@ -379,7 +365,12 @@ function CredentialsVaultCard({ snapshot, actions }: AirgapPanelProps) {
             {policy.encryptionAtRest ? policy.masterKeyId : "Not configured"}
           </span>
         </div>
-        <span className="rounded-sm bg-ok/15 px-2 py-0.5 font-mono text-ok">
+        <span
+          className={cn(
+            "rounded-sm px-2 py-0.5 font-mono",
+            policy.encryptionAtRest ? "bg-ok/15 text-ok" : "bg-warn/15 text-warn",
+          )}
+        >
           {policy.encryptionAtRest ? "Encrypted" : "Unsealed"}
         </span>
       </div>
@@ -499,12 +490,12 @@ export function AirgapPanel({ snapshot, actions }: AirgapPanelProps) {
               onClick={() => actions.setPosture(option.id)}
               className={cn(
                 "flex flex-col gap-2 rounded-lg border p-4 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                selected ? cn(option.tone, "shadow-sm") : "border-border bg-card hover:bg-accent/50",
+                selected ? "border-foreground bg-muted/60 shadow-sm" : "border-border bg-card hover:bg-accent/50",
               )}
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-sm font-semibold text-foreground">
-                  <span aria-hidden className={cn("size-2.5 rounded-sm", option.indicator)} />
+                  <span aria-hidden className={cn("size-2.5 rounded-sm", POSTURE_INDICATOR[option.id])} />
                   {option.title}
                 </span>
                 {selected ? (

@@ -1,10 +1,10 @@
 // spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
-import { base64Encode, scrubSecrets, sha256Hex, utf8Decode, type Vault } from "@nubstack/core"
+import { base64Encode, sha256Hex, utf8Decode, type Vault } from "@nubstack/core"
 import {
-  DEFAULT_SELF_DISPLAY_NAME,
-  DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
   emptySkippedBatch,
+  maybeScrubSecrets,
+  resolveIngestParams,
   type ConnectorManifest,
   type IngestContext,
   type NormalizedBlob,
@@ -24,6 +24,7 @@ module node {
     ignoreDirs: readonly string[],
     maxFileBytes: number,
     includeHidden: boolean,
+    skipBeforeMtimeUs: number,
   ): {
     readonly existingRoots: number
     readonly files: readonly {
@@ -74,6 +75,8 @@ module node {
         }
         const byteSize = Number(stat.size)
         if (!Number.isSafeInteger(byteSize) || byteSize < 0 || byteSize > maxFileBytes) continue
+        const mtimeUs = Math.max(1, Number(stat.mtimeNs / 1000n))
+        if (skipBeforeMtimeUs > 0 && mtimeUs <= skipBeforeMtimeUs) continue
         let rawBytes: Buffer
         try {
           rawBytes = fs.readFileSync(fullPath)
@@ -82,7 +85,6 @@ module node {
         }
         const relPosix = path.relative(rootDir, fullPath).split(path.sep).join("/")
         const logicalPath = rootPrefix.length > 0 ? `${rootPrefix}/${relPosix}` : relPosix
-        const mtimeUs = Math.max(1, Number(stat.mtimeNs / 1000n))
         const mtimeMs = Math.max(1, Number(stat.mtimeNs / 1000000n))
         files.push({
           logicalPath,
@@ -234,7 +236,6 @@ export const filesConnectorManifest: ConnectorManifest = createConnectorManifest
   defaultSpace: "Files",
   defaultItemKind: "FileItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only recursive scanner for local Nextcloud-style folders, Markdown notes, source code repos, PDFs, and images with SHA-256 blob deduplication.",
     dataSources: ["Configured local directories (Markdown, text, source code, PDFs, images)"],
@@ -258,21 +259,22 @@ export effect function ingestLocalFiles(
   config: FilesConnectorConfig,
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? filesConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    filesConnectorManifest,
+    config.sourceId,
+    context,
+  )
+  const skipBeforeMtimeUs = config.knownDigests === undefined ? previousCursor : 0
   const walked = walkConfiguredRoots(
     config.roots,
     config.ignoreDirs ?? DEFAULT_IGNORE_DIRS,
     config.maxFileBytes ?? DEFAULT_MAX_FILE_BYTES,
     config.includeHidden ?? false,
+    skipBeforeMtimeUs,
   )
   if (walked.existingRoots === 0) {
     return emptySkippedBatch(
-      filesConnectorManifest.id,
-      filesConnectorManifest.kind,
+      filesConnectorManifest,
       sourceId,
       previousCursor,
       "no configured local file roots exist",
@@ -284,8 +286,9 @@ export effect function ingestLocalFiles(
   let maxSeq = previousCursor
 
   for (const file of walked.files) {
-    const sha256 = sha256Hex(file.bytes)
     const knownDigest = config.knownDigests?.[file.logicalPath]
+    if (file.mtimeUs <= previousCursor && knownDigest === undefined) continue
+    const sha256 = sha256Hex(file.bytes)
     const digestChanged = knownDigest !== undefined && knownDigest !== sha256
     if (file.mtimeUs <= previousCursor && !digestChanged) continue
 
@@ -306,9 +309,7 @@ export effect function ingestLocalFiles(
     const rawBody = isTextMime(mimeKind)
       ? utf8Decode(file.bytes)
       : `Binary blob ${file.logicalPath} (${mimeKind}, ${String(file.byteSize)} bytes, sha256:${sha256.slice(0, 12)})`
-    const scrubbed = shouldScrub
-      ? scrubSecrets(rawBody)
-      : { text: rawBody, redactedCount: 0, kinds: [] }
+    const scrubbed = maybeScrubSecrets(rawBody, shouldScrub)
     const slashIndex = file.logicalPath.lastIndexOf("/")
     const folderPath = slashIndex >= 0 ? file.logicalPath.slice(0, slashIndex) : "."
 

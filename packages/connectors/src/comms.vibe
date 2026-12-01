@@ -1,23 +1,22 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
-import { base64Decode, scrubSecrets, sha256Hex, utf8Decode } from "@nubstack/core"
+import { base64Decode, sha256Hex, utf8Decode } from "@nubstack/core"
 import {
-  DEFAULT_SELF_DISPLAY_NAME,
-  DEFAULT_SELF_PERSON_ID,
   collectFilesByExtension,
   createConnectorManifest,
+  createPersonCollector,
   emptySkippedBatch,
   extractHeaderDisplayName,
+  maybeScrubSecrets,
   normalizeEmailHandle,
   normalizeSocialHandle,
   parseJsonLine,
   parseTimestampMs,
-  resolvePersonIdentity,
+  resolveIngestParams,
+  toMicrosecondSeq,
   type ConnectorManifest,
   type IngestContext,
-  type NormalizedIdentity,
   type NormalizedIngestBatch,
   type NormalizedItem,
-  type NormalizedPerson,
   type ReadOnlyConnector,
 } from "./registry.vibe"
 
@@ -63,7 +62,6 @@ export interface ParsedEmailMessage {
   readonly subject: string
   readonly timestampMs: number
   readonly body: string
-  readonly uid: number
 }
 
 function normalizeEmailSubject(subject: string): string {
@@ -73,7 +71,7 @@ function normalizeEmailSubject(subject: string): string {
     .toLowerCase()
 }
 
-export function parseEmlMessage(rawEml: string, fallbackTimestampMs = 1): ParsedEmailMessage {
+export function parseEmlMessage(rawEml: string, fallbackTimestampMs: number): ParsedEmailMessage {
   const normalized = rawEml.replace(/\r\n/g, "\n")
   const splitIndex = normalized.indexOf("\n\n")
   const headerBlock = splitIndex >= 0 ? normalized.slice(0, splitIndex) : normalized
@@ -117,9 +115,11 @@ export function parseEmlMessage(rawEml: string, fallbackTimestampMs = 1): Parsed
       : `eml-${sha256Hex(`${fromAddress}:${subject}:${String(timestampMs)}:${body}`).slice(0, 16)}`
   const threadId = firstRefMatch?.[1]
     ? `email:${firstRefMatch[1]}`
-    : normalizeEmailSubject(subject).length > 0
-      ? `email:subj:${sha256Hex(normalizeEmailSubject(subject)).slice(0, 16)}`
-      : `email:${messageId}`
+    : rawMessageId.length > 0
+      ? `email:${rawMessageId}`
+      : normalizeEmailSubject(subject).length > 0
+        ? `email:subj:${sha256Hex(normalizeEmailSubject(subject)).slice(0, 16)}`
+        : `email:${messageId}`
 
   return {
     messageId,
@@ -131,13 +131,12 @@ export function parseEmlMessage(rawEml: string, fallbackTimestampMs = 1): Parsed
     subject,
     timestampMs,
     body,
-    uid: 0,
   }
 }
 
 export function parseMboxMessages(
   rawMbox: string,
-  fallbackTimestampMs = 1,
+  fallbackTimestampMs: number,
 ): readonly ParsedEmailMessage[] {
   const chunks = rawMbox.replace(/\r\n/g, "\n").split(/^From [^\n]*\n/m)
   const results: ParsedEmailMessage[] = []
@@ -168,12 +167,14 @@ function extractTelegramText(raw: unknown): string {
   return ""
 }
 
-export interface DiscordConnectorConfig {
+export interface SocialExportConnectorConfig {
   readonly exportPaths?: readonly string[]
   readonly sourceId?: string
   readonly selfHandles?: readonly string[]
   readonly contactNames?: Record<string, string>
 }
+
+export type DiscordConnectorConfig = SocialExportConnectorConfig
 
 export const discordConnectorManifest: ConnectorManifest = createConnectorManifest({
   id: "discord",
@@ -183,7 +184,6 @@ export const discordConnectorManifest: ConnectorManifest = createConnectorManife
   defaultSpace: "PersonalComms",
   defaultItemKind: "MessageItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only ingestion adapter for Discord JSON exports (DiscordChatExporter) and read-only bot/history JSON snapshots with People Graph identity extraction.",
     dataSources: ["Discord JSON export files or read-only channel history snapshots"],
@@ -206,11 +206,11 @@ export effect function ingestDiscord(
   config: DiscordConnectorConfig = {},
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? discordConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    discordConnectorManifest,
+    config.sourceId,
+    context,
+  )
   const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeSocialHandle(h)))
   const mergedContacts: Record<string, string> = {
     ...(context?.contactNames ?? {}),
@@ -220,8 +220,7 @@ export effect function ingestDiscord(
   const collected = collectFilesByExtension(config.exportPaths ?? [], [".json"])
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
-      discordConnectorManifest.id,
-      discordConnectorManifest.kind,
+      discordConnectorManifest,
       sourceId,
       previousCursor,
       "no configured Discord export paths exist",
@@ -307,7 +306,7 @@ export effect function ingestDiscord(
         snowflakeMs > 0 ? snowflakeMs : file.mtimeMs + i,
       )
       ordered.push({
-        seq: Math.max(1, timestampMs * 1000 + ((i + 1) % 1000)),
+        seq: toMicrosecondSeq(timestampMs, i + 1),
         id,
         channelId: msgChannelId,
         channelName,
@@ -323,8 +322,7 @@ export effect function ingestDiscord(
 
   ordered.sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.id.localeCompare(b.id)))
 
-  const peopleById = new Map<string, NormalizedPerson>()
-  const identityByKey = new Map<string, NormalizedIdentity>()
+  const collector = createPersonCollector(selfPersonId, selfDisplayName, mergedContacts)
   const items: NormalizedItem[] = []
   let maxSeq = previousCursor
 
@@ -334,35 +332,10 @@ export effect function ingestDiscord(
     maxSeq = sourceSeq
     const normalizedHandle = normalizeSocialHandle(msg.authorHandle)
     const isFromMe = selfSet.has(normalizedHandle)
-    let authorPersonId = selfPersonId
-    if (isFromMe) {
-      if (!peopleById.has(selfPersonId)) {
-        peopleById.set(selfPersonId, {
-          personId: selfPersonId,
-          displayName: selfDisplayName,
-          isSelf: true,
-        })
-      }
-    } else {
-      const resolved = resolvePersonIdentity(
-        "discord",
-        msg.authorHandle,
-        msg.authorDisplayName,
-        mergedContacts,
-      )
-      authorPersonId = resolved.person.personId
-      if (!peopleById.has(resolved.person.personId)) {
-        peopleById.set(resolved.person.personId, resolved.person)
-      }
-      const idKey = `discord:${resolved.identity.handle}:${resolved.identity.personId}`
-      if (!identityByKey.has(idKey)) {
-        identityByKey.set(idKey, resolved.identity)
-      }
-    }
-
-    const scrubbed = shouldScrub
-      ? scrubSecrets(msg.content)
-      : { text: msg.content, redactedCount: 0, kinds: [] }
+    const authorPersonId = isFromMe
+      ? collector.recordSelf()
+      : collector.recordPeer("discord", msg.authorHandle, msg.authorDisplayName).personId
+    const scrubbed = maybeScrubSecrets(msg.content, shouldScrub)
 
     items.push({
       itemId: `discord:${msg.channelId}:${msg.id}`,
@@ -397,8 +370,8 @@ export effect function ingestDiscord(
     skipped: false,
     skipReason: "",
     blobs: [],
-    people: [...peopleById.values()],
-    identities: [...identityByKey.values()],
+    people: collector.people(),
+    identities: collector.identities(),
     items,
   }
 }
@@ -408,12 +381,7 @@ export const discordConnector: ReadOnlyConnector<DiscordConnectorConfig> = {
   ingest: ingestDiscord,
 }
 
-export interface TelegramConnectorConfig {
-  readonly exportPaths?: readonly string[]
-  readonly sourceId?: string
-  readonly selfHandles?: readonly string[]
-  readonly contactNames?: Record<string, string>
-}
+export type TelegramConnectorConfig = SocialExportConnectorConfig
 
 export const telegramConnectorManifest: ConnectorManifest = createConnectorManifest({
   id: "telegram",
@@ -423,7 +391,6 @@ export const telegramConnectorManifest: ConnectorManifest = createConnectorManif
   defaultSpace: "PersonalComms",
   defaultItemKind: "MessageItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only ingestion adapter for Telegram Desktop JSON exports and Bot API getUpdates read-only snapshots with People Graph identity claims.",
     dataSources: ["Telegram Desktop result.json exports", "Telegram Bot API getUpdates JSON snapshots"],
@@ -446,11 +413,11 @@ export effect function ingestTelegram(
   config: TelegramConnectorConfig = {},
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? telegramConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    telegramConnectorManifest,
+    config.sourceId,
+    context,
+  )
   const selfSet = new Set((config.selfHandles ?? []).map((h) => normalizeSocialHandle(h)))
   const mergedContacts: Record<string, string> = {
     ...(context?.contactNames ?? {}),
@@ -460,8 +427,7 @@ export effect function ingestTelegram(
   const collected = collectFilesByExtension(config.exportPaths ?? [], [".json"])
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
-      telegramConnectorManifest.id,
-      telegramConnectorManifest.kind,
+      telegramConnectorManifest,
       sourceId,
       previousCursor,
       "no configured Telegram export paths exist",
@@ -514,7 +480,7 @@ export effect function ingestTelegram(
         authorDisplayName: fromName,
         text,
         timestampMs,
-        seq: Math.max(1, timestampMs * 1000 + (msgIdNum % 1000)),
+        seq: toMicrosecondSeq(timestampMs, msgIdNum),
         logicalPath: `telegram/${logicalPath}`,
       })
     }
@@ -592,8 +558,7 @@ export effect function ingestTelegram(
 
   rawMessages.sort((a, b) => (a.seq !== b.seq ? a.seq - b.seq : a.id.localeCompare(b.id)))
 
-  const peopleById = new Map<string, NormalizedPerson>()
-  const identityByKey = new Map<string, NormalizedIdentity>()
+  const collector = createPersonCollector(selfPersonId, selfDisplayName, mergedContacts)
   const items: NormalizedItem[] = []
   let maxSeq = previousCursor
 
@@ -603,35 +568,10 @@ export effect function ingestTelegram(
     maxSeq = sourceSeq
     const normalizedHandle = normalizeSocialHandle(msg.authorHandle)
     const isFromMe = selfSet.has(normalizedHandle)
-    let authorPersonId = selfPersonId
-    if (isFromMe) {
-      if (!peopleById.has(selfPersonId)) {
-        peopleById.set(selfPersonId, {
-          personId: selfPersonId,
-          displayName: selfDisplayName,
-          isSelf: true,
-        })
-      }
-    } else {
-      const resolved = resolvePersonIdentity(
-        "telegram",
-        msg.authorHandle,
-        msg.authorDisplayName,
-        mergedContacts,
-      )
-      authorPersonId = resolved.person.personId
-      if (!peopleById.has(resolved.person.personId)) {
-        peopleById.set(resolved.person.personId, resolved.person)
-      }
-      const idKey = `telegram:${resolved.identity.handle}:${resolved.identity.personId}`
-      if (!identityByKey.has(idKey)) {
-        identityByKey.set(idKey, resolved.identity)
-      }
-    }
-
-    const scrubbed = shouldScrub
-      ? scrubSecrets(msg.text)
-      : { text: msg.text, redactedCount: 0, kinds: [] }
+    const authorPersonId = isFromMe
+      ? collector.recordSelf()
+      : collector.recordPeer("telegram", msg.authorHandle, msg.authorDisplayName).personId
+    const scrubbed = maybeScrubSecrets(msg.text, shouldScrub)
 
     items.push({
       itemId: `telegram:${msg.chatId}:${msg.id}`,
@@ -665,8 +605,8 @@ export effect function ingestTelegram(
     skipped: false,
     skipReason: "",
     blobs: [],
-    people: [...peopleById.values()],
-    identities: [...identityByKey.values()],
+    people: collector.people(),
+    identities: collector.identities(),
     items,
   }
 }
@@ -691,7 +631,6 @@ export const emailConnectorManifest: ConnectorManifest = createConnectorManifest
   defaultSpace: "PersonalComms",
   defaultItemKind: "EmailItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only email ingestion adapter supporting RFC-5322 .eml files, .mbox archives, and read-only IMAP/Gmail JSON fixture snapshots with RFC threading and People Graph email identities.",
     dataSources: ["Local .mbox archives", "Local .eml maildirs/files", "Read-only IMAP/Gmail JSON snapshots"],
@@ -714,11 +653,11 @@ export effect function ingestEmail(
   config: EmailConnectorConfig = {},
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? emailConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    emailConnectorManifest,
+    config.sourceId,
+    context,
+  )
   const selfSet = new Set((config.selfAddresses ?? []).map((addr) => normalizeEmailHandle(addr)))
   const mergedContacts: Record<string, string> = {
     ...(context?.contactNames ?? {}),
@@ -728,8 +667,7 @@ export effect function ingestEmail(
   const collected = collectFilesByExtension(config.paths ?? [], [".eml", ".mbox", ".json"])
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
-      emailConnectorManifest.id,
-      emailConnectorManifest.kind,
+      emailConnectorManifest,
       sourceId,
       previousCursor,
       "no configured email archive paths exist",
@@ -746,7 +684,7 @@ export effect function ingestEmail(
     if (file.extension === ".eml") {
       const parsed = parseEmlMessage(file.content, file.mtimeMs)
       candidates.push({
-        seq: Math.max(1, parsed.timestampMs * 1000),
+        seq: toMicrosecondSeq(parsed.timestampMs),
         msg: parsed,
         logicalPath: `email/${file.logicalPath}`,
       })
@@ -758,7 +696,7 @@ export effect function ingestEmail(
         const msg = parsedList[i]
         if (!msg) continue
         candidates.push({
-          seq: Math.max(1, msg.timestampMs * 1000 + (i % 1000)),
+          seq: toMicrosecondSeq(msg.timestampMs, i),
           msg,
           logicalPath: `email/${file.logicalPath}#${String(i + 1)}`,
         })
@@ -799,7 +737,7 @@ export effect function ingestEmail(
             ? `email:${msg["threadId"]}`
             : `email:subj:${sha256Hex(normalizeEmailSubject(subject)).slice(0, 16)}`
         candidates.push({
-          seq: uid > 0 ? uid : Math.max(1, timestampMs * 1000 + (i % 1000)),
+          seq: uid > 0 ? uid : toMicrosecondSeq(timestampMs, i),
           msg: {
             messageId,
             threadId,
@@ -810,7 +748,6 @@ export effect function ingestEmail(
             subject,
             timestampMs,
             body,
-            uid,
           },
           logicalPath: `email/${file.logicalPath}#${String(i + 1)}`,
         })
@@ -822,8 +759,7 @@ export effect function ingestEmail(
     a.seq !== b.seq ? a.seq - b.seq : a.msg.messageId.localeCompare(b.msg.messageId),
   )
 
-  const peopleById = new Map<string, NormalizedPerson>()
-  const identityByKey = new Map<string, NormalizedIdentity>()
+  const collector = createPersonCollector(selfPersonId, selfDisplayName, mergedContacts)
   const items: NormalizedItem[] = []
   let maxSeq = previousCursor
 
@@ -833,38 +769,12 @@ export effect function ingestEmail(
     maxSeq = sourceSeq
     const msg = candidate.msg
     const isFromMe = msg.fromAddress.length > 0 && selfSet.has(msg.fromAddress)
-    let authorPersonId = selfPersonId
-
-    if (isFromMe) {
-      if (!peopleById.has(selfPersonId)) {
-        peopleById.set(selfPersonId, {
-          personId: selfPersonId,
-          displayName: selfDisplayName,
-          isSelf: true,
-        })
-      }
-    } else if (msg.fromAddress.length > 0) {
-      const resolved = resolvePersonIdentity(
-        "email",
-        msg.fromAddress,
-        msg.fromName,
-        mergedContacts,
-      )
-      authorPersonId = resolved.person.personId
-      if (!peopleById.has(resolved.person.personId)) {
-        peopleById.set(resolved.person.personId, resolved.person)
-      }
-      const idKey = `email:${resolved.identity.handle}:${resolved.identity.personId}`
-      if (!identityByKey.has(idKey)) {
-        identityByKey.set(idKey, resolved.identity)
-      }
-    } else {
-      authorPersonId = ""
-    }
-
-    const scrubbed = shouldScrub
-      ? scrubSecrets(msg.body)
-      : { text: msg.body, redactedCount: 0, kinds: [] }
+    const authorPersonId = isFromMe
+      ? collector.recordSelf()
+      : msg.fromAddress.length > 0
+        ? collector.recordPeer("email", msg.fromAddress, msg.fromName).personId
+        : ""
+    const scrubbed = maybeScrubSecrets(msg.body, shouldScrub)
 
     items.push({
       itemId: `email:${msg.messageId}`,
@@ -899,8 +809,8 @@ export effect function ingestEmail(
     skipped: false,
     skipReason: "",
     blobs: [],
-    people: [...peopleById.values()],
-    identities: [...identityByKey.values()],
+    people: collector.people(),
+    identities: collector.identities(),
     items,
   }
 }

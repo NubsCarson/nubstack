@@ -85,7 +85,7 @@ it.effect("Starts clean with zero mock data and enforces posture switching, isol
       (g) => g.actorId === "Mobile Agent" && g.status === "GrantActive",
     )
     try Effect.try(() => assert.ok(activatedMobile !== undefined))
-    try Effect.try(() => assert.deepStrictEqual(activatedMobile?.allowedSpaces, ["SpaceDev", "SpaceFiles"]))
+    try Effect.try(() => assert.deepStrictEqual(activatedMobile?.allowedSpaces, ["SpaceDev", "SpaceFiles", "SpaceNotes"]))
 
     const killed = try triggerKillSwitch()
     const remainingActive = killed.policy.grants.filter(

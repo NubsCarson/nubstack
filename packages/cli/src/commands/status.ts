@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { tryParseJsonRecord } from "@nubstack/mcp";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import { readNodeMetadata, resolveDataDir, withVaultStore } from "../vault-context.ts";
@@ -33,14 +34,12 @@ interface WorkspaceStatus {
   readonly vault?: VaultStatusSummary;
 }
 
-function readJsonRecord(filePath: string): Record<string, unknown> | undefined {
+function readJsonRecord(filePath: string): Readonly<Record<string, unknown>> | undefined {
   if (!fs.existsSync(filePath)) return undefined;
-  const parsed: unknown = JSON.parse(fs.readFileSync(filePath, "utf8"));
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return undefined;
-  return parsed as Record<string, unknown>;
+  return tryParseJsonRecord(fs.readFileSync(filePath, "utf8"));
 }
 
-function readScriptNames(manifest: Record<string, unknown>): readonly string[] {
+function readScriptNames(manifest: Readonly<Record<string, unknown>>): readonly string[] {
   const scripts = manifest.scripts;
   if (typeof scripts !== "object" || scripts === null || Array.isArray(scripts)) return [];
   return Object.keys(scripts).sort();

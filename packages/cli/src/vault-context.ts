@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { slugify, type Policy, type SyncSpec } from "@nubstack/core";
 import type { NormalizedIngestBatch } from "@nubstack/connectors";
-import { openVaultStore, type VaultStoreHandle } from "@nubstack/storage";
+import { writeUtf8Atomic } from "@nubstack/mcp";
+import { generateMasterKey, openVaultStore, type VaultStoreHandle } from "@nubstack/storage";
 import {
   generateDeviceIdentity,
   type DeviceKeypair,
@@ -29,14 +30,6 @@ export function resolveDataDir(flagValue: string | undefined, cwd: string): stri
   return path.isAbsolute(raw) ? raw : path.resolve(cwd, raw);
 }
 
-function writePrivateAtomic(filePath: string, content: string): void {
-  fs.mkdirSync(path.dirname(filePath), { recursive: true });
-  const tempPath = `${filePath}.tmp-${String(process.pid)}-${String(Date.now())}`;
-  fs.writeFileSync(tempPath, content, { encoding: "utf8", mode: 0o600 });
-  fs.chmodSync(tempPath, 0o600);
-  fs.renameSync(tempPath, filePath);
-}
-
 export function readPersistedMasterKey(dataDir: string): string | undefined {
   const file = path.join(dataDir, ".master.key");
   if (!fs.existsSync(file)) {
@@ -47,7 +40,7 @@ export function readPersistedMasterKey(dataDir: string): string | undefined {
 }
 
 export function writePersistedMasterKey(dataDir: string, masterKeyHex: string): void {
-  writePrivateAtomic(path.join(dataDir, ".master.key"), `${masterKeyHex.trim()}\n`);
+  writeUtf8Atomic(path.join(dataDir, ".master.key"), `${masterKeyHex.trim()}\n`);
 }
 
 export function readNodeMetadata(dataDir: string): NodeMetadata | undefined {
@@ -63,7 +56,48 @@ export function readNodeMetadata(dataDir: string): NodeMetadata | undefined {
 }
 
 export function writeNodeMetadata(dataDir: string, meta: NodeMetadata): void {
-  writePrivateAtomic(path.join(dataDir, "node.json"), `${JSON.stringify(meta, null, 2)}\n`);
+  writeUtf8Atomic(path.join(dataDir, "node.json"), `${JSON.stringify(meta, null, 2)}\n`);
+}
+
+export async function configureAndPersistMasterKey(
+  store: VaultStoreHandle,
+  dataDir: string,
+  keyId: string,
+  masterKeyHex?: string,
+): Promise<{ readonly keyId: string; readonly masterKeyHex: string }> {
+  const effectiveHex = masterKeyHex ?? (await Effect.runPromise(generateMasterKey()));
+  const configured = await Effect.runPromise(store.configureMasterKey(keyId, effectiveHex));
+  writePersistedMasterKey(dataDir, configured.masterKeyHex);
+  const meta = readNodeMetadata(dataDir);
+  if (meta) {
+    writeNodeMetadata(dataDir, { ...meta, masterKeyId: configured.keyId });
+  }
+  return configured;
+}
+
+export async function ensureLocalOwner(store: VaultStoreHandle): Promise<void> {
+  const owner = await Effect.runPromise(store.getPerson("local-owner"));
+  if (!owner) {
+    await Effect.runPromise(store.addPerson({ personId: "local-owner", displayName: "Owner" }));
+  }
+}
+
+export function waitForShutdownSignal(includeStdinEnd = false): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const stop = () => {
+      process.off("SIGINT", stop);
+      process.off("SIGTERM", stop);
+      if (includeStdinEnd) {
+        process.stdin.off("end", stop);
+      }
+      resolve();
+    };
+    process.on("SIGINT", stop);
+    process.on("SIGTERM", stop);
+    if (includeStdinEnd) {
+      process.stdin.on("end", stop);
+    }
+  });
 }
 
 export function readStoredEnvelopes(dataDir: string): readonly SealedCapsuleEnvelope[] {

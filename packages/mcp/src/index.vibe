@@ -9,7 +9,7 @@ export schema McpServerDescriptor {
   readonly version: string
 }
 
-export effect function describeMcpServer(transport: McpTransportMode): McpServerDescriptor!! {
+export function describeMcpServer(transport: McpTransportMode): McpServerDescriptor {
   return {
     serverName: "nubstack",
     transport,
@@ -19,11 +19,11 @@ export effect function describeMcpServer(transport: McpTransportMode): McpServer
 }
 
 export {
+  MCP_SDK_TOOLS,
   MCP_TOOL_DEFINITIONS,
   attestProjectionPayload,
   hashProjectionPayload,
   isMcpToolName,
-  toSdkTools,
   validateToolArguments,
   type McpToolDefinition,
   type McpToolName,
@@ -43,7 +43,6 @@ export {
   makeInMemoryVaultBackend,
   seedVaultItem,
   syncPolicyAndDispatchPosture,
-  type HumanConfirmationEntry,
   type McpCallContext,
   type McpErrorCode,
   type SeedItemInput,
@@ -64,17 +63,16 @@ export {
   handleOAuthRequest,
   makeOAuthServerStore,
   oauthServerStoreLayer,
-  type AuthorizationCodeRecord,
   type HashedTokenRecord,
   type OAuthAuthorizationServerMetadata,
   type OAuthProtectedResourceMetadata,
   type OAuthStoreState,
-  type PendingConsentRequest,
   type RegisteredOAuthClient,
 } from "./oauth.vibe"
 
 export {
   createCommandRunnerExecutor,
+  mapDispatchKindToAlias,
   mapRunnerAliasToKind,
   pollAndExecuteOnce,
   registerLocalRunner,
@@ -103,7 +101,10 @@ export {
 } from "./storage-adapter.vibe"
 
 export {
+  jsonResponse,
   sha256Base64Url,
+  tryParseJsonRecord,
+  writeUtf8Atomic,
   type HttpResponseSpec,
   type InMemoryMcpPair,
   type RawHttpRequest,

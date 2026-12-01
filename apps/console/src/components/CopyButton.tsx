@@ -1,12 +1,7 @@
-import { cn } from "@repo/ui";
+import { cn, focusRing } from "@repo/ui";
 import { useRef, useState } from "react";
 
-export interface CopyButtonProps {
-  readonly text: string;
-  readonly variant?: "primary" | "subtle";
-}
-
-export function CopyButton({ text, variant = "primary" }: CopyButtonProps) {
+export function CopyButton({ text, variant }: { readonly text: string; readonly variant: "primary" | "subtle" }) {
   const [copyState, setCopyState] = useState<"idle" | "copied" | "failed">("idle");
   const [copyCycle, setCopyCycle] = useState(0);
   const [statusMessage, setStatusMessage] = useState("");
@@ -48,7 +43,8 @@ export function CopyButton({ text, variant = "primary" }: CopyButtonProps) {
         data-failed={copyState === "failed" ? "" : undefined}
         onClick={() => void handleCopy()}
         className={cn(
-          "inline-flex cursor-pointer items-center justify-center font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "inline-flex cursor-pointer items-center justify-center font-semibold",
+          focusRing,
           variant === "primary"
             ? "min-h-9 min-w-24 rounded-lg px-4 py-1.5 text-xs"
             : "min-h-7 min-w-20 rounded-md border px-2.5 py-1 font-mono text-xs",

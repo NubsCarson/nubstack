@@ -1,14 +1,16 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
-import { scrubSecrets, sha256Hex } from "@nubstack/core"
+import { sha256Hex } from "@nubstack/core"
 import {
-  DEFAULT_SELF_DISPLAY_NAME,
-  DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
+  cursorLookbackMtimeMs,
   emptySkippedBatch,
   forEachFileLine,
+  maybeScrubSecrets,
   parseJsonLine,
   parseTimestampMs,
   resolveHomeSubpath,
+  resolveIngestParams,
+  toMicrosecondSeq,
   truncateTranscriptBody,
   walkFilesByExtension,
   type ConnectorManifest,
@@ -23,10 +25,6 @@ import {
 export interface ClaudeCodeConnectorConfig {
   readonly projectsDir?: string
   readonly sourceId?: string
-}
-
-export function defaultClaudeProjectsDir(): string {
-  return resolveHomeSubpath(".claude", "projects")
 }
 
 function extractClaudeContent(content: unknown): string {
@@ -60,7 +58,6 @@ export const claudeCodeConnectorManifest: ConnectorManifest = createConnectorMan
   defaultSpace: "Dev",
   defaultItemKind: "CodingSessionItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only parser for Claude Code project session logs (~/.claude/projects/**/*.jsonl) working identically on macOS, Linux VPS, Windows, and Raspberry Pi.",
     dataSources: ["~/.claude/projects/**/*.jsonl"],
@@ -83,20 +80,19 @@ export effect function ingestClaudeCode(
   config: ClaudeCodeConnectorConfig = {},
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? claudeCodeConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    claudeCodeConnectorManifest,
+    config.sourceId,
+    context,
+  )
   const agentPersonId = "person:agent:claude-code"
-  const projectsDir = config.projectsDir ?? defaultClaudeProjectsDir()
+  const projectsDir = config.projectsDir ?? resolveHomeSubpath(".claude", "projects")
 
-  const minMtimeMs = previousCursor > 0 ? Math.max(1, Math.floor(previousCursor / 1000) - 86_400_000) : undefined
+  const minMtimeMs = cursorLookbackMtimeMs(previousCursor)
   const collected = walkFilesByExtension([projectsDir], [".jsonl"], minMtimeMs)
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
-      claudeCodeConnectorManifest.id,
-      claudeCodeConnectorManifest.kind,
+      claudeCodeConnectorManifest,
       sourceId,
       previousCursor,
       `claude-code projects directory not found at ${projectsDir}`,
@@ -185,7 +181,7 @@ export effect function ingestClaudeCode(
           ? rec["uuid"]
           : `${sessionId}-${String(lineIndex)}`
       const timestampMs = parseTimestampMs(rec["timestamp"], file.mtimeMs + (lineIndex - 1))
-      const seq = Math.max(1, timestampMs * 1000 + (lineIndex % 1000))
+      const seq = toMicrosecondSeq(timestampMs, lineIndex)
       if (seq <= previousCursor) return
 
       ordered.push({
@@ -214,13 +210,10 @@ export effect function ingestClaudeCode(
   let maxSeq = previousCursor
 
   for (const turn of ordered) {
-    if (turn.seq <= previousCursor) continue
     const sourceSeq = turn.seq > maxSeq ? turn.seq : maxSeq + 1
     maxSeq = sourceSeq
     const isFromMe = turn.role === "user"
-    const scrubbed = shouldScrub
-      ? scrubSecrets(turn.text)
-      : { text: turn.text, redactedCount: 0, kinds: [] }
+    const scrubbed = maybeScrubSecrets(turn.text, shouldScrub)
     const digest = sha256Hex(`${turn.sessionId}:${turn.uuid}:${turn.text}`).slice(0, 16)
 
     items.push({

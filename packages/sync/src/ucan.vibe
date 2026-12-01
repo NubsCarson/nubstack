@@ -1,12 +1,10 @@
 // spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware"
-import { sha256Hex, utf8Encode } from "@nubstack/core"
+import { base64Decode, base64UrlEncode, sha256Hex, utf8Decode, utf8Encode } from "@nubstack/core"
 import { type CryptoError, UcanError } from "./errors.vibe"
 import {
   type DeviceKeypair,
-  fromBase64UrlNode,
   randomBytesNode,
   signDidBytes,
-  toBase64UrlNode,
   verifyDidSignature,
 } from "./identity.vibe"
 
@@ -43,20 +41,10 @@ export interface VerifyUcanOptions {
   readonly revokedDids?: readonly string[]
 }
 
-function resourceCovers(parentWith: string, childWith: string): boolean {
-  if (parentWith === "*" || parentWith === childWith) return true
-  if (parentWith.endsWith("/*")) {
-    const prefix = parentWith.slice(0, -1)
-    return childWith.startsWith(prefix)
-  }
-  return false
-}
-
-function actionCovers(parentCan: string, childCan: string): boolean {
-  if (parentCan === "*" || parentCan === childCan) return true
-  if (parentCan.endsWith("/*")) {
-    const prefix = parentCan.slice(0, -1)
-    return childCan.startsWith(prefix)
+function wildcardCovers(parent: string, child: string): boolean {
+  if (parent === "*" || parent === child) return true
+  if (parent.endsWith("/*")) {
+    return child.startsWith(parent.slice(0, -1))
   }
   return false
 }
@@ -66,7 +54,7 @@ export function capabilityAttenuatedBy(
   requested: UcanCapability,
 ): boolean {
   return parentCaps.some(
-    (parent) => resourceCovers(parent.with, requested.with) && actionCovers(parent.can, requested.can),
+    (parent) => wildcardCovers(parent.with, requested.with) && wildcardCovers(parent.can, requested.can),
   )
 }
 
@@ -117,7 +105,7 @@ function parseUcanPayloadRaw(parsed: unknown): UcanPayload | undefined {
 }
 
 export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): string!CryptoError {
-  const headerB64 = toBase64UrlNode(JSON.stringify({ alg: "EdDSA", typ: "JWT", ucv: "0.10.0" }))
+  const headerB64 = base64UrlEncode(JSON.stringify({ alg: "EdDSA", typ: "JWT", ucv: "0.10.0" }))
   const nonce = input.nonce ?? sha256Hex(randomBytesNode(16)).slice(0, 24)
   const payload: UcanPayload = {
     v: "0.10.0",
@@ -129,10 +117,21 @@ export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): 
     att: input.capabilities,
     prf: input.proofs ?? [],
   }
-  const payloadB64 = toBase64UrlNode(JSON.stringify(payload))
+  const payloadB64 = base64UrlEncode(JSON.stringify(payload))
   const signingInput = `${headerB64}.${payloadB64}`
   const sig = try signDidBytes(issuer, utf8Encode(signingInput))
   return `${signingInput}.${sig}`
+}
+
+effect function decodeBase64UrlJson(segment: string, label: string): unknown!UcanError {
+  if (!/^[A-Za-z0-9_-]+$/.test(segment)) {
+    throw new UcanError({ reason: "malformed", detail: `Invalid base64url ${label}` })
+  }
+  const decoded = utf8Decode(base64Decode(segment))
+  return try Effect.try({
+    try: () => JSON.parse(decoded) as unknown,
+    catch: () => new UcanError({ reason: "malformed", detail: `Invalid JSON ${label}` }),
+  })
 }
 
 export effect function verifyUcan(token: string, options: VerifyUcanOptions): UcanPayload!UcanError {
@@ -151,14 +150,17 @@ export effect function verifyUcan(token: string, options: VerifyUcanOptions): Uc
     const headerB64 = parts[0] ?? ""
     const payloadB64 = parts[1] ?? ""
     const sigB64 = parts[2] ?? ""
-    const decodedPayloadStr = try Effect.try({
-      try: () => fromBase64UrlNode(payloadB64),
-      catch: () => new UcanError({ reason: "malformed", detail: "Invalid base64url payload" }),
-    })
-    const parsedUnknown = try Effect.try({
-      try: () => JSON.parse(decodedPayloadStr) as unknown,
-      catch: () => new UcanError({ reason: "malformed", detail: "Invalid JSON payload" }),
-    })
+    const headerUnknown = try decodeBase64UrlJson(headerB64, "header")
+    if (
+      typeof headerUnknown !== "object" ||
+      headerUnknown === null ||
+      Array.isArray(headerUnknown) ||
+      (headerUnknown as Record<string, unknown>)["alg"] !== "EdDSA" ||
+      (headerUnknown as Record<string, unknown>)["ucv"] !== "0.10.0"
+    ) {
+      throw new UcanError({ reason: "malformed", detail: "Unsupported UCAN JWT header" })
+    }
+    const parsedUnknown = try decodeBase64UrlJson(payloadB64, "payload")
     const payload = parseUcanPayloadRaw(parsedUnknown)
     if (payload === undefined) {
       throw new UcanError({ reason: "malformed", detail: "UCAN payload failed schema validation" })

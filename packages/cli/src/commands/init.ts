@@ -3,13 +3,12 @@ import { generateMasterKey } from "@nubstack/storage";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import {
+  configureAndPersistMasterKey,
   ensureNodeIdentity,
   mapCliPlatform,
   parseVaultPosture,
   resolveDataDir,
   withVaultStore,
-  writeNodeMetadata,
-  writePersistedMasterKey,
 } from "../vault-context.ts";
 
 export const initCommand = defineCommand({
@@ -44,10 +43,7 @@ export const initCommand = defineCommand({
       async (store) => {
         let masterKeyConfigured = false;
         if (masterKeyHex !== undefined) {
-          const keyId = `mk-${slugify(meta.deviceName)}`;
-          const configured = await Effect.runPromise(store.configureMasterKey(keyId, masterKeyHex));
-          writePersistedMasterKey(dataDir, configured.masterKeyHex);
-          writeNodeMetadata(dataDir, { ...meta, masterKeyId: keyId });
+          await configureAndPersistMasterKey(store, dataDir, `mk-${slugify(meta.deviceName)}`, masterKeyHex);
           masterKeyConfigured = true;
         }
 

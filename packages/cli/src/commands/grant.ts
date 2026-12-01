@@ -1,21 +1,7 @@
-import { ALL_STANDARD_SOURCES, DEV_AND_FILE_SOURCES, Dispatch, Policy } from "@nubstack/core";
+import { Dispatch, GRANT_PRESETS, Policy } from "@nubstack/core";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import { resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
-
-function presetSpaces(preset: string): readonly Policy.PolicySpace[] {
-  if (preset === "personal" || preset === "full") {
-    return ["SpacePersonalComms", "SpaceDev", "SpaceFiles", "SpaceNotes"];
-  }
-  return ["SpaceDev", "SpaceFiles", "SpaceNotes"];
-}
-
-function presetSources(preset: string): readonly string[] {
-  if (preset === "personal" || preset === "full") {
-    return [...ALL_STANDARD_SOURCES];
-  }
-  return [...DEV_AND_FILE_SOURCES];
-}
 
 export const grantCommand = defineCommand({
   name: "grant",
@@ -60,13 +46,12 @@ export const grantCommand = defineCommand({
           const grantId = flags.id ?? `grant-${String(Date.now())}`;
           const actorId = flags.actor ?? "local-agent";
           const preset = (flags.preset ?? "dev").toLowerCase();
+          const isPersonal = preset === "personal" || preset === "full";
+          const presetConfig = GRANT_PRESETS[isPersonal ? "personal" : "dev"];
           const spacesRaw = splitCsv(flags.spaces) as readonly Policy.PolicySpace[];
           const sourcesRaw = splitCsv(flags.sources);
-          const spaces = spacesRaw.length > 0 ? spacesRaw : presetSpaces(preset);
-          const sources = sourcesRaw.length > 0 ? sourcesRaw : presetSources(preset);
-          const maxSensitivity: Policy.Sensitivity = preset === "personal" || preset === "full"
-            ? "PersonalLevel"
-            : "StandardLevel";
+          const spaces = spacesRaw.length > 0 ? spacesRaw : presetConfig.allowedSpaces;
+          const sources = sourcesRaw.length > 0 ? sourcesRaw : presetConfig.allowedSources;
           const policyState = await Effect.runPromise(store.policyMachine.get());
           const ttl = flags.ttl ? Math.max(10, Number.parseInt(flags.ttl, 10) || 86400) : 86400;
 
@@ -75,10 +60,10 @@ export const grantCommand = defineCommand({
               type: "requestGrant",
               grantId,
               actorId,
-              trustedAgent: flags.trusted || preset === "personal" || preset === "full",
+              trustedAgent: flags.trusted || isPersonal,
               allowedSpaces: [...spaces],
               allowedSources: [...sources],
-              maxSensitivity,
+              maxSensitivity: presetConfig.maxSensitivity,
               restrictedElevated: false,
               expiresAt: policyState.clock + ttl,
             }),
@@ -88,13 +73,13 @@ export const grantCommand = defineCommand({
             await Effect.runPromise(store.policyMachine.send({ type: "approveGrant", grantId }));
             await Effect.runPromise(store.policyMachine.send({ type: "activateGrant", grantId }));
             const dispatchState = await Effect.runPromise(store.dispatchMachine.get());
-            if ((flags.dispatch || preset === "personal" || preset === "full") && !dispatchState.grantIds.includes(grantId)) {
+            if ((flags.dispatch || isPersonal) && !dispatchState.grantIds.includes(grantId)) {
               const allowedRunners = splitCsv(flags.runners);
               await Effect.runPromise(
                 store.dispatchMachine.send({
                   type: "registerDispatchGrant",
                   grantId,
-                  trusted: flags.trusted || preset === "personal" || preset === "full",
+                  trusted: flags.trusted || isPersonal,
                   dispatchEnabled: true,
                   allowedRunners: allowedRunners.length > 0 ? [...allowedRunners] : [...dispatchState.runnerIds],
                 }),

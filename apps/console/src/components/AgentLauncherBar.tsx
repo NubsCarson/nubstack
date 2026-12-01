@@ -1,8 +1,8 @@
 import { getAgentLink, getHermesSkillLink, type AgentId, type Platform } from "agent-deeplinks";
 import { AgentIcon, AgentLink } from "agent-deeplinks/react";
-import { cn } from "@repo/ui";
-import type { PointerEvent } from "react";
+import { cn, focusRing } from "@repo/ui";
 import { CopyButton } from "./CopyButton.tsx";
+import { trackSpotlight } from "./shared.tsx";
 
 const LAUNCHER_TARGETS: readonly {
   readonly id: AgentId;
@@ -21,24 +21,19 @@ const LAUNCHER_TARGETS: readonly {
   { id: "hermes", label: "Hermes", platform: "desktop", mode: "hermes-skill", monochromeDark: true },
 ];
 
-export interface AgentLauncherBarProps {
-  readonly nodeOrigin: string;
-}
+const PILL_LINK_CLASS = cn(
+  "inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent",
+  focusRing,
+);
 
-export function buildSkillPrompt(nodeOrigin: string): string {
+const LAUNCHER_LINK_CLASS = cn(
+  "inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground",
+  focusRing,
+);
+
+export function AgentLauncherBar({ nodeOrigin }: { readonly nodeOrigin: string }) {
   const skillUrl = `${nodeOrigin}/SKILL.md`;
-  return `Read ${skillUrl} and follow it.`;
-}
-
-function trackBarSpotlight(event: PointerEvent<HTMLDivElement>): void {
-  const rect = event.currentTarget.getBoundingClientRect();
-  event.currentTarget.style.setProperty("--mx", `${String(Math.round(event.clientX - rect.left))}px`);
-  event.currentTarget.style.setProperty("--my", `${String(Math.round(event.clientY - rect.top))}px`);
-}
-
-export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
-  const skillUrl = `${nodeOrigin}/SKILL.md`;
-  const prompt = buildSkillPrompt(nodeOrigin);
+  const prompt = `Read ${skillUrl} and follow it.`;
 
   return (
     <section className="flex flex-col items-center gap-8 pt-6 pb-2 text-center sm:pt-12">
@@ -53,7 +48,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
             target="_blank"
             rel="noopener noreferrer"
             data-nub="press"
-            className="inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={PILL_LINK_CLASS}
           >
             <span>Vibestack</span>
             <span aria-hidden="true">↗</span>
@@ -66,7 +61,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
             target="_blank"
             rel="noopener noreferrer"
             data-nub="press"
-            className="inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={PILL_LINK_CLASS}
           >
             <span>VibeLang</span>
             <span aria-hidden="true">↗</span>
@@ -86,7 +81,7 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
       <div className="flex w-full max-w-2xl flex-col items-center gap-2.5">
         <div
           data-nub="command"
-          onPointerMove={trackBarSpotlight}
+          onPointerMove={trackSpotlight}
           className="flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5"
         >
           <div className="flex min-w-0 flex-1 items-center gap-2.5">
@@ -106,8 +101,13 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
 
       <div className="grid w-full max-w-2xl grid-cols-2 gap-2 sm:grid-cols-4">
         {LAUNCHER_TARGETS.map((target) => {
-          const baseClasses = cn(
-            "inline-flex items-center justify-center gap-2 rounded-xl border border-border bg-card px-3.5 py-2 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          const icon = (
+            <AgentIcon
+              agent={target.id}
+              width={16}
+              height={16}
+              className={cn(target.monochromeDark && "dark:invert")}
+            />
           );
 
           if (target.mode === "hermes-skill") {
@@ -121,14 +121,9 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
                 target="_blank"
                 rel="noopener noreferrer"
                 aria-label={`Launch ${target.label} with nubstack skill`}
-                className={baseClasses}
+                className={LAUNCHER_LINK_CLASS}
               >
-                <AgentIcon
-                  agent={target.id}
-                  width={16}
-                  height={16}
-                  className={cn(target.monochromeDark && "dark:invert")}
-                />
+                {icon}
                 <span className="truncate">{target.label}</span>
               </a>
             );
@@ -144,14 +139,9 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
               target="_blank"
               rel="noopener noreferrer"
               aria-label={`Launch ${target.label} with nubstack skill`}
-              className={baseClasses}
+              className={LAUNCHER_LINK_CLASS}
             >
-              <AgentIcon
-                agent={target.id}
-                width={16}
-                height={16}
-                className={cn(target.monochromeDark && "dark:invert")}
-              />
+              {icon}
               <span className="truncate">{target.label}</span>
             </AgentLink>
           );

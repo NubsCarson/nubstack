@@ -1,14 +1,16 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
-import { scrubSecrets, sha256Hex } from "@nubstack/core"
+import { sha256Hex } from "@nubstack/core"
 import {
-  DEFAULT_SELF_DISPLAY_NAME,
-  DEFAULT_SELF_PERSON_ID,
   createConnectorManifest,
+  cursorLookbackMtimeMs,
   emptySkippedBatch,
   forEachFileLine,
+  maybeScrubSecrets,
   parseJsonLine,
   parseTimestampMs,
   resolveHomeSubpath,
+  resolveIngestParams,
+  toMicrosecondSeq,
   truncateTranscriptBody,
   walkFilesByExtension,
   type ConnectorManifest,
@@ -23,10 +25,6 @@ import {
 export interface CodexConnectorConfig {
   readonly sessionsDir?: string
   readonly sourceId?: string
-}
-
-export function defaultCodexSessionsDir(): string {
-  return resolveHomeSubpath(".codex", "sessions")
 }
 
 function extractCodexText(content: unknown): string {
@@ -60,7 +58,6 @@ export const codexConnectorManifest: ConnectorManifest = createConnectorManifest
   defaultSpace: "Dev",
   defaultItemKind: "CodingSessionItem",
   knowledge: {
-    format: "okf/1",
     summary:
       "Read-only parser for OpenAI Codex CLI and Desktop JSONL rollout logs under ~/.codex/sessions/**/*.jsonl.",
     dataSources: ["~/.codex/sessions/**/*.jsonl"],
@@ -83,20 +80,19 @@ export effect function ingestCodex(
   config: CodexConnectorConfig = {},
   context?: IngestContext,
 ): NormalizedIngestBatch!! {
-  const sourceId = config.sourceId ?? codexConnectorManifest.id
-  const previousCursor = context?.cursor ?? 0
-  const shouldScrub = context?.scrubSecrets ?? true
-  const selfPersonId = context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID
-  const selfDisplayName = context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME
+  const { sourceId, previousCursor, shouldScrub, selfPersonId, selfDisplayName } = resolveIngestParams(
+    codexConnectorManifest,
+    config.sourceId,
+    context,
+  )
   const agentPersonId = "person:agent:codex"
-  const sessionsDir = config.sessionsDir ?? defaultCodexSessionsDir()
+  const sessionsDir = config.sessionsDir ?? resolveHomeSubpath(".codex", "sessions")
 
-  const minMtimeMs = previousCursor > 0 ? Math.max(1, Math.floor(previousCursor / 1000) - 86_400_000) : undefined
+  const minMtimeMs = cursorLookbackMtimeMs(previousCursor)
   const collected = walkFilesByExtension([sessionsDir], [".jsonl"], minMtimeMs)
   if (collected.existingPaths === 0) {
     return emptySkippedBatch(
-      codexConnectorManifest.id,
-      codexConnectorManifest.kind,
+      codexConnectorManifest,
       sourceId,
       previousCursor,
       `codex sessions directory not found at ${sessionsDir}`,
@@ -183,7 +179,7 @@ export effect function ingestCodex(
         rec["timestamp"] ?? payload?.["timestamp"],
         file.mtimeMs + (lineIndex - 1),
       )
-      const seq = Math.max(1, timestampMs * 1000 + (lineIndex % 1000))
+      const seq = toMicrosecondSeq(timestampMs, lineIndex)
       if (seq <= previousCursor) return
       ordered.push({
         seq,
@@ -208,13 +204,10 @@ export effect function ingestCodex(
   let maxSeq = previousCursor
 
   for (const turn of ordered) {
-    if (turn.seq <= previousCursor) continue
     const sourceSeq = turn.seq > maxSeq ? turn.seq : maxSeq + 1
     maxSeq = sourceSeq
     const isFromMe = turn.role === "user"
-    const scrubbed = shouldScrub
-      ? scrubSecrets(turn.text)
-      : { text: turn.text, redactedCount: 0, kinds: [] }
+    const scrubbed = maybeScrubSecrets(turn.text, shouldScrub)
     const digest = sha256Hex(`${turn.sessionId}:${String(turn.lineIndex)}:${turn.text}`).slice(0, 16)
 
     items.push({

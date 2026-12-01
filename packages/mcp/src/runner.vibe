@@ -15,6 +15,16 @@ export function mapRunnerAliasToKind(alias: LocalRunnerKindAlias): Dispatch.Runn
   }
 }
 
+export function mapDispatchKindToAlias(kind: Dispatch.RunnerKind): LocalRunnerKindAlias {
+  return match (kind) {
+    when "RunnerClaudeCode": "claude-code";
+    when "RunnerCodex": "codex";
+    when "RunnerEliza": "eliza";
+    when "RunnerOpenClaw": "openclaw";
+    when "RunnerHermes": "hermes";
+  }
+}
+
 export interface LocalRunnerConfig {
   readonly runnerId: string
   readonly deviceDid: string

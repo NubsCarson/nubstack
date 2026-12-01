@@ -26,9 +26,9 @@ export interface CliContext {
   readonly io: CliIo;
 }
 
-export type CommandResult<T = unknown> =
-  | { readonly ok: true; readonly data: T; readonly lines?: readonly string[] }
-  | { readonly ok: false; readonly message: string; readonly exitCode?: number; readonly data?: T };
+export type CommandResult =
+  | { readonly ok: true; readonly data: unknown; readonly lines?: readonly string[] }
+  | { readonly ok: false; readonly message: string; readonly exitCode?: number; readonly data?: unknown };
 
 export interface CommandSpec<F extends FlagSpecs = FlagSpecs> {
   readonly name: string;

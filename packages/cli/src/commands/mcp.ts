@@ -6,7 +6,7 @@ import {
 } from "@nubstack/mcp";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, withVaultStore } from "../vault-context.ts";
+import { resolveDataDir, waitForShutdownSignal, withVaultStore } from "../vault-context.ts";
 
 export const mcpCommand = defineCommand({
   name: "mcp",
@@ -21,7 +21,7 @@ export const mcpCommand = defineCommand({
   },
   run: async ({ flags }, ctx) => {
     if (flags.describe) {
-      const descriptor = await Effect.runPromise(describeMcpServer("stdio"));
+      const descriptor = describeMcpServer("stdio");
       const tools = MCP_TOOL_DEFINITIONS.map((t) => ({ name: t.name, description: t.description }));
       return {
         ok: true,
@@ -49,17 +49,7 @@ export const mcpCommand = defineCommand({
           layer,
         ),
       );
-      await new Promise<void>((resolve) => {
-        const stop = () => {
-          process.off("SIGINT", stop);
-          process.off("SIGTERM", stop);
-          process.stdin.off("end", stop);
-          resolve();
-        };
-        process.on("SIGINT", stop);
-        process.on("SIGTERM", stop);
-        process.stdin.on("end", stop);
-      });
+      await waitForShutdownSignal(true);
       await closeStdio();
     });
 

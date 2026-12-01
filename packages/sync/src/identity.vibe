@@ -1,4 +1,5 @@
 // spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware"
+import { toErrorMessage } from "@nubstack/core"
 import { type DevicePlatform } from "../gen/sync.effect.vibe"
 import { CryptoError } from "./errors.vibe"
 
@@ -138,67 +139,17 @@ module node {
     return crypto.verify(null, payload, pubKey, sig)
   }
 
-  /** @throws {Error} */
-  export function wrapKeyForX25519Recipient(
-    cek: Uint8Array,
-    recipientX25519Hex: string,
-    recipientDid: string,
-  ): {
-    readonly recipientDid: string
-    readonly ephemeralX25519PublicHex: string
-    readonly ivHex: string
-    readonly tagHex: string
-    readonly wrappedKeyB64: string
-  } {
-    const eph = crypto.generateKeyPairSync("x25519")
-    const ephSpkiDer = eph.publicKey.export({ type: "spki", format: "der" })
-    const ephRaw = new Uint8Array(ephSpkiDer.subarray(ephSpkiDer.length - 32))
-    const recipientSpki = Buffer.concat([X25519_SPKI_PREFIX, Buffer.from(recipientX25519Hex, "hex")])
-    const recipientPub = crypto.createPublicKey({ key: recipientSpki, format: "der", type: "spki" })
-    const shared = crypto.diffieHellman({ privateKey: eph.privateKey, publicKey: recipientPub })
-    const kek = new Uint8Array(
-      crypto.hkdfSync("sha256", shared, Buffer.from("nubstack-sync-wrap-v1", "utf8"), Buffer.from(recipientDid, "utf8"), 32),
-    )
-    const iv = crypto.randomBytes(12)
-    const cipher = crypto.createCipheriv("aes-256-gcm", kek, iv)
-    cipher.setAAD(Buffer.from(recipientDid, "utf8"))
-    const wrapped = Buffer.concat([cipher.update(cek), cipher.final()])
-    const tag = cipher.getAuthTag()
-    return {
-      recipientDid,
-      ephemeralX25519PublicHex: Buffer.from(ephRaw).toString("hex"),
-      ivHex: iv.toString("hex"),
-      tagHex: tag.toString("hex"),
-      wrappedKeyB64: wrapped.toString("base64"),
+  function deriveX25519Kek(privateKey: crypto.KeyObject, peerPublicHex: string, recipientDid: string): Uint8Array {
+    const peerRaw = Buffer.from(peerPublicHex, "hex")
+    if (peerRaw.length !== 32) {
+      throw new Error("Invalid X25519 public key length (expected 32 bytes)")
     }
-  }
-
-  /** @throws {Error} */
-  export function unwrapKeyForX25519Recipient(
-    recipientPrivateKeyPem: string,
-    recipientDid: string,
-    ephemeralX25519PublicHex: string,
-    ivHex: string,
-    tagHex: string,
-    wrappedKeyB64: string,
-  ): Uint8Array {
-    const priv = crypto.createPrivateKey(recipientPrivateKeyPem)
-    const ephSpki = Buffer.concat([X25519_SPKI_PREFIX, Buffer.from(ephemeralX25519PublicHex, "hex")])
-    const ephPub = crypto.createPublicKey({ key: ephSpki, format: "der", type: "spki" })
-    const shared = crypto.diffieHellman({ privateKey: priv, publicKey: ephPub })
-    const kek = new Uint8Array(
+    const peerSpki = Buffer.concat([X25519_SPKI_PREFIX, peerRaw])
+    const peerPub = crypto.createPublicKey({ key: peerSpki, format: "der", type: "spki" })
+    const shared = crypto.diffieHellman({ privateKey, publicKey: peerPub })
+    return new Uint8Array(
       crypto.hkdfSync("sha256", shared, Buffer.from("nubstack-sync-wrap-v1", "utf8"), Buffer.from(recipientDid, "utf8"), 32),
     )
-    const decipher = crypto.createDecipheriv("aes-256-gcm", kek, Buffer.from(ivHex, "hex"))
-    decipher.setAAD(Buffer.from(recipientDid, "utf8"))
-    decipher.setAuthTag(Buffer.from(tagHex, "hex"))
-    const unwrapped = Buffer.concat([decipher.update(Buffer.from(wrappedKeyB64, "base64")), decipher.final()])
-    return new Uint8Array(unwrapped)
-  }
-
-  /** @throws {never} */
-  export function randomBytesNode(length: number): Uint8Array {
-    return new Uint8Array(crypto.randomBytes(length))
   }
 
   /** @throws {Error} */
@@ -208,7 +159,7 @@ module node {
     aad: string,
   ): { readonly ivHex: string; readonly tagHex: string; readonly ciphertextB64: string } {
     const iv = crypto.randomBytes(12)
-    const cipher = crypto.createCipheriv("aes-256-gcm", cek, iv)
+    const cipher = crypto.createCipheriv("aes-256-gcm", cek, iv, { authTagLength: 16 })
     cipher.setAAD(Buffer.from(aad, "utf8"))
     const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()])
     return {
@@ -226,21 +177,64 @@ module node {
     tagHex: string,
     aad: string,
   ): Uint8Array {
-    const decipher = crypto.createDecipheriv("aes-256-gcm", cek, Buffer.from(ivHex, "hex"))
+    const iv = Buffer.from(ivHex, "hex")
+    const tag = Buffer.from(tagHex, "hex")
+    if (iv.length !== 12) {
+      throw new Error("Invalid AES-GCM IV length (expected 12 bytes)")
+    }
+    if (tag.length !== 16) {
+      throw new Error("Invalid AES-GCM auth tag length (expected 16 bytes)")
+    }
+    const decipher = crypto.createDecipheriv("aes-256-gcm", cek, iv, { authTagLength: 16 })
     decipher.setAAD(Buffer.from(aad, "utf8"))
-    decipher.setAuthTag(Buffer.from(tagHex, "hex"))
+    decipher.setAuthTag(tag)
     const plain = Buffer.concat([decipher.update(Buffer.from(ciphertextB64, "base64")), decipher.final()])
     return new Uint8Array(plain)
   }
 
-  /** @throws {never} */
-  export function toBase64UrlNode(input: string): string {
-    return Buffer.from(input, "utf8").toString("base64url")
+  /** @throws {Error} */
+  export function wrapKeyForX25519Recipient(
+    cek: Uint8Array,
+    recipientX25519Hex: string,
+    recipientDid: string,
+  ): {
+    readonly recipientDid: string
+    readonly ephemeralX25519PublicHex: string
+    readonly ivHex: string
+    readonly tagHex: string
+    readonly wrappedKeyB64: string
+  } {
+    const eph = crypto.generateKeyPairSync("x25519")
+    const ephSpkiDer = eph.publicKey.export({ type: "spki", format: "der" })
+    const ephRaw = new Uint8Array(ephSpkiDer.subarray(ephSpkiDer.length - 32))
+    const kek = deriveX25519Kek(eph.privateKey, recipientX25519Hex, recipientDid)
+    const sealed = aesGcmSealNode(cek, kek, recipientDid)
+    return {
+      recipientDid,
+      ephemeralX25519PublicHex: Buffer.from(ephRaw).toString("hex"),
+      ivHex: sealed.ivHex,
+      tagHex: sealed.tagHex,
+      wrappedKeyB64: sealed.ciphertextB64,
+    }
   }
 
   /** @throws {Error} */
-  export function fromBase64UrlNode(input: string): string {
-    return Buffer.from(input, "base64url").toString("utf8")
+  export function unwrapKeyForX25519Recipient(
+    recipientPrivateKeyPem: string,
+    recipientDid: string,
+    ephemeralX25519PublicHex: string,
+    ivHex: string,
+    tagHex: string,
+    wrappedKeyB64: string,
+  ): Uint8Array {
+    const priv = crypto.createPrivateKey(recipientPrivateKeyPem)
+    const kek = deriveX25519Kek(priv, ephemeralX25519PublicHex, recipientDid)
+    return aesGcmOpenNode(wrappedKeyB64, kek, ivHex, tagHex, recipientDid)
+  }
+
+  /** @throws {never} */
+  export function randomBytesNode(length: number): Uint8Array {
+    return new Uint8Array(crypto.randomBytes(length))
   }
 }
 
@@ -249,11 +243,9 @@ import {
   aesGcmSealNode,
   didKeyFromEd25519Raw,
   ed25519RawFromDidKey,
-  fromBase64UrlNode,
   generateKeypairNode,
   randomBytesNode,
   signEd25519Node,
-  toBase64UrlNode,
   unwrapKeyForX25519Recipient,
   verifyDidSignatureNode,
   wrapKeyForX25519Recipient,
@@ -263,9 +255,7 @@ export {
   aesGcmOpenNode,
   aesGcmSealNode,
   didKeyFromEd25519Raw,
-  fromBase64UrlNode,
   randomBytesNode,
-  toBase64UrlNode,
   unwrapKeyForX25519Recipient,
   wrapKeyForX25519Recipient,
 }
@@ -285,7 +275,7 @@ export effect function generateDeviceIdentity(platform: DevicePlatform): DeviceK
     catch: (cause) =>
       new CryptoError({
         operation: "generateDeviceIdentity",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }
@@ -296,7 +286,7 @@ export effect function decodeDidKeyEd25519(did: string): Uint8Array!CryptoError 
     catch: (cause) =>
       new CryptoError({
         operation: "decodeDidKeyEd25519",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }
@@ -307,7 +297,7 @@ export effect function signDidBytes(identity: DeviceKeypair, payload: Uint8Array
     catch: (cause) =>
       new CryptoError({
         operation: "signDidBytes",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }
@@ -322,7 +312,7 @@ export effect function verifyDidSignature(
     catch: (cause) =>
       new CryptoError({
         operation: "verifyDidSignature",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }

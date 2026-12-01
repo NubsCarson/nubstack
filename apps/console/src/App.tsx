@@ -1,4 +1,4 @@
-import { Alert, Button, Card, cn } from "@repo/ui";
+import { Alert, Button, Card, cn, focusRing } from "@repo/ui";
 import { useState } from "react";
 import { AgentLauncherBar } from "./components/AgentLauncherBar.tsx";
 import { AirgapPanel } from "./components/AirgapPanel.tsx";
@@ -6,6 +6,7 @@ import { BentoShowcase } from "./components/BentoShowcase.tsx";
 import { CopyButton } from "./components/CopyButton.tsx";
 import { DispatchPanel } from "./components/DispatchPanel.tsx";
 import { ProjectionPanel } from "./components/ProjectionPanel.tsx";
+import { BrandMark, POSTURE_INDICATOR } from "./components/shared.tsx";
 import { VaultPanel } from "./components/VaultPanel.tsx";
 import {
   defaultConsoleRuntime,
@@ -17,12 +18,6 @@ import type { ManagedRuntime } from "effect";
 import type { ConsoleSearchResult, ConsoleServices, ConsoleSnapshot } from "./runtime.vibe";
 
 type ConsoleTab = "airgap" | "vault" | "dispatch" | "projection";
-
-export interface AppProps {
-  readonly runtime?: ManagedRuntime.ManagedRuntime<ConsoleServices, never>;
-  readonly nodeOrigin?: string;
-  readonly initialPath?: string;
-}
 
 function defaultOrigin(): string {
   if (typeof window !== "undefined" && window.location?.origin && window.location.origin !== "null") {
@@ -124,14 +119,9 @@ function LiveConsoleMain({
   const pendingTaskCount = snapshot.dispatch.tasks.filter((t) => t.status === "PendingApproval").length;
   const draftedCapsuleCount = snapshot.projection.capsules.filter((c) => c.status === "Drafted").length;
 
-  const postureIndicator =
-    snapshot.policy.posture === "Paranoid"
-      ? "bg-foreground"
-      : snapshot.policy.posture === "OpenVault"
-        ? "bg-warn"
-        : "bg-ok";
+  const postureIndicator = POSTURE_INDICATOR[snapshot.policy.posture];
 
-  const tabs: readonly { readonly id: ConsoleTab; readonly label: string; readonly count?: number }[] = [
+  const tabs: readonly { readonly id: ConsoleTab; readonly label: string; readonly count: number }[] = [
     { id: "airgap", label: "Airgap & Policy", count: pendingGrantCount },
     { id: "vault", label: "Files & Search", count: totalItems },
     { id: "dispatch", label: "Dispatch & Runners", count: pendingTaskCount },
@@ -225,7 +215,7 @@ function LiveConsoleMain({
                 onClick={() => setActiveTab(tab.id)}
               >
                 <span>{tab.label}</span>
-                {tab.count !== undefined && tab.count > 0 ? (
+                {tab.count > 0 ? (
                   <span className="rounded-sm bg-background/20 px-1.5 font-mono text-xs">
                     {tab.count.toLocaleString()}
                   </span>
@@ -253,7 +243,15 @@ function LiveConsoleMain({
   );
 }
 
-export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigin(), initialPath }: AppProps) {
+export function App({
+  runtime = defaultConsoleRuntime,
+  nodeOrigin = defaultOrigin(),
+  initialPath,
+}: {
+  readonly runtime?: ManagedRuntime.ManagedRuntime<ConsoleServices, never>;
+  readonly nodeOrigin?: string;
+  readonly initialPath?: string;
+}) {
   const onConsolePage = isConsoleRoute(readCurrentPath(initialPath));
   const { snapshot, connectionState, searchResult, isSearching, actions } = useConsole(
     runtime,
@@ -271,18 +269,9 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
           <a
             href="/"
             aria-label="nubstack Home"
-            className="flex items-center gap-3 rounded-lg transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={cn("flex items-center gap-3 rounded-lg transition-opacity hover:opacity-85", focusRing)}
           >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 32 32"
-              className="size-7 shrink-0 rounded-lg border border-border bg-secondary text-foreground"
-            >
-              <path
-                d="M9 7V25H13.5V15C13.5 13.5 14.5 12.5 16 12.5C17.5 12.5 18.5 13.5 18.5 15V25H23V14C23 10 20.5 8 17.5 8C15.5 8 14 8.8 12.5 10.5V7H9Z"
-                fill="currentColor"
-              />
-            </svg>
+            <BrandMark className="size-7 shrink-0 rounded-lg border border-border bg-secondary text-foreground" />
             <span className="font-mono text-sm font-bold tracking-tight">
               <span className="text-muted-foreground">&lt;</span>
               <span className="text-foreground">nubstack</span>

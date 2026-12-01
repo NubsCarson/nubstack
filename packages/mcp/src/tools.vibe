@@ -270,29 +270,27 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
   },
 ]
 
-export function toSdkTools(): readonly Tool[] {
-  return MCP_TOOL_DEFINITIONS.map((tool) => ({
-    name: tool.name,
-    description: tool.description,
-    inputSchema: tool.inputSchema as Tool["inputSchema"],
-  }))
-}
+export const MCP_SDK_TOOLS: readonly Tool[] = MCP_TOOL_DEFINITIONS.map((tool) => ({
+  name: tool.name,
+  description: tool.description,
+  inputSchema: tool.inputSchema as Tool["inputSchema"],
+}))
+
+const COMPILED_TOOL_VALIDATORS = new Map<McpToolName, (input: unknown) => ValidationOutcome>(
+  MCP_TOOL_DEFINITIONS.map((tool) => [tool.name, compileStrictSchema(tool.inputSchema)]),
+)
 
 export function isMcpToolName(name: string): name is McpToolName {
-  return MCP_TOOL_DEFINITIONS.some((t) => t.name === name)
+  return COMPILED_TOOL_VALIDATORS.has(name as McpToolName)
 }
 
 export effect function validateToolArguments(
   name: McpToolName,
   args: unknown,
 ): ValidationOutcome!! {
-  const def = MCP_TOOL_DEFINITIONS.find((t) => t.name === name)
-  if (!def) {
-    return { ok: false, errors: [`Unknown tool: ${name}`] }
-  }
-  const compiled = Effect.try(() => compileStrictSchema(def.inputSchema)) catch () => undefined
+  const compiled = COMPILED_TOOL_VALIDATORS.get(name)
   if (!compiled) {
-    return { ok: false, errors: [`Failed to compile schema for ${name}`] }
+    return { ok: false, errors: [`Unknown tool: ${name}`] }
   }
   return Effect.try(() => compiled(args)) catch () => ({ ok: false, errors: ["Validation runtime error"] })
 }

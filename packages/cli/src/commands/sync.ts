@@ -6,6 +6,7 @@ import {
   toPublicDeviceKey,
   type DeltaOperation,
   type PublicDeviceKey,
+  type SyncTransport,
 } from "@nubstack/sync";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
@@ -15,44 +16,18 @@ import {
   mapCliPlatform,
   readStoredEnvelopes,
   resolveDataDir,
+  waitForShutdownSignal,
   withVaultStore,
   writeNodeMetadata,
   type NodeMetadata,
 } from "../vault-context.ts";
 
-export interface SyncPassResult {
-  readonly relayId: string;
-  readonly relayUrl: string;
-  readonly sealedSha256?: string;
-  readonly pushed: readonly string[];
-  readonly received: readonly string[];
-  readonly mergedCount: number;
-  readonly snapshotNotes: number;
-}
-
-export async function runSyncPass(
+async function pushStoredEnvelopes(
   store: VaultStoreHandle,
   dataDir: string,
-  meta: NodeMetadata,
-  relayUrl: string,
-  relayId = "primary-relay",
-  deltaOps?: readonly DeltaOperation[],
-): Promise<SyncPassResult> {
-  const node = await Effect.runPromise(
-    createSyncNode({
-      vaultId: meta.vaultId,
-      identity: meta.identity,
-      machine: store.syncMachine,
-      knownPeers: meta.knownPeers,
-    }),
-  );
-  let sealedSha256: string | undefined;
-  if (deltaOps !== undefined && deltaOps.length > 0) {
-    const sealed = await Effect.runPromise(node.stageAndSealDelta(deltaOps));
-    appendStoredEnvelope(dataDir, sealed.envelope);
-    sealedSha256 = sealed.envelope.sha256;
-  }
-  const transport = createHttpBlindRelayTransport({ relayId, baseUrl: relayUrl });
+  transport: SyncTransport,
+  relayId: string,
+): Promise<readonly string[]> {
   const envelopes = readStoredEnvelopes(dataDir);
   const pushed: string[] = [];
   for (const env of envelopes) {
@@ -69,6 +44,41 @@ export async function runSyncPass(
     }
     pushed.push(env.sha256);
   }
+  return pushed;
+}
+
+export async function runSyncPass(
+  store: VaultStoreHandle,
+  dataDir: string,
+  meta: NodeMetadata,
+  relayUrl: string,
+  relayId: string,
+  deltaOps?: readonly DeltaOperation[],
+): Promise<{
+  readonly relayId: string;
+  readonly relayUrl: string;
+  readonly sealedSha256?: string;
+  readonly pushed: readonly string[];
+  readonly received: readonly string[];
+  readonly mergedCount: number;
+  readonly snapshotNotes: number;
+}> {
+  const node = await Effect.runPromise(
+    createSyncNode({
+      vaultId: meta.vaultId,
+      identity: meta.identity,
+      machine: store.syncMachine,
+      knownPeers: meta.knownPeers,
+    }),
+  );
+  let sealedSha256: string | undefined;
+  if (deltaOps !== undefined && deltaOps.length > 0) {
+    const sealed = await Effect.runPromise(node.stageAndSealDelta(deltaOps));
+    appendStoredEnvelope(dataDir, sealed.envelope);
+    sealedSha256 = sealed.envelope.sha256;
+  }
+  const transport = createHttpBlindRelayTransport({ relayId, baseUrl: relayUrl });
+  const pushed = await pushStoredEnvelopes(store, dataDir, transport, relayId);
   const pulled = await Effect.runPromise(node.pullFromRelay(transport));
   const snapshot = await Effect.runPromise(node.getMergedSnapshot());
   return {
@@ -138,15 +148,7 @@ export const syncCommand = defineCommand({
         };
       }
       ctx.io.writeOut(`nubstack blind E2EE relay listening on ${handle.url}\n`);
-      await new Promise<void>((resolve) => {
-        const onSignal = () => {
-          process.off("SIGINT", onSignal);
-          process.off("SIGTERM", onSignal);
-          resolve();
-        };
-        process.on("SIGINT", onSignal);
-        process.on("SIGTERM", onSignal);
-      });
+      await waitForShutdownSignal();
       await Effect.runPromise(handle.close());
       return { ok: true, data: { relayId: handle.relayId, stopped: true } };
     }
@@ -258,22 +260,7 @@ export const syncCommand = defineCommand({
           const transport = createHttpBlindRelayTransport({ relayId, baseUrl: relayUrl });
 
           if (action === "push") {
-            const envelopes = readStoredEnvelopes(dataDir);
-            const pushed: string[] = [];
-            for (const env of envelopes) {
-              const res = await Effect.runPromise(transport.putCapsule(env));
-              const state = await Effect.runPromise(store.syncMachine.get());
-              const cap = state.capsules.find((c) => c.sha256 === env.sha256);
-              if (cap && !cap.relaysPushed.includes(relayId)) {
-                await Effect.runPromise(store.syncMachine.send({ type: "pushCapsuleToRelay", sha256: env.sha256, relayId }));
-              }
-              const afterPush = await Effect.runPromise(store.syncMachine.get());
-              const capAfter = afterPush.capsules.find((c) => c.sha256 === env.sha256);
-              if (res.acked && capAfter && !capAfter.relaysAcked.includes(relayId)) {
-                await Effect.runPromise(store.syncMachine.send({ type: "ackCapsuleFromRelay", sha256: env.sha256, relayId }));
-              }
-              pushed.push(env.sha256);
-            }
+            const pushed = await pushStoredEnvelopes(store, dataDir, transport, relayId);
             return {
               ok: true,
               data: { relayId, relayUrl, pushedCount: pushed.length, pushed },

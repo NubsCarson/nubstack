@@ -8,10 +8,10 @@ import {
   attestProjectionText,
   base64Decode,
   base64Encode,
+  base64UrlEncode,
   containsSecretText,
   readVaultCursor,
   scrubSecrets,
-  sha256Bytes,
   sha256Hex,
   slugify,
   utf8Decode,
@@ -28,14 +28,15 @@ describe('Core shared pure primitives (spec/core/index.md, "Story: Align vault s
       sha256Hex("abc"),
       "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
     )
-    assert.strictEqual(sha256Bytes([0x61, 0x62, 0x63]), sha256Hex("abc"))
+    assert.strictEqual(sha256Hex([0x61, 0x62, 0x63]), sha256Hex("abc"))
 
-    const sampleText = "Nub Stack · 日本語 🚀"
+    const sampleText = "nubstack · 日本語 🚀"
     const encoded = utf8Encode(sampleText)
     assert.strictEqual(utf8Decode(encoded), sampleText)
 
     const binary = new Uint8Array([0x00, 0x01, 0x7f, 0x80, 0xfe, 0xff, 0x42])
     assert.deepStrictEqual(Array.from(base64Decode(base64Encode(binary))), Array.from(binary))
+    assert.deepStrictEqual(Array.from(base64Decode(base64UrlEncode(binary))), Array.from(binary))
 
     assert.strictEqual(slugify("  Shaw's Vault Notes!! "), "shaw-s-vault-notes")
     assert.strictEqual(slugify("!!!", "unknown"), "unknown")
@@ -62,9 +63,10 @@ describe('Core shared pure primitives (spec/core/index.md, "Story: Align vault s
     assert.strictEqual(scrubbed.text.includes("mysecretpass"), false)
     assert.strictEqual(containsSecretText(dirty), true)
     assert.strictEqual(containsSecretText("Enjoys local-first TypeScript systems and bouldering."), false)
+    assert.strictEqual(containsSecretText("class sk-button { password: string; }"), false)
 
     assert.deepStrictEqual(
-      attestProjectionText("Enjoys distributed systems, hiking, and building personal NAS tools."),
+      attestProjectionText("Available after 2026-12-01 for distributed systems and hiking."),
       {
         containsRawMessages: false,
         containsThirdPartyHandles: false,

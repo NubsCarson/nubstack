@@ -1,9 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
-import { slugify, type Vault } from "@nubstack/core";
+import { formatBlobPreview, slugify, type Vault } from "@nubstack/core";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, withVaultStore } from "../vault-context.ts";
+import { ensureLocalOwner, resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 function guessMime(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -66,14 +66,9 @@ export const fileCommand = defineCommand({
           const logicalPath = flags["logical-path"] ?? path.basename(resolved);
           const space = (flags.space ?? "Files") as Vault.VaultSpace;
           const blob = await Effect.runPromise(store.putBlob({ bytes: rawBytes, mimeKind, logicalPath }));
-          const owner = await Effect.runPromise(store.getPerson("local-owner"));
-          if (!owner) {
-            await Effect.runPromise(store.addPerson({ personId: "local-owner", displayName: "Owner" }));
-          }
+          await ensureLocalOwner(store);
           const cursor = (await Effect.runPromise(store.getCursor("file-drop"))) + 1;
-          const bodyText = mimeKind.startsWith("text/") || mimeKind === "application/json"
-            ? Buffer.from(rawBytes).toString("utf8")
-            : `[binary ${mimeKind} ${String(rawBytes.length)} bytes]`;
+          const bodyText = formatBlobPreview(mimeKind, rawBytes);
           const item = await Effect.runPromise(
             store.ingestItem({
               itemId: `file-${blob.sha256.slice(0, 16)}`,

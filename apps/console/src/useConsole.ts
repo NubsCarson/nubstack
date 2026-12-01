@@ -311,7 +311,7 @@ export function useConsole(
         store.dispatch({ action: "configureMasterKey", payload: { keyId, secretKey } }),
       runQuery: (grantId, queryText, humanConfirmed) =>
         store.dispatch({ action: "runQuery", payload: { grantId, queryText, humanConfirmed } }),
-      searchVault: (queryText, source) => store.searchVault(queryText, source),
+      searchVault: store.searchVault,
       dropFile: (input) => store.dispatch({ action: "dropFile", payload: input }),
       mergePerson: (sourcePersonId, targetPersonId) =>
         store.dispatch({ action: "mergePerson", payload: { sourcePersonId, targetPersonId } }),

@@ -1,14 +1,11 @@
 import { CoreSpec, Policy } from "@nubstack/core";
-import { generateMasterKey } from "@nubstack/storage";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import {
+  configureAndPersistMasterKey,
   parseVaultPosture,
-  readNodeMetadata,
   resolveDataDir,
   withVaultStore,
-  writeNodeMetadata,
-  writePersistedMasterKey,
 } from "../vault-context.ts";
 
 export const postureCommand = defineCommand({
@@ -45,13 +42,7 @@ export const postureCommand = defineCommand({
         }
         case "configure-key": {
           const keyId = flags["key-id"] ?? `mk-${String(Date.now())}`;
-          const masterKeyHex = flags["master-key"] ?? (await Effect.runPromise(generateMasterKey()));
-          const configured = await Effect.runPromise(store.configureMasterKey(keyId, masterKeyHex));
-          writePersistedMasterKey(dataDir, configured.masterKeyHex);
-          const meta = readNodeMetadata(dataDir);
-          if (meta) {
-            writeNodeMetadata(dataDir, { ...meta, masterKeyId: configured.keyId });
-          }
+          const configured = await configureAndPersistMasterKey(store, dataDir, keyId, flags["master-key"]);
           return {
             ok: true,
             data: {

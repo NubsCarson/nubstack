@@ -1,5 +1,5 @@
 // spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
-import { sha256Hex, utf8Decode, utf8Encode } from "@nubstack/core"
+import { sha256Hex, toErrorMessage, utf8Decode, utf8Encode } from "@nubstack/core"
 import { type HlcStamp } from "../gen/sync.effect.vibe"
 import { CapsuleError, CryptoError } from "./errors.vibe"
 import {
@@ -9,6 +9,7 @@ import {
   aesGcmSealNode,
   randomBytesNode,
   signDidBytes,
+  toPublicDeviceKey,
   unwrapKeyForX25519Recipient,
   verifyDidSignature,
   wrapKeyForX25519Recipient,
@@ -210,12 +211,7 @@ export effect function sealDeltaCapsule(
     })
   }
   const uniqueRecipients = new Map<string, PublicDeviceKey>()
-  uniqueRecipients.set(author.did, {
-    did: author.did,
-    platform: author.platform,
-    ed25519PublicKeyHex: author.ed25519PublicKeyHex,
-    x25519PublicKeyHex: author.x25519PublicKeyHex,
-  })
+  uniqueRecipients.set(author.did, toPublicDeviceKey(author))
   for (const peer of recipients) {
     uniqueRecipients.set(peer.did, peer)
   }
@@ -226,7 +222,7 @@ export effect function sealDeltaCapsule(
     catch: (cause) =>
       new CryptoError({
         operation: "sealDeltaCapsule",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
   const wrappedRecipients: RecipientKeyWrap[] = []
@@ -236,7 +232,7 @@ export effect function sealDeltaCapsule(
       catch: (cause) =>
         new CryptoError({
           operation: "wrapRecipientKey",
-          detail: cause instanceof Error ? cause.message : String(cause),
+          detail: toErrorMessage(cause),
         }),
     })
     wrappedRecipients.push(wrapped)
@@ -308,7 +304,7 @@ export effect function openDeltaCapsule(
     catch: (cause) =>
       new CryptoError({
         operation: "unwrapRecipientKey",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
   const aad = `${envelope.authorDid}:${envelope.hlc.wallTime}:${envelope.hlc.logical}`
@@ -317,18 +313,43 @@ export effect function openDeltaCapsule(
     catch: (cause) =>
       new CryptoError({
         operation: "openDeltaCapsule",
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
-  const parsed = try Effect.try({
-    try: () => JSON.parse(utf8Decode(plainBytes)) as CapsulePlaintext,
+  const parsedUnknown = try Effect.try({
+    try: () => JSON.parse(utf8Decode(plainBytes)) as unknown,
     catch: () => new CapsuleError({ reason: "corrupt_plaintext", detail: "Decrypted capsule JSON is malformed" }),
   })
-  if (parsed.authorDid !== envelope.authorDid) {
+  if (typeof parsedUnknown !== "object" || parsedUnknown === null || Array.isArray(parsedUnknown)) {
+    throw new CapsuleError({ reason: "corrupt_plaintext", detail: "Decrypted capsule payload must be an object" })
+  }
+  const obj = parsedUnknown as Record<string, unknown>
+  const rawHlc = obj["hlc"]
+  if (
+    typeof obj["vaultId"] !== "string" ||
+    obj["vaultId"] === "" ||
+    typeof obj["authorDid"] !== "string" ||
+    typeof rawHlc !== "object" ||
+    rawHlc === null ||
+    !Array.isArray(obj["operations"])
+  ) {
+    throw new CapsuleError({ reason: "corrupt_plaintext", detail: "Decrypted capsule payload missing required fields" })
+  }
+  const hlc = rawHlc as Record<string, unknown>
+  if (
+    hlc["wallTime"] !== envelope.hlc.wallTime ||
+    hlc["logical"] !== envelope.hlc.logical
+  ) {
+    throw new CapsuleError({
+      reason: "corrupt_plaintext",
+      detail: "Decrypted payload HLC does not match envelope HLC",
+    })
+  }
+  if (obj["authorDid"] !== envelope.authorDid) {
     throw new CapsuleError({
       reason: "author_mismatch",
       detail: "Decrypted payload authorDid does not match envelope authorDid",
     })
   }
-  return parsed
+  return parsedUnknown as CapsulePlaintext
 }

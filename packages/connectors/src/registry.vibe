@@ -3,6 +3,7 @@ import {
   NUBSTACK_VERSION,
   Vault,
   readVaultCursor,
+  scrubSecrets,
   slugify,
 } from "@nubstack/core"
 
@@ -103,7 +104,6 @@ module node {
   export function collectFilesByExtension(
     inputPaths: readonly string[],
     allowedExtensions: readonly string[],
-    minMtimeMs?: number,
   ): {
     readonly existingPaths: number
     readonly entries: readonly {
@@ -114,7 +114,7 @@ module node {
       readonly mtimeMs: number
     }[]
   } {
-    const walked = walkFilesByExtension(inputPaths, allowedExtensions, minMtimeMs)
+    const walked = walkFilesByExtension(inputPaths, allowedExtensions)
     const entries: {
       readonly filePath: string
       readonly logicalPath: string
@@ -139,8 +139,8 @@ module node {
   export function forEachFileLine(
     filePath: string,
     onLine: (line: string, lineNumber: number) => void,
-    maxLineBytes = 4_194_304,
   ): void {
+    const maxLineBytes = 4_194_304
     let fd: number
     try {
       fd = fs.openSync(filePath, "r")
@@ -180,13 +180,14 @@ module node {
       for (;;) {
         const bytesRead = fs.readSync(fd, chunkBuf, 0, chunkBuf.length, null)
         if (bytesRead <= 0) break
+        const slice = chunkBuf.subarray(0, bytesRead)
         let offset = 0
         while (offset < bytesRead) {
-          const nl = chunkBuf.indexOf(10, offset)
-          if (nl !== -1 && nl < bytesRead) {
+          const nl = slice.indexOf(10, offset)
+          if (nl !== -1) {
             const segLen = nl - offset
             if (!oversized && lineBytes + segLen <= maxLineBytes) {
-              emitLine(chunkBuf.subarray(offset, nl))
+              emitLine(slice.subarray(offset, nl))
             } else {
               oversized = true
               emitLine()
@@ -200,7 +201,7 @@ module node {
                 parts = []
                 lineBytes = 0
               } else if (segLen > 0) {
-                parts.push(Buffer.from(chunkBuf.subarray(offset, bytesRead)))
+                parts.push(Buffer.from(slice.subarray(offset, bytesRead)))
                 lineBytes += segLen
               }
             }
@@ -525,17 +526,93 @@ export function resolvePersonIdentity(
   }
 }
 
+export function resolveIngestParams(
+  manifest: ConnectorManifest,
+  sourceIdOverride: string | undefined,
+  context: IngestContext | undefined,
+): {
+  readonly sourceId: string
+  readonly previousCursor: number
+  readonly shouldScrub: boolean
+  readonly selfPersonId: string
+  readonly selfDisplayName: string
+} {
+  return {
+    sourceId: sourceIdOverride ?? manifest.id,
+    previousCursor: context?.cursor ?? 0,
+    shouldScrub: context?.scrubSecrets ?? true,
+    selfPersonId: context?.selfPersonId ?? DEFAULT_SELF_PERSON_ID,
+    selfDisplayName: context?.selfDisplayName ?? DEFAULT_SELF_DISPLAY_NAME,
+  }
+}
+
+export function maybeScrubSecrets(
+  text: string,
+  shouldScrub: boolean,
+): { readonly text: string; readonly redactedCount: number } {
+  return shouldScrub ? scrubSecrets(text) : { text, redactedCount: 0 }
+}
+
+export function toMicrosecondSeq(timestampMs: number, tieBreaker = 0): number {
+  return Math.max(1, timestampMs * 1000 + (tieBreaker % 1000))
+}
+
+export function cursorLookbackMtimeMs(previousCursor: number): number | undefined {
+  return previousCursor > 0 ? Math.max(1, Math.floor(previousCursor / 1000) - 86_400_000) : undefined
+}
+
+export function createPersonCollector(
+  selfPersonId: string,
+  selfDisplayName: string,
+  contactNames?: Record<string, string>,
+): {
+  recordSelf(): string
+  recordPeer(namespace: string, rawHandle: string, displayNameHint: string): {
+    readonly personId: string
+    readonly displayName: string
+  }
+  readonly people: () => readonly NormalizedPerson[]
+  readonly identities: () => readonly NormalizedIdentity[]
+} {
+  const peopleById = new Map<string, NormalizedPerson>()
+  const identityByKey = new Map<string, NormalizedIdentity>()
+  return {
+    recordSelf(): string {
+      if (!peopleById.has(selfPersonId)) {
+        peopleById.set(selfPersonId, {
+          personId: selfPersonId,
+          displayName: selfDisplayName,
+          isSelf: true,
+        })
+      }
+      return selfPersonId
+    },
+    recordPeer(namespace: string, rawHandle: string, displayNameHint: string) {
+      const resolved = resolvePersonIdentity(namespace, rawHandle, displayNameHint, contactNames)
+      if (!peopleById.has(resolved.person.personId)) {
+        peopleById.set(resolved.person.personId, resolved.person)
+      }
+      const idKey = `${resolved.identity.namespace}:${resolved.identity.handle}:${resolved.identity.personId}`
+      if (!identityByKey.has(idKey)) {
+        identityByKey.set(idKey, resolved.identity)
+      }
+      return { personId: resolved.person.personId, displayName: resolved.person.displayName }
+    },
+    people: () => [...peopleById.values()],
+    identities: () => [...identityByKey.values()],
+  }
+}
+
 export function emptySkippedBatch(
-  connectorId: string,
-  kind: ConnectorKind,
+  manifest: ConnectorManifest,
   sourceId: string,
   previousCursor: number,
   skipReason: string,
 ): NormalizedIngestBatch {
   return {
     sourceId,
-    connectorId,
-    kind,
+    connectorId: manifest.id,
+    kind: manifest.kind,
     previousCursor,
     nextCursor: previousCursor,
     skipped: true,
@@ -544,6 +621,15 @@ export function emptySkippedBatch(
     people: [],
     identities: [],
     items: [],
+  }
+}
+
+export function toKnowledgeEntry(manifest: ConnectorManifest): ConnectorKnowledgeEntry {
+  return {
+    id: manifest.id,
+    kind: manifest.kind,
+    manifest,
+    knowledgeMarkdown: renderKnowledgeMarkdown(manifest),
   }
 }
 
@@ -594,10 +680,12 @@ export effect function assertReadOnlyCapabilities(
   return validated
 }
 
-export effect function validateAndApplyBatch(
+effect function planVaultBatchEvents(
   state: Vault.VaultState,
   batch: NormalizedIngestBatch,
-): Vault.VaultState!(CursorRegressionError | VaultValidationError) {
+): { readonly next: Vault.VaultState; readonly events: readonly Vault.Event[] }!(
+  CursorRegressionError | VaultValidationError
+) {
   if (batch.sourceId.length === 0) {
     throw new VaultValidationError({ sourceId: batch.sourceId, reason: "sourceId must be non-empty" })
   }
@@ -610,6 +698,7 @@ export effect function validateAndApplyBatch(
     })
   }
   let next = state
+  const events: Vault.Event[] = []
   for (const blob of batch.blobs) {
     if (!Vault.canPutBlob(next, blob.sha256, blob.byteSize, blob.mimeKind)) {
       throw new VaultValidationError({
@@ -618,6 +707,12 @@ export effect function validateAndApplyBatch(
       })
     }
     next = Vault.putBlob(next, blob.sha256, blob.byteSize, blob.mimeKind)
+    events.push({
+      type: "putBlob",
+      sha256: blob.sha256,
+      byteSize: blob.byteSize,
+      mimeKind: blob.mimeKind,
+    })
   }
   for (const person of batch.people) {
     if (next.retiredPeople.includes(person.personId)) {
@@ -628,14 +723,22 @@ export effect function validateAndApplyBatch(
     }
     if (Vault.canAddPerson(next, person.personId)) {
       next = Vault.addPerson(next, person.personId)
+      events.push({ type: "addPerson", personId: person.personId })
     }
   }
   for (const identity of batch.identities) {
     if (Vault.canAddPerson(next, identity.personId)) {
       next = Vault.addPerson(next, identity.personId)
+      events.push({ type: "addPerson", personId: identity.personId })
     }
     if (Vault.canLinkIdentity(next, identity.namespace, identity.handle, identity.personId)) {
       next = Vault.linkIdentity(next, identity.namespace, identity.handle, identity.personId)
+      events.push({
+        type: "linkIdentity",
+        namespace: identity.namespace,
+        handle: identity.handle,
+        personId: identity.personId,
+      })
     }
   }
   const orderedItems = [...batch.items].sort((a, b) => a.sourceSeq - b.sourceSeq)
@@ -648,6 +751,7 @@ export effect function validateAndApplyBatch(
     }
     if (item.authorPersonId.length > 0 && Vault.canAddPerson(next, item.authorPersonId)) {
       next = Vault.addPerson(next, item.authorPersonId)
+      events.push({ type: "addPerson", personId: item.authorPersonId })
     }
     const itemCursor = readVaultCursor(next.cursors, item.sourceId)
     if (!next.ingestedKeys.includes(item.itemId) && item.sourceSeq < itemCursor) {
@@ -686,81 +790,7 @@ export effect function validateAndApplyBatch(
       item.blobSha256,
       item.authorPersonId,
     )
-  }
-  const postCursor = readVaultCursor(next.cursors, batch.sourceId)
-  if (batch.nextCursor > 0 && batch.nextCursor >= postCursor) {
-    if (!Vault.canAdvanceCursor(next, batch.sourceId, batch.nextCursor)) {
-      throw new VaultValidationError({
-        sourceId: batch.sourceId,
-        reason: `cannot advance cursor to ${String(batch.nextCursor)}`,
-      })
-    }
-    next = Vault.advanceCursor(next, batch.sourceId, batch.nextCursor)
-  }
-  if (!Vault.alwaysIngestionIsReadOnly(next) || !Vault.inv(next)) {
-    throw new VaultValidationError({
-      sourceId: batch.sourceId,
-      reason: "vault invariant violated after batch ingestion",
-    })
-  }
-  return next
-}
-
-export effect function ingestBatchIntoVaultMachine(
-  batch: NormalizedIngestBatch,
-): Vault.VaultState!(CursorRegressionError | VaultValidationError | Vault.Rejected)!Vault.Machine {
-  if (batch.sourceId.length === 0) {
-    throw new VaultValidationError({ sourceId: batch.sourceId, reason: "sourceId must be non-empty" })
-  }
-  const machine = try Vault.Machine
-  const start = try machine.get()
-  const currentCursor = readVaultCursor(start.cursors, batch.sourceId)
-  if (batch.nextCursor < currentCursor) {
-    throw new CursorRegressionError({
-      sourceId: batch.sourceId,
-      currentCursor,
-      attemptedCursor: batch.nextCursor,
-    })
-  }
-  let state = start
-  for (const blob of batch.blobs) {
-    if (!Vault.canPutBlob(state, blob.sha256, blob.byteSize, blob.mimeKind)) {
-      throw new VaultValidationError({
-        sourceId: batch.sourceId,
-        reason: `invalid blob ${blob.sha256}`,
-      })
-    }
-    state = try machine.send({
-      type: "putBlob",
-      sha256: blob.sha256,
-      byteSize: blob.byteSize,
-      mimeKind: blob.mimeKind,
-    })
-  }
-  for (const person of batch.people) {
-    if (Vault.canAddPerson(state, person.personId)) {
-      state = try machine.send({ type: "addPerson", personId: person.personId })
-    }
-  }
-  for (const identity of batch.identities) {
-    if (Vault.canAddPerson(state, identity.personId)) {
-      state = try machine.send({ type: "addPerson", personId: identity.personId })
-    }
-    if (Vault.canLinkIdentity(state, identity.namespace, identity.handle, identity.personId)) {
-      state = try machine.send({
-        type: "linkIdentity",
-        namespace: identity.namespace,
-        handle: identity.handle,
-        personId: identity.personId,
-      })
-    }
-  }
-  const orderedItems = [...batch.items].sort((a, b) => a.sourceSeq - b.sourceSeq)
-  for (const item of orderedItems) {
-    if (item.authorPersonId.length > 0 && Vault.canAddPerson(state, item.authorPersonId)) {
-      try machine.send({ type: "addPerson", personId: item.authorPersonId })
-    }
-    state = try machine.send({
+    events.push({
       type: "ingestItem",
       itemId: item.itemId,
       threadId: item.threadId,
@@ -772,13 +802,46 @@ export effect function ingestBatchIntoVaultMachine(
       authorPersonId: item.authorPersonId,
     })
   }
-  const postCursor = readVaultCursor(state.cursors, batch.sourceId)
+  const postCursor = readVaultCursor(next.cursors, batch.sourceId)
   if (batch.nextCursor > 0 && batch.nextCursor >= postCursor) {
-    state = try machine.send({
+    if (!Vault.canAdvanceCursor(next, batch.sourceId, batch.nextCursor)) {
+      throw new VaultValidationError({
+        sourceId: batch.sourceId,
+        reason: `cannot advance cursor to ${String(batch.nextCursor)}`,
+      })
+    }
+    next = Vault.advanceCursor(next, batch.sourceId, batch.nextCursor)
+    events.push({
       type: "advanceCursor",
       sourceId: batch.sourceId,
       nextSeq: batch.nextCursor,
     })
+  }
+  if (!Vault.alwaysIngestionIsReadOnly(next) || !Vault.inv(next)) {
+    throw new VaultValidationError({
+      sourceId: batch.sourceId,
+      reason: "vault invariant violated after batch ingestion",
+    })
+  }
+  return { next, events }
+}
+
+export effect function validateAndApplyBatch(
+  state: Vault.VaultState,
+  batch: NormalizedIngestBatch,
+): Vault.VaultState!(CursorRegressionError | VaultValidationError) {
+  return (try planVaultBatchEvents(state, batch)).next
+}
+
+export effect function ingestBatchIntoVaultMachine(
+  batch: NormalizedIngestBatch,
+): Vault.VaultState!(CursorRegressionError | VaultValidationError | Vault.Rejected)!Vault.Machine {
+  const machine = try Vault.Machine
+  const start = try machine.get()
+  const { events } = try planVaultBatchEvents(start, batch)
+  let state = start
+  for (const event of events) {
+    state = try machine.send(event)
   }
   return state
 }
@@ -790,7 +853,7 @@ export function createConnectorManifest(params: {
   readonly platforms: readonly ConnectorPlatform[]
   readonly defaultSpace: Vault.VaultSpace
   readonly defaultItemKind: Vault.ItemKind
-  readonly knowledge: ConnectorKnowledge
+  readonly knowledge: Omit<ConnectorKnowledge, "format">
 }): ConnectorManifest {
   return {
     id: params.id,
@@ -802,7 +865,7 @@ export function createConnectorManifest(params: {
     platforms: params.platforms,
     defaultSpace: params.defaultSpace,
     defaultItemKind: params.defaultItemKind,
-    knowledge: params.knowledge,
+    knowledge: { format: "okf/1", ...params.knowledge },
   }
 }
 
@@ -827,12 +890,7 @@ function buildRegistryFromMap(entries: ReadonlyMap<string, ReadOnlyConnector>): 
     describeKnowledge() {
       const result: ConnectorKnowledgeEntry[] = []
       for (const connector of entries.values()) {
-        result.push({
-          id: connector.manifest.id,
-          kind: connector.manifest.kind,
-          manifest: connector.manifest,
-          knowledgeMarkdown: renderKnowledgeMarkdown(connector.manifest),
-        })
+        result.push(toKnowledgeEntry(connector.manifest))
       }
       return result
     },

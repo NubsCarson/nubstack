@@ -10,7 +10,6 @@ import {
   humanConfirmationLayer,
   type StoredBlob,
   type StoredDispatchPayload,
-  type StoredPersonProfile,
   type StoredProjectionDraft,
   type StoredVaultItem,
 } from "./backend.vibe"
@@ -81,7 +80,6 @@ function itemRecordToStoredVaultItem(item: ItemRecord): StoredVaultItem {
 export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaultBackend.Shape!! {
   const sidecarPath = `${store.layout.dataDir}/mcp-sidecar.json`
   const emptyItems: readonly StoredVaultItem[] = []
-  const emptyProfiles: readonly StoredPersonProfile[] = []
   const emptySidecarFallback = emptySidecar()
 
   return {
@@ -211,19 +209,8 @@ export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaul
         personId: person.personId,
         displayName: person.displayName,
         ...(person.notes !== "" ? { notes: person.notes } : {}),
+        ...(person.mergedInto !== "" ? { mergedInto: person.mergedInto } : {}),
       }
-    },
-
-    effect listPersonProfiles() {
-      const list = store.listPeople(false) catch () => []
-      if (list.length === 0) {
-        return emptyProfiles
-      }
-      return list.map((person) => ({
-        personId: person.personId,
-        displayName: person.displayName,
-        ...(person.notes !== "" ? { notes: person.notes } : {}),
-      }))
     },
 
     effect saveProjectionDraft(draft) {
@@ -239,11 +226,6 @@ export effect function makeStorageVaultBackend(store: VaultStoreHandle): McpVaul
     effect getProjectionDraft(capsuleId) {
       const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
       return current.projections[capsuleId]
-    },
-
-    effect listProjectionDrafts() {
-      const current = Effect.try(() => loadSidecar(sidecarPath)) catch () => emptySidecarFallback
-      return Object.values(current.projections)
     },
 
     effect saveDispatchPayload(payload) {

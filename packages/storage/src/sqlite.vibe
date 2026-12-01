@@ -73,7 +73,7 @@ module node {
     closed: boolean
   }
 
-  export interface LeasePayload {
+  interface LeasePayload {
     readonly ownerId: string
     readonly pid: number
     readonly hostname: string
@@ -672,36 +672,35 @@ module node {
 
   function buildFilterClauses(
     query: SearchQuery,
-    tableAlias: string,
   ): { readonly sql: string; readonly params: SQLInputValue[] } {
     const clauses: string[] = []
     const params: SQLInputValue[] = []
     if (query.spaces !== undefined && query.spaces.length > 0) {
-      clauses.push(`${tableAlias}.space IN (${query.spaces.map(() => "?").join(", ")})`)
+      clauses.push(`i.space IN (${query.spaces.map(() => "?").join(", ")})`)
       params.push(...query.spaces)
     }
     if (query.sources !== undefined && query.sources.length > 0) {
-      clauses.push(`${tableAlias}.source_id IN (${query.sources.map(() => "?").join(", ")})`)
+      clauses.push(`i.source_id IN (${query.sources.map(() => "?").join(", ")})`)
       params.push(...query.sources)
     }
     if (query.kinds !== undefined && query.kinds.length > 0) {
-      clauses.push(`${tableAlias}.kind IN (${query.kinds.map(() => "?").join(", ")})`)
+      clauses.push(`i.kind IN (${query.kinds.map(() => "?").join(", ")})`)
       params.push(...query.kinds)
     }
     if (query.authorPersonId !== undefined && query.authorPersonId !== "") {
-      clauses.push(`${tableAlias}.author_person_id = ?`)
+      clauses.push("i.author_person_id = ?")
       params.push(query.authorPersonId)
     }
     if (query.threadId !== undefined && query.threadId !== "") {
-      clauses.push(`${tableAlias}.thread_id = ?`)
+      clauses.push("i.thread_id = ?")
       params.push(query.threadId)
     }
     if (query.sinceMs !== undefined) {
-      clauses.push(`${tableAlias}.created_at >= ?`)
+      clauses.push("i.created_at >= ?")
       params.push(query.sinceMs)
     }
     if (query.untilMs !== undefined) {
-      clauses.push(`${tableAlias}.created_at <= ?`)
+      clauses.push("i.created_at <= ?")
       params.push(query.untilMs)
     }
     return {
@@ -718,7 +717,7 @@ module node {
   ): readonly SearchHit[] {
     const limit = Math.max(1, Math.min(query.limit ?? 25, 200))
     const ftsQuery = query.query !== undefined ? sanitizeFtsQuery(query.query) : ""
-    const filters = buildFilterClauses(query, "i")
+    const filters = buildFilterClauses(query)
     const hasVector = queryVector !== undefined && queryVector.length > 0
     const hybridWeight = query.hybridWeight ?? (ftsQuery !== "" && hasVector ? 0.5 : hasVector ? 1 : 0)
     const hitsById = new Map<string, { item: ItemRecord; bm25Score: number; vectorScore: number; snippet: string }>()
@@ -1153,14 +1152,13 @@ module node {
   }
 
   /** @throws {Error} */
-  export function listItemsByKindAndPathPrefix(
+  export function listNoteItemsByPathPrefix(
     handle: SqliteHandle,
-    kind: Vault.ItemKind,
     pathPrefix: string,
   ): readonly ItemRecord[] {
     const rows = handle.db
-      .prepare("SELECT * FROM items WHERE kind = ? AND logical_path LIKE ? ORDER BY created_at DESC")
-      .all(kind, `${pathPrefix}%`) as Record<string, unknown>[]
+      .prepare("SELECT * FROM items WHERE kind = 'NoteItem' AND logical_path LIKE ? ORDER BY created_at DESC")
+      .all(`${pathPrefix}%`) as Record<string, unknown>[]
     return rows.map(rowToItem)
   }
 
@@ -1631,7 +1629,7 @@ import {
   listAuditRows,
   listBlobMetas,
   listCursorRows,
-  listItemsByKindAndPathPrefix,
+  listNoteItemsByPathPrefix,
   listPeopleRows,
   listRecentItemRows,
   listSecretMetadataRows,
@@ -1984,14 +1982,13 @@ export effect function sqliteCountRows(handle: SqliteHandle, table: CountableTab
   })
 }
 
-export effect function sqliteListItemsByKindAndPathPrefix(
+export effect function sqliteListNoteItemsByPathPrefix(
   handle: SqliteHandle,
-  kind: Vault.ItemKind,
   pathPrefix: string,
 ): readonly ItemRecord[]!StorageError {
   return try Effect.try({
-    try: () => listItemsByKindAndPathPrefix(handle, kind, pathPrefix),
-    catch: toStorageError("listItemsByKindAndPathPrefix"),
+    try: () => listNoteItemsByPathPrefix(handle, pathPrefix),
+    catch: toStorageError("listNoteItemsByPathPrefix"),
   })
 }
 

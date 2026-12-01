@@ -10,6 +10,7 @@ import {
   base64Encode,
   sha256Hex,
   slugify,
+  toErrorMessage,
   utf8Decode,
   utf8Encode,
 } from "@nubstack/core"
@@ -17,6 +18,7 @@ import {
   decryptWithMasterKey,
   encryptWithMasterKey,
   generateMasterKey,
+  isValidMasterKeyHex,
 } from "./crypto.vibe"
 import { type EmbeddingProvider, createEmbeddingProvider } from "./embeddings.vibe"
 import {
@@ -182,7 +184,7 @@ export interface VaultStoreHandle {
   resolvePersonByIdentity(namespace: string, handle: string): (PersonRecord | undefined)!StorageError
   listPeople(includeRetired?: boolean): readonly PersonRecord[]!StorageError
   ingestItem(input: IngestItemInput): ItemRecord!(StorageError | Vault.Rejected | EmbeddingError)
-  ingestBatch(batch: SqliteIngestBatchInput): SqliteIngestBatchResult!(StorageError | Vault.Rejected)
+  ingestBatch(batch: SqliteIngestBatchInput): SqliteIngestBatchResult!StorageError
   advanceCursor(sourceId: string, nextSeq: number): CursorRecord!(StorageError | Vault.Rejected)
   getCursor(sourceId: string): number!StorageError
   listCursors(): readonly CursorRecord[]!StorageError
@@ -227,8 +229,15 @@ interface MachinesBundle {
   readonly syncMachine: SyncSpec.Machine.Shape
 }
 
-interface KeySlot {
-  masterKeyHex: string | undefined
+effect function requireMasterKey(
+  keySlot: { masterKeyHex: string | undefined },
+  operation: string,
+  detail: string,
+): string!SecretVaultError {
+  if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
+    throw new SecretVaultError({ operation, detail })
+  }
+  return keySlot.masterKeyHex
 }
 
 effect function loadJsonState(handle: SqliteHandle, name: MachineName): unknown!StorageError {
@@ -239,7 +248,7 @@ effect function loadJsonState(handle: SqliteHandle, name: MachineName): unknown!
     catch: (cause) =>
       new StorageError({
         operation: `parseMachine:${name}`,
-        detail: cause instanceof Error ? cause.message : String(cause),
+        detail: toErrorMessage(cause),
       }),
   })
 }
@@ -310,12 +319,20 @@ effect function buildMachines(handle: SqliteHandle): MachinesBundle!StorageError
 function buildBlobOps(
   handle: SqliteHandle,
   machines: MachinesBundle,
-  keySlot: KeySlot,
+  keySlot: { masterKeyHex: string | undefined },
   defaultEncryptBlobs: boolean,
 ) {
   return {
     effect putBlob(input: PutBlobInput): StoredBlobRecord!(StorageError | Vault.Rejected | SecretVaultError) {
       const sha256 = sha256Hex(input.bytes)
+      if (input.mimeKind === "") {
+        try rejectVaultEvent(handle, {
+          type: "putBlob",
+          sha256,
+          byteSize: input.bytes.byteLength,
+          mimeKind: input.mimeKind,
+        })
+      }
       const policy = try machines.policyMachine.get()
       const shouldEncrypt =
         policy.posture === "Paranoid" ||
@@ -326,24 +343,15 @@ function buildBlobOps(
       let ivHex = ""
       let tagHex = ""
       if (shouldEncrypt) {
-        if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
-          throw new SecretVaultError({
-            operation: "putBlob",
-            detail: "Master key must be configured before encrypting blobs at rest",
-          })
-        }
-        const box = try encryptWithMasterKey(input.bytes, keySlot.masterKeyHex, "blob-at-rest", sha256)
+        const masterKey = try requireMasterKey(
+          keySlot,
+          "putBlob",
+          "Master key must be configured before encrypting blobs at rest",
+        )
+        const box = try encryptWithMasterKey(input.bytes, masterKey, "blob-at-rest", sha256)
         bytesToStore = box.ciphertext
         ivHex = box.ivHex
         tagHex = box.tagHex
-      }
-      if (sha256 === "" || input.bytes.byteLength < 0 || input.mimeKind === "") {
-        try rejectVaultEvent(handle, {
-          type: "putBlob",
-          sha256,
-          byteSize: input.bytes.byteLength,
-          mimeKind: input.mimeKind,
-        })
       }
       return try sqliteWriteBlob(
         handle,
@@ -369,15 +377,14 @@ function buildBlobOps(
       }
       let plaintext = diskBytes
       if (meta.encrypted) {
-        if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
-          throw new SecretVaultError({
-            operation: "getBlob",
-            detail: "Master key required to decrypt at-rest blob",
-          })
-        }
+        const masterKey = try requireMasterKey(
+          keySlot,
+          "getBlob",
+          "Master key required to decrypt at-rest blob",
+        )
         plaintext = try decryptWithMasterKey(
           diskBytes,
-          keySlot.masterKeyHex,
+          masterKey,
           "blob-at-rest",
           meta.ivHex,
           meta.tagHex,
@@ -418,8 +425,7 @@ function buildPeopleOps(handle: SqliteHandle, machines: MachinesBundle, autoMirr
 
   return {
     effect addPerson(input: AddPersonInput): PersonRecord!(StorageError | Vault.Rejected) {
-      const status = input.personId === "" ? "retired" : try sqliteReadPersonStatus(handle, input.personId)
-      if (input.personId === "" || status !== "missing") {
+      if (input.personId === "" || (try sqliteReadPersonStatus(handle, input.personId)) !== "missing") {
         try rejectVaultEvent(handle, { type: "addPerson", personId: input.personId })
       }
       try sqliteInsertPerson(handle, input.personId, input.displayName, input.notes ?? "")
@@ -594,13 +600,44 @@ function buildItemSearchOps(
     return stored
   }
 
+  effect function ingestCuratedNote(
+    kind: "decisions" | "notes",
+    input: {
+      readonly id: string
+      readonly authorPersonId?: string
+      readonly title: string
+      readonly body: string
+      readonly sourceId?: string
+    },
+  ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError) {
+    const sourceId = input.sourceId ?? `nubstack:${kind}`
+    const currentSeq = try sqliteReadCursor(handle, sourceId)
+    const slug = slugify(input.title !== "" ? input.title : input.id)
+    const logicalPath = `${kind}/${slug}.md`
+    const item = try ingestItem({
+      itemId: input.id,
+      threadId: `${kind === "decisions" ? "decision" : "note"}:${input.id}`,
+      space: "Notes",
+      kind: "NoteItem",
+      sourceId,
+      sourceSeq: currentSeq + 1,
+      authorPersonId: input.authorPersonId,
+      title: input.title,
+      body: input.body,
+      logicalPath,
+      sensitivity: "StandardLevel",
+    })
+    if (!autoMirror) {
+      const policy = try machines.policyMachine.get()
+      try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
+    }
+    return { item, mirrorPath: logicalPath }
+  }
+
   return {
     ingestItem,
 
-    effect ingestBatch(batch: SqliteIngestBatchInput): SqliteIngestBatchResult!(StorageError | Vault.Rejected) {
-      if (!Vault.connectorCapabilityAllowed("ReadLocalCursor")) {
-        try rejectVaultEvent(handle, { type: "advanceCursor", sourceId: batch.sourceId, nextSeq: batch.nextCursor })
-      }
+    effect ingestBatch(batch: SqliteIngestBatchInput): SqliteIngestBatchResult!StorageError {
       return try sqliteIngestBatch(handle, batch)
     },
 
@@ -665,56 +702,34 @@ function buildItemSearchOps(
     effect pinDecision(
       input: PinDecisionInput,
     ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError) {
-      const sourceId = input.sourceId ?? "nubstack:decisions"
-      const currentSeq = try sqliteReadCursor(handle, sourceId)
-      const slug = slugify(input.title !== "" ? input.title : input.decisionId)
-      const logicalPath = `decisions/${slug}.md`
-      const item = try ingestItem({
-        itemId: input.decisionId,
-        threadId: `decision:${input.decisionId}`,
-        space: "Notes",
-        kind: "NoteItem",
-        sourceId,
-        sourceSeq: currentSeq + 1,
+      return try ingestCuratedNote("decisions", {
+        id: input.decisionId,
         authorPersonId: input.authorPersonId,
         title: input.title,
         body: input.body,
-        logicalPath,
-        sensitivity: "StandardLevel",
+        sourceId: input.sourceId,
       })
-      const policy = try machines.policyMachine.get()
-      try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
-      return { item, mirrorPath: logicalPath }
     },
 
     effect writeNote(
       input: WriteNoteInput,
     ): { readonly item: ItemRecord; readonly mirrorPath: string }!(StorageError | Vault.Rejected | EmbeddingError) {
-      const sourceId = input.sourceId ?? "nubstack:notes"
-      const currentSeq = try sqliteReadCursor(handle, sourceId)
-      const slug = slugify(input.title !== "" ? input.title : input.noteId)
-      const logicalPath = `notes/${slug}.md`
-      const item = try ingestItem({
-        itemId: input.noteId,
-        threadId: `note:${input.noteId}`,
-        space: "Notes",
-        kind: "NoteItem",
-        sourceId,
-        sourceSeq: currentSeq + 1,
+      return try ingestCuratedNote("notes", {
+        id: input.noteId,
         authorPersonId: input.authorPersonId,
         title: input.title,
         body: input.body,
-        logicalPath,
-        sensitivity: "StandardLevel",
+        sourceId: input.sourceId,
       })
-      const policy = try machines.policyMachine.get()
-      try syncCuratedMarkdownMirror(handle, policy.posture, policy.encryptionAtRest)
-      return { item, mirrorPath: logicalPath }
     },
   }
 }
 
-function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, keySlot: KeySlot) {
+function buildSecretAuditOps(
+  handle: SqliteHandle,
+  machines: MachinesBundle,
+  keySlot: { masterKeyHex: string | undefined },
+) {
   effect function appendAudit(input: AppendAuditInput): AuditEntryRecord!StorageError {
     return try sqliteInsertAudit(
       handle,
@@ -734,7 +749,7 @@ function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, key
       masterKeyHex?: string,
     ): { readonly keyId: string; readonly masterKeyHex: string }!(StorageError | SecretVaultError | Policy.Rejected) {
       const nextKey = masterKeyHex !== undefined && masterKeyHex !== "" ? masterKeyHex : try generateMasterKey()
-      if (!/^[0-9a-fA-F]{64}$/.test(nextKey)) {
+      if (!isValidMasterKeyHex(nextKey)) {
         throw new SecretVaultError({
           operation: "configureMasterKey",
           detail: "Master key must be a 64-character hex string",
@@ -757,20 +772,25 @@ function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, key
     },
 
     effect storeSecret(input: StoreSecretInput): SecretMetadata!(StorageError | SecretVaultError | Policy.Rejected) {
-      if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
+      const masterKey = try requireMasterKey(
+        keySlot,
+        "storeSecret",
+        "Configure a master key before storing encrypted credentials",
+      )
+      if (input.credId.trim() === "") {
         throw new SecretVaultError({
           operation: "storeSecret",
-          detail: "Configure a master key before storing encrypted credentials",
+          detail: "Credential id must not be empty",
         })
       }
       const box = try encryptWithMasterKey(
         utf8Encode(input.secretValue),
-        keySlot.masterKeyHex,
+        masterKey,
         "secret-credential",
         input.credId,
       )
       const policy = try machines.policyMachine.get()
-      if (Policy.canStoreCredential(policy, input.credId)) {
+      if (!policy.credentialIds.includes(input.credId)) {
         try machines.policyMachine.send({
           type: "storeCredential",
           credId: input.credId,
@@ -798,12 +818,7 @@ function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, key
     },
 
     effect readSecret(credId: string): string!(StorageError | SecretVaultError) {
-      if (keySlot.masterKeyHex === undefined || keySlot.masterKeyHex === "") {
-        throw new SecretVaultError({
-          operation: "readSecret",
-          detail: "Master key not loaded in vault runtime",
-        })
-      }
+      const masterKey = try requireMasterKey(keySlot, "readSecret", "Master key not loaded in vault runtime")
       const row = try sqliteReadSecret(handle, credId)
       if (row === undefined) {
         throw new SecretVaultError({
@@ -813,7 +828,7 @@ function buildSecretAuditOps(handle: SqliteHandle, machines: MachinesBundle, key
       }
       const decrypted = try decryptWithMasterKey(
         base64Decode(row.ciphertextB64),
-        keySlot.masterKeyHex,
+        masterKey,
         "secret-credential",
         row.ivHex,
         row.tagHex,
@@ -851,7 +866,7 @@ export effect function openVaultStore(
     apiKey: options.embeddingApiKey,
     model: options.embeddingModel,
   })
-  const keySlot: KeySlot = { masterKeyHex: options.masterKeyHex }
+  const keySlot: { masterKeyHex: string | undefined } = { masterKeyHex: options.masterKeyHex }
   const autoMirror = options.autoMirrorMarkdown ?? true
   const blobOps = buildBlobOps(handle, machines, keySlot, options.encryptBlobsAtRest ?? false)
   const peopleOps = buildPeopleOps(handle, machines, autoMirror)

@@ -1,8 +1,12 @@
+import { toErrorMessage } from "@nubstack/core"
+
 export interface NubStackBridgeInvocationResult {
   readonly ok: boolean
   readonly data?: unknown
   readonly error?: string
 }
+
+let nextRequestId = 1
 
 export async function callRemoteMcpEndpoint(
   endpointUrl: string,
@@ -10,25 +14,34 @@ export async function callRemoteMcpEndpoint(
   toolName: string,
   args: Record<string, unknown>,
 ): Promise<NubStackBridgeInvocationResult> {
-  const response = await fetch(endpointUrl, {
-    method: "POST",
-    signal: AbortSignal.timeout(30_000),
-    headers: {
-      "content-type": "application/json",
-      accept: "application/json, text/event-stream",
-      authorization: `Bearer ${bearerToken}`,
-    },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: Date.now(),
-      method: "tools/call",
-      params: {
-        name: toolName,
-        arguments: args,
+  let response: Response
+  let raw: string
+  try {
+    response = await fetch(endpointUrl, {
+      method: "POST",
+      signal: AbortSignal.timeout(30_000),
+      headers: {
+        "content-type": "application/json",
+        accept: "application/json, text/event-stream",
+        authorization: `Bearer ${bearerToken}`,
       },
-    }),
-  })
-  const raw = await response.text()
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: nextRequestId++,
+        method: "tools/call",
+        params: {
+          name: toolName,
+          arguments: args,
+        },
+      }),
+    })
+    raw = await response.text()
+  } catch (cause) {
+    return {
+      ok: false,
+      error: `MCP endpoint request failed: ${toErrorMessage(cause)}`,
+    }
+  }
   if (!response.ok) {
     return {
       ok: false,
@@ -54,14 +67,17 @@ export async function callRemoteMcpEndpoint(
   if (envelope.error) {
     return { ok: false, error: envelope.error.message ?? "JSON-RPC error" }
   }
-  const text = envelope.result?.content?.[0]?.text ?? "{}"
+  if (envelope.result === undefined) {
+    return { ok: false, error: "JSON-RPC response missing result" }
+  }
+  const text = envelope.result.content?.[0]?.text ?? "{}"
   let payload: unknown
   try {
     payload = JSON.parse(text) as unknown
   } catch {
     payload = text
   }
-  if (envelope.result?.isError === true) {
+  if (envelope.result.isError === true) {
     const errMsg = typeof payload === "object" && payload !== null && "message" in payload
       ? String((payload as { readonly message: unknown }).message)
       : text
