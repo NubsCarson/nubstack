@@ -72,6 +72,7 @@ describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
     );
     expect(container.querySelector('a[href="https://vibestack.fun"]')).not.toBeNull();
     expect(container.querySelector('a[href="https://vibelang.sh"]')).not.toBeNull();
+    expect(container.querySelector('a[href="https://x.com/nubsvault"]')).not.toBeNull();
     expect(container.querySelector('button[aria-label="Toggle color theme"]')).toBeNull();
 
     const launcherLinks = Array.from(container.querySelectorAll('a[aria-label*="with Nub Stack skill"]'));

@@ -64,7 +64,8 @@ await build({
 
 const cliPath = path.join(outDir, "dist/cli.mjs");
 const rawCli = fs.readFileSync(cliPath, "utf8").replace(/^#!.*\n/, "");
-fs.writeFileSync(cliPath, `#!/usr/bin/env node\n${rawCli}`, { encoding: "utf8", mode: 0o755 });
+fs.writeFileSync(cliPath, `#!/usr/bin/env node\n${rawCli}`, "utf8");
+fs.chmodSync(cliPath, 0o755);
 
 fs.cpSync(consoleDistDir, path.join(outDir, "console"), {
   recursive: true,
@@ -75,7 +76,7 @@ fs.copyFileSync(path.join(rootDir, "README.md"), path.join(outDir, "README.md"))
 fs.copyFileSync(path.join(rootDir, "LICENSE"), path.join(outDir, "LICENSE"));
 
 const publishManifest = {
-  name: "nubstack",
+  name: "@nubstack/cli",
   version: rootPkg.version,
   description:
     "100% MIT local-first personal NAS & unified AI-agent memory hub (Node 26 SQLite FTS5, OAuth 2.1 MCP, E2EE sync, 313/313 Dafny proofs).",
@@ -84,7 +85,7 @@ const publishManifest = {
   homepage: "https://nubstack.dev",
   repository: {
     type: "git",
-    url: "https://github.com/NubsCarson/nubstack.git",
+    url: "git+https://github.com/NubsCarson/nubstack.git",
   },
   bugs: {
     url: "https://github.com/NubsCarson/nubstack/issues",
@@ -105,7 +106,7 @@ const publishManifest = {
     node: ">=26",
   },
   bin: {
-    nubstack: "./dist/cli.mjs",
+    nubstack: "dist/cli.mjs",
   },
   files: ["dist", "console", "SKILL.md", "README.md", "LICENSE"],
   dependencies: RUNTIME_DEPS,

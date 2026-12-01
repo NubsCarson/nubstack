@@ -49,10 +49,8 @@ function isStaticPublicHost(): boolean {
   return host === "nubstack.dev" || host === "www.nubstack.dev" || host.endsWith(".github.io");
 }
 
-const QUICKSTART_SNIPPET = `git clone https://github.com/NubsCarson/nubstack.git
-cd nubstack && pnpm install && pnpm build
-pnpm cli init --posture Compartments
-pnpm cli serve --relay --watch`;
+const QUICKSTART_SNIPPET = `npx @nubstack/cli init --posture Compartments
+npx @nubstack/cli serve --relay --watch`;
 
 function PublicLandingMain({ nodeOrigin }: { readonly nodeOrigin: string }) {
   return (
@@ -83,7 +81,12 @@ function PublicLandingMain({ nodeOrigin }: { readonly nodeOrigin: string }) {
             id="quickstart-caption"
             className="flex flex-wrap items-center justify-between gap-2 text-sm font-semibold text-foreground"
           >
-            <span>Or run it yourself</span>
+            <span className="flex flex-wrap items-baseline gap-2">
+              <span>Or run it yourself</span>
+              <span className="font-mono text-xs font-normal text-muted-foreground">
+                (if you&apos;ve got fingers to spare)
+              </span>
+            </span>
             <CopyButton text={QUICKSTART_SNIPPET} variant="subtle" />
           </figcaption>
           <pre
@@ -169,7 +172,7 @@ function LiveConsoleMain({
             tabIndex={0}
             className="overflow-x-auto rounded-lg border border-border bg-background p-3 font-mono text-xs text-foreground"
           >
-            <code>{`pnpm cli serve --relay --watch
+            <code>{`npx @nubstack/cli serve --relay --watch
 # then open http://127.0.0.1:4180/console`}</code>
           </pre>
           <div className="flex items-center justify-between gap-2">
@@ -340,19 +343,32 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
               </span>
             ) : null}
             <a
+              href="https://x.com/nubsvault"
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Follow Nubs on X"
+              data-nub="press"
+              className="inline-flex size-8 items-center justify-center rounded-lg border border-border bg-secondary text-foreground transition-colors hover:border-foreground/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <svg aria-hidden="true" viewBox="0 0 24 24" className="size-3.5 fill-current">
+                <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+              </svg>
+            </a>
+            <a
               href="https://github.com/NubsCarson/nubstack"
               target="_blank"
               rel="noopener noreferrer"
               aria-label="Star Nub Stack on GitHub"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 py-1.5 text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              data-nub="press"
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border bg-secondary px-3 text-xs font-medium text-foreground transition-colors hover:border-foreground/50 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
             >
               <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5 fill-current">
                 <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z" />
               </svg>
+              <span>Star</span>
               <svg aria-hidden="true" viewBox="0 0 16 16" className="size-3.5 fill-current text-warn">
                 <path d="M8 .25a.75.75 0 0 1 .673.418l1.882 3.815 4.21.612a.75.75 0 0 1 .416 1.279l-3.046 2.97.719 4.192a.751.751 0 0 1-1.088.791L8 12.347l-3.766 1.98a.75.75 0 0 1-1.088-.79l.72-4.194L.818 6.374a.75.75 0 0 1 .416-1.28l4.21-.611L7.327.668A.75.75 0 0 1 8 .25Z" />
               </svg>
-              <span>Star</span>
             </a>
           </div>
         </div>
@@ -371,7 +387,16 @@ export function App({ runtime = defaultConsoleRuntime, nodeOrigin = defaultOrigi
       )}
 
       <footer className="border-t border-border px-4 py-6 text-center font-mono text-xs text-muted-foreground sm:px-6">
-        Nub Stack · 100% MIT · Built on{" "}
+        Handcrafted (mostly) by{" "}
+        <a
+          href="https://x.com/nubsvault"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground"
+        >
+          Nubs
+        </a>
+        {" · 100% MIT · Built on "}
         <a
           href="https://vibestack.fun"
           target="_blank"

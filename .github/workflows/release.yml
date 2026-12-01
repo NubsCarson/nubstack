@@ -1,4 +1,4 @@
-name: Publish nubstack to npm
+name: Publish @nubstack/cli to npm
 
 on:
   push:

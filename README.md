@@ -8,6 +8,7 @@ Your local-first personal NAS & unified AI-agent memory hub — where **your age
 
 <p>
   <a href="https://nubstack.dev"><img src="https://img.shields.io/badge/Live_Site-nubstack.dev-09090b?style=for-the-badge" alt="nubstack.dev" /></a>
+  <a href="https://www.npmjs.com/package/@nubstack/cli"><img src="https://img.shields.io/npm/v/%40nubstack%2Fcli?style=for-the-badge&color=15803d&label=npm" alt="@nubstack/cli on npm" /></a>
   <a href="https://github.com/NubsCarson/nubstack/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NubsCarson/nubstack/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI" /></a>
   <a href="https://github.com/NubsCarson/nubstack/blob/main/spec/lock.json"><img src="https://img.shields.io/badge/Dafny_Proofs-313%2F313_Proved-15803d?style=for-the-badge" alt="313/313 Dafny Proved" /></a>
   <a href="https://vibestack.fun"><img src="https://img.shields.io/badge/Built_on-Vibestack-18181b?style=for-the-badge" alt="Built on Vibestack" /></a>
@@ -66,13 +67,13 @@ Read https://nubstack.dev/SKILL.md and follow it.
 ## 10-Second Manual Quickstart
 
 ```sh
-git clone https://github.com/NubsCarson/nubstack.git && cd nubstack
-pnpm install && pnpm build
-pnpm cli init --posture Compartments --json
-pnpm cli ingest --source codex --json
-pnpm cli search "architecture" --json
-pnpm cli serve --port 4180 --relay
+npx @nubstack/cli init --posture Compartments --json
+npx @nubstack/cli ingest --source codex --json
+npx @nubstack/cli search "architecture" --json
+npx @nubstack/cli serve --port 4180 --relay --watch
 ```
+
+*(Or install globally with `npm i -g @nubstack/cli` to run `nubstack ...`, or clone this repo and run `pnpm install && pnpm build && pnpm cli ...`.)*
 
 ---
 
@@ -226,7 +227,7 @@ pnpm cli sync sync-once --relay http://127.0.0.1:4190 --json
 See the full architecture and phased plan in **[ROADMAP.md](ROADMAP.md)**:
 - **Phase 2.0 — One-Daemon Autopilot & OS Installer (Shipped!):** `nubstack serve --relay --watch` runs live local ingestion, automatic E2EE HLC delta sync, and runner ticks in one process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)), plus `nubstack daemon install / uninstall / status` for macOS LaunchAgent & Linux `systemd --user`.
 - **Phase 2.1 — Zero-API Universal Agent Capture (Shipped!):** Audited `vault_ingest_items` MCP tool lets desktop agents with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index apps you're already signed into (Gmail, Discord DMs, Slack, X, Notes) with zero API keys or manual exports. VPS nodes stay focused on server-native CLI sessions, repos, blind E2EE relay, and always-on HTTPS `/mcp` (headless API pollers deferred in [Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
-- **Phase 2.2 — Frictionless Distribution & Offline Intelligence:** Standalone `nubstack` npm package (`pnpm pack:npm` + `.github/workflows/release.yml`, ready to publish in [Issue #4](https://github.com/NubsCarson/nubstack/issues/4)) + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`, shipped!).
+- **Phase 2.2 — Frictionless Distribution & Offline Intelligence (Shipped!):** Standalone [`@nubstack/cli`](https://www.npmjs.com/package/@nubstack/cli) published on npm (`npx @nubstack/cli`, `pnpm pack:npm`, `.github/workflows/release.yml`) + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`).
 - **Phase 2.3 — Zero-Config Remote HTTPS & Full Blob Mesh:** `nubstack tunnel` 1-command HTTPS wrapper for ChatGPT/Claude Mobile MCP, full E2EE photo/file blob replication, optional `@nubstack/sync-tinycloud` plugin, and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
 - **Phase 2.4 — Native Mobile Companion (iOS/Android):** Encrypted Camera Roll backup (Immich-style), 1-tap Share Sheet from any app, voice-memo Whisper transcription, Face ID `Paranoid` / Kill Switch approvals, and offline pocket search.
 
@@ -271,7 +272,7 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 | `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors with $O(1)$-RAM streaming JSONL, monotonic cursors & OKF manifests |
 | `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + E2EE HLC capsules + HTTP/S3/Blossom/TinyCloud transports |
 | `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP MCP server, 14 Ajv-validated tools, local runner daemon |
-| `packages/cli` | `@nubstack/cli` | 16 typed CLI subcommands (`pnpm cli <cmd> --json` / `npx nubstack`), OS daemon installer, npm bundler & live Console FTS5 API |
+| `packages/cli` | `@nubstack/cli` | 16 typed CLI subcommands (`npx @nubstack/cli <cmd> --json`), OS daemon installer, npm bundler & live Console FTS5 API |
 | `packages/eliza-bridge` | `@elizaos/plugin-nubstack` | Thin ElizaOS v4 Memory/File provider & Actions bridge |
 | `apps/console` | `@nubstack/console` | Clean `nubstack.dev` skill launcher + hidden live `/console` Security Airgap, FTS5 Search, File Drop, People Graph, Dispatch & Projection UI |
 | `skills/nubstack/SKILL.md` | Agent Skill | Canonical zero-touch skill served at `/SKILL.md` and `/.well-known/agent-skills/nubstack/SKILL.md` |

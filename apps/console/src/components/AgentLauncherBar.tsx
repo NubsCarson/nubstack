@@ -42,30 +42,36 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
 
   return (
     <section className="flex flex-col items-center gap-8 pt-6 pb-2 text-center sm:pt-12">
-      <div className="flex flex-wrap items-center justify-center gap-2 font-mono text-xs">
+      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 font-mono text-xs text-muted-foreground">
         <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-muted-foreground">
           100% MIT
         </span>
-        <a
-          href="https://vibestack.fun"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-nub="press"
-          className="inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span>Built on Vibestack</span>
-          <span aria-hidden="true">↗</span>
-        </a>
-        <a
-          href="https://vibelang.sh"
-          target="_blank"
-          rel="noopener noreferrer"
-          data-nub="press"
-          className="inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          <span>Written in VibeLang</span>
-          <span aria-hidden="true">↗</span>
-        </a>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span>Built on</span>
+          <a
+            href="https://vibestack.fun"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-nub="press"
+            className="inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span>Vibestack</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </span>
+        <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+          <span>Written in</span>
+          <a
+            href="https://vibelang.sh"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-nub="press"
+            className="inline-flex items-center gap-1 rounded-full border border-foreground/30 bg-secondary px-2.5 py-0.5 font-medium text-foreground transition-colors hover:border-foreground/70 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <span>VibeLang</span>
+            <span aria-hidden="true">↗</span>
+          </a>
+        </span>
       </div>
 
       <h1 className="text-balance text-5xl font-extrabold tracking-tight text-foreground sm:text-7xl">
@@ -74,23 +80,28 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
       </h1>
 
       <p className="max-w-xl text-pretty text-base text-muted-foreground sm:text-lg">
-        One private personal cloud for all your files, messages, and AI agents. Paste one link — it sets itself up.
+        Look ma, no fingers — one link sets up your entire personal AI cloud.
       </p>
 
-      <div
-        data-nub="command"
-        onPointerMove={trackBarSpotlight}
-        className="flex w-full max-w-2xl items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5"
-      >
-        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-          <span aria-hidden="true" className="font-mono text-xs text-ok">
-            $
-          </span>
-          <code className="min-w-0 flex-1 truncate text-left font-mono text-xs text-foreground sm:text-sm">
-            {prompt}
-          </code>
+      <div className="flex w-full max-w-2xl flex-col items-center gap-2.5">
+        <div
+          data-nub="command"
+          onPointerMove={trackBarSpotlight}
+          className="flex w-full items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5"
+        >
+          <div className="flex min-w-0 flex-1 items-center gap-2.5">
+            <span aria-hidden="true" className="font-mono text-xs text-ok">
+              $
+            </span>
+            <code className="min-w-0 flex-1 truncate text-left font-mono text-xs text-foreground sm:text-sm">
+              {prompt}
+            </code>
+          </div>
+          <CopyButton text={prompt} variant="primary" />
         </div>
-        <CopyButton text={prompt} variant="primary" />
+        <p className="font-mono text-xs text-muted-foreground">
+          Zero typing required — literally built with nubs.
+        </p>
       </div>
 
       <div className="grid w-full max-w-2xl grid-cols-2 gap-2 sm:grid-cols-4">

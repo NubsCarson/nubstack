@@ -17,15 +17,15 @@ When the user pastes this skill and asks you to set up or connect Nub Stack, **d
 
 1. **Locate or install Node 26+ and pnpm 10+:**
    - Check `node -v`. If `< 26`, check common local installs first (e.g. `ls ~/.local/share/node-v26*/bin`) and prefix every shell command with that Node 26 `PATH`. If Node 26 is not installed on the machine, install Node 26 cleanly under `~/.local/share/` (without breaking system Node).
-2. **Run via `npx nubstack` (fastest) or local repo:**
-   - First try `npx -y nubstack --help` (once published to npm). If running from source or offline, locate an existing repo (`~/nubstack`) or clone `https://github.com/NubsCarson/nubstack.git` and run `pnpm install && pnpm build` (then use `pnpm cli` instead of `npx nubstack`).
+2. **Run via `npx @nubstack/cli` (fastest — published on npm!) or local repo:**
+   - First try `npx -y @nubstack/cli --help` (or install globally via `npm i -g @nubstack/cli` so `nubstack` is on `PATH`). If running from source or offline, locate an existing repo (`~/nubstack`) or clone `https://github.com/NubsCarson/nubstack.git` and run `pnpm install && pnpm build` (then use `pnpm cli` instead of `npx @nubstack/cli`).
 3. **Ask the user 2 quick plain-English questions before ingesting:**
    - **Security Posture:** *Open Vault* (AGI-pilled, low-cortisol max speed), *Compartments* (balanced 1-click presets, recommended), or *Paranoid* (Vitalik/Snowden strict encryption + per-query approval)?
    - **Initial Sources:** Which local sources should we connect now? (e.g. Codex sessions, Claude Code sessions, Antigravity transcripts, macOS iMessage `chat.db`, and/or specific local folders/repos.)
 4. **Initialize, start the live server (or install auto-start daemon), ingest, and wire MCP automatically:**
-   - Run `npx nubstack init --posture <chosen> --json` (or `pnpm cli init ...`).
-   - Run `npx nubstack ingest --source <chosen> --json` for each selected source (pass `--path <dir>` for folders).
-   - Start `npx nubstack serve --relay --watch` cleanly in the background (default `http://127.0.0.1:4180`) — or if the user wants 24/7 boot auto-start, run `npx nubstack daemon install` (macOS LaunchAgent / Linux systemd --user) — and verify `GET http://127.0.0.1:4180/health` returns HTTP 200.
+   - Run `npx -y @nubstack/cli init --posture <chosen> --json` (or `pnpm cli init ...`).
+   - Run `npx -y @nubstack/cli ingest --source <chosen> --json` for each selected source (pass `--path <dir>` for folders).
+   - Start `npx -y @nubstack/cli serve --relay --watch` cleanly in the background (default `http://127.0.0.1:4180`) — or if the user wants 24/7 boot auto-start, run `npx -y @nubstack/cli daemon install` (macOS LaunchAgent / Linux systemd --user) — and verify `GET http://127.0.0.1:4180/health` returns HTTP 200.
    - Register the local `stdio` MCP server (Section 3) in the user's active agent config (Codex / Claude Code / Antigravity / Cursor / OpenClaw / Hermes) if they want permanent tool access.
 5. **Hand the user their private local console link (`http://127.0.0.1:4180/console`):**
    - Tell them what was indexed, confirm the server is live, and give them **`http://127.0.0.1:4180/console`** (or `https://<your-vps-or-tailscale-host>/console` if exposed remotely). The root landing page stays clean; `/console` is the live airgap dashboard backed directly by their SQLite vault for human-only clicks (approving grants, entering passwords/tokens, dropping files, FTS5 search, or reviewing projection capsules).
@@ -96,8 +96,8 @@ Configure the MCP server via `stdio`:
 {
   "mcpServers": {
     "nubstack": {
-      "command": "pnpm",
-      "args": ["cli", "mcp", "--data-dir", "~/.nubstack"]
+      "command": "npx",
+      "args": ["-y", "@nubstack/cli", "mcp", "--data-dir", "~/.nubstack"]
     }
   }
 }
