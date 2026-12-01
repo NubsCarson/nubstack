@@ -308,6 +308,24 @@ export interface McpCallContext {
   readonly grantId: string
   readonly actorId: string
   readonly humanConfirmed: boolean
+  readonly scopes?: readonly string[]
+}
+
+const REQUIRED_TOOL_SCOPE: Readonly<Record<McpToolName, string>> = {
+  vault_search: "vault:read",
+  vault_thread: "vault:read",
+  vault_person_timeline: "vault:read",
+  vault_recent_sessions: "vault:read",
+  vault_sources: "vault:read",
+  vault_put_file: "vault:write",
+  vault_pin_decision: "vault:write",
+  vault_ingest_items: "vault:write",
+  projection_draft: "projection:draft",
+  projection_status: "projection:draft",
+  agent_list_runners: "dispatch:run",
+  agent_dispatch: "dispatch:run",
+  agent_task_status: "dispatch:run",
+  agent_cancel_task: "dispatch:run",
 }
 
 interface HumanConfirmationEntry {
@@ -468,6 +486,10 @@ export effect function seedVaultItem(input: SeedItemInput) {
   return saved
 }
 
+function hasPersonalVaultScope(ctx: McpCallContext): boolean {
+  return ctx.scopes === undefined || ctx.scopes.includes("vault:personal")
+}
+
 effect function authorizeAndAuditCandidates(
   ctx: McpCallContext,
   queryLabel: string,
@@ -476,6 +498,9 @@ effect function authorizeAndAuditCandidates(
 ) {
   const policy = try Policy.Machine
   const confirmations = try HumanConfirmationStore
+  const scopedCandidates = hasPersonalVaultScope(ctx)
+    ? candidates
+    : candidates.filter((candidate) => candidate.space !== "SpacePersonalComms")
   let confirmed = ctx.humanConfirmed
   if (!confirmed && confirmationToken !== undefined) {
     confirmed = try confirmations.consume(ctx.grantId, confirmationToken)
@@ -485,7 +510,7 @@ effect function authorizeAndAuditCandidates(
     type: "executeQuery",
     grantId: ctx.grantId,
     queryHash,
-    candidates: [...candidates],
+    candidates: [...scopedCandidates],
     humanConfirmed: confirmed,
   }) catch effect (err) => {
     throw new McpToolError({
@@ -583,7 +608,7 @@ effect function handleVaultReadTools(
         auditSeq: auth.auditSeq,
         totalReturned: permitted.length,
         filteredOutCount,
-        requiresHumanConfirmation: auth.posture === "Paranoid" && !auth.humanConfirmed && rawMatches.some((i) => i.space === "PersonalComms"),
+        requiresHumanConfirmation: hasPersonalVaultScope(ctx) && auth.posture === "Paranoid" && !auth.humanConfirmed && rawMatches.some((i) => i.space === "PersonalComms"),
         items: permitted,
       }
     };
@@ -1213,6 +1238,13 @@ export effect function executeMcpTool(
     throw new McpToolError({ code: "NOT_FOUND", message: `Unknown MCP tool "${rawName}"` })
   }
   const toolName: McpToolName = rawName
+  const requiredScope = REQUIRED_TOOL_SCOPE[toolName]
+  if (ctx.scopes !== undefined && !ctx.scopes.includes(requiredScope)) {
+    throw new McpToolError({
+      code: "FORBIDDEN",
+      message: `OAuth token lacks required scope "${requiredScope}" for tool "${toolName}"`,
+    })
+  }
   const validation = try validateToolArguments(toolName, rawArgs)
   if (!validation.ok) {
     throw new McpToolError({

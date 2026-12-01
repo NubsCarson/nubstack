@@ -3,7 +3,12 @@ import { Alert, Button, Card, CardTitle, Checkbox, Input, Label, cn } from "@rep
 import { useState, type FormEvent } from "react";
 import { ALL_POLICY_SPACES, type ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
-import { POSTURE_INDICATOR } from "./shared.tsx";
+
+export const POSTURE_INDICATOR: Readonly<Record<Policy.VaultPosture, string>> = {
+  OpenVault: "bg-warn",
+  Compartments: "bg-ok",
+  Paranoid: "bg-foreground",
+};
 
 const POSTURE_OPTIONS: readonly {
   readonly id: Policy.VaultPosture;

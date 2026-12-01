@@ -1,5 +1,5 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"
-import { base64Decode, sha256Hex, utf8Decode } from "@nubstack/core"
+import { base64Decode, sha256Hex, utf8Decode, utf8Encode } from "@nubstack/core"
 import {
   collectFilesByExtension,
   createConnectorManifest,
@@ -35,8 +35,8 @@ module pure {
 
 import { discordSnowflakeToMs } from pure
 
-function decodeQuotedPrintableUtf8(raw: string): string {
-  const softUnwrapped = raw.replace(/=\r?\n/g, "")
+function decodeQuotedPrintableBytes(raw: string): Uint8Array {
+  const softUnwrapped = raw.replace(/=[ \t]*\r?\n/g, "")
   const bytes: number[] = []
   for (let i = 0; i < softUnwrapped.length; i++) {
     if (softUnwrapped[i] === "=" && i + 2 < softUnwrapped.length) {
@@ -47,9 +47,55 @@ function decodeQuotedPrintableUtf8(raw: string): string {
         continue
       }
     }
-    bytes.push(softUnwrapped.charCodeAt(i) & 0xff)
+    const code = softUnwrapped.charCodeAt(i)
+    if (code < 0x80) {
+      bytes.push(code)
+      continue
+    }
+    const hasLowSurrogate =
+      code >= 0xd800 &&
+      code <= 0xdbff &&
+      i + 1 < softUnwrapped.length &&
+      softUnwrapped.charCodeAt(i + 1) >= 0xdc00 &&
+      softUnwrapped.charCodeAt(i + 1) <= 0xdfff
+    const chunk = hasLowSurrogate ? softUnwrapped.slice(i, i + 2) : softUnwrapped.charAt(i)
+    if (hasLowSurrogate) i += 1
+    for (const byte of utf8Encode(chunk)) {
+      bytes.push(byte)
+    }
   }
-  return utf8Decode(new Uint8Array(bytes))
+  return new Uint8Array(bytes)
+}
+
+function decodeBytesWithCharset(bytes: Uint8Array, charset: string | undefined): string {
+  const label = (charset ?? "utf-8").split("*")[0]?.trim().toLowerCase() ?? "utf-8"
+  if (
+    label.length === 0 ||
+    label === "utf-8" ||
+    label === "utf8" ||
+    label === "us-ascii" ||
+    label === "ascii"
+  ) {
+    return utf8Decode(bytes)
+  }
+  try {
+    return new TextDecoder(label).decode(bytes)
+  } catch {
+    if (
+      label === "iso-8859-1" ||
+      label === "iso_8859-1" ||
+      label === "latin1" ||
+      label === "windows-1252" ||
+      label === "cp1252"
+    ) {
+      let out = ""
+      for (let i = 0; i < bytes.byteLength; i++) {
+        out += String.fromCharCode(bytes[i] ?? 0)
+      }
+      return out
+    }
+    return utf8Decode(bytes)
+  }
 }
 
 export interface ParsedEmailMessage {
@@ -71,11 +117,32 @@ function normalizeEmailSubject(subject: string): string {
     .toLowerCase()
 }
 
-export function parseEmlMessage(rawEml: string, fallbackTimestampMs: number): ParsedEmailMessage {
-  const normalized = rawEml.replace(/\r\n/g, "\n")
+function decodeRfc2047Header(raw: string): string {
+  if (!raw.includes("=?")) return raw
+  const collapsed = raw.replace(/\?=\s+=\?/g, "?==?")
+  return collapsed.replace(
+    /=\?([^?]+)\?([BQ])\?([^?]+)\?=/gi,
+    (_match, charset: string, enc: string, payload: string) => {
+      const bytes =
+        enc.toUpperCase() === "B"
+          ? base64Decode(payload)
+          : decodeQuotedPrintableBytes(payload.replace(/_/g, " "))
+      return decodeBytesWithCharset(bytes, charset)
+    },
+  )
+}
+
+function parseHeadersAndBody(raw: string): {
+  readonly headers: Record<string, string>
+  readonly body: string
+} {
+  const normalized = raw.replace(/\r\n/g, "\n")
+  if (normalized.startsWith("\n")) {
+    return { headers: {}, body: normalized.slice(1) }
+  }
   const splitIndex = normalized.indexOf("\n\n")
   const headerBlock = splitIndex >= 0 ? normalized.slice(0, splitIndex) : normalized
-  const rawBody = splitIndex >= 0 ? normalized.slice(splitIndex + 2) : ""
+  const body = splitIndex >= 0 ? normalized.slice(splitIndex + 2) : ""
 
   const headers: Record<string, string> = {}
   let currentKey = ""
@@ -90,24 +157,144 @@ export function parseEmlMessage(rawEml: string, fallbackTimestampMs: number): Pa
     currentKey = key
     headers[key] = line.slice(colon + 1).trim()
   }
+  return { headers, body }
+}
 
-  const fromRaw = headers["from"] ?? ""
+function stripHtmlToText(html: string): string {
+  return html
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<(?:br|\/p|\/div|\/li|\/tr|\/h[1-6])\b[^>]*>/gi, "\n")
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&nbsp;/gi, " ")
+    .replace(/&lt;/gi, "<")
+    .replace(/&gt;/gi, ">")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&amp;/gi, "&")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
+function decodeBodyTransferEncoding(
+  rawBody: string,
+  encodingHeader: string | undefined,
+  charset: string | undefined,
+): string {
+  const encoding = (encodingHeader ?? "").trim().toLowerCase()
+  if (encoding === "base64") {
+    return decodeBytesWithCharset(base64Decode(rawBody), charset)
+  }
+  if (encoding === "quoted-printable") {
+    return decodeBytesWithCharset(decodeQuotedPrintableBytes(rawBody), charset)
+  }
+  return rawBody
+}
+
+function splitMimeParts(rawBody: string, boundary: string): readonly string[] {
+  const escaped = boundary.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+  const pattern = new RegExp(`(?:^|\\n)--${escaped}(--)?[ \\t]*(?=\\n|$)`, "g")
+  const parts: string[] = []
+  let partStart: number | undefined
+  let closed = false
+
+  for (let match = pattern.exec(rawBody); match !== null; match = pattern.exec(rawBody)) {
+    if (partStart !== undefined && match.index > partStart) {
+      parts.push(rawBody.slice(partStart, match.index))
+    }
+    if (match[1] === "--") {
+      closed = true
+      partStart = undefined
+      break
+    }
+    const afterMatch = match.index + match[0].length
+    partStart = rawBody[afterMatch] === "\n" ? afterMatch + 1 : afterMatch
+  }
+
+  if (!closed && partStart !== undefined && partStart < rawBody.length) {
+    parts.push(rawBody.slice(partStart))
+  }
+  return parts
+}
+
+function extractMimeParts(
+  headers: Record<string, string>,
+  rawBody: string,
+  depth: number,
+): { readonly plain: string; readonly html: string } {
+  const contentType = (headers["content-type"] ?? "text/plain").trim()
+  const mimeType = (contentType.split(";")[0] ?? "text/plain").trim().toLowerCase()
+  const disposition = (headers["content-disposition"] ?? "").trim().toLowerCase()
+  if (disposition.startsWith("attachment")) {
+    return { plain: "", html: "" }
+  }
+
+  if (mimeType.startsWith("multipart/")) {
+    if (depth >= 6) return { plain: "", html: "" }
+    const boundaryMatch = /(?:^|;\s*)boundary\s*=\s*(?:"([^"]+)"|([^\s;]+))/i.exec(contentType)
+    const boundary = boundaryMatch?.[1] ?? boundaryMatch?.[2]
+    if (!boundary || boundary.length === 0) return { plain: "", html: "" }
+
+    const plainParts: string[] = []
+    const htmlParts: string[] = []
+    const orderedParts: string[] = []
+    for (const rawPart of splitMimeParts(rawBody, boundary)) {
+      if (rawPart.length === 0) continue
+      const part = parseHeadersAndBody(rawPart)
+      const extracted = extractMimeParts(part.headers, part.body, depth + 1)
+      if (extracted.plain.length > 0) plainParts.push(extracted.plain)
+      if (extracted.html.length > 0) htmlParts.push(extracted.html)
+      const preferred = extracted.plain.length > 0 ? extracted.plain : extracted.html
+      if (preferred.length > 0) orderedParts.push(preferred)
+    }
+
+    if (mimeType === "multipart/alternative") {
+      if (plainParts.length > 0) return { plain: plainParts[0] ?? "", html: "" }
+      if (htmlParts.length > 0) return { plain: "", html: htmlParts[0] ?? "" }
+      return { plain: "", html: "" }
+    }
+    if (plainParts.length > 0) {
+      return { plain: orderedParts.join("\n\n").trim(), html: "" }
+    }
+    if (htmlParts.length > 0) {
+      return { plain: "", html: htmlParts.join("\n\n").trim() }
+    }
+    return { plain: "", html: "" }
+  }
+
+  const charsetMatch = /(?:^|;\s*)charset\s*=\s*(?:"([^"]+)"|([^\s;]+))/i.exec(contentType)
+  const charset = charsetMatch?.[1] ?? charsetMatch?.[2]
+  if (mimeType === "text/plain" || (depth === 0 && mimeType.startsWith("text/") && mimeType !== "text/html")) {
+    return {
+      plain: decodeBodyTransferEncoding(rawBody, headers["content-transfer-encoding"], charset).trim(),
+      html: "",
+    }
+  }
+  if (mimeType === "text/html") {
+    return {
+      plain: "",
+      html: stripHtmlToText(decodeBodyTransferEncoding(rawBody, headers["content-transfer-encoding"], charset)),
+    }
+  }
+  return { plain: "", html: "" }
+}
+
+export function parseEmlMessage(rawEml: string, fallbackTimestampMs: number): ParsedEmailMessage {
+  const { headers, body: rawBody } = parseHeadersAndBody(rawEml)
+
+  const fromRaw = decodeRfc2047Header(headers["from"] ?? "")
   const fromAddress = normalizeEmailHandle(fromRaw)
   const fromName = extractHeaderDisplayName(fromRaw)
-  const toRaw = headers["to"] ?? ""
-  const subject = headers["subject"] ?? "(no subject)"
+  const toRaw = decodeRfc2047Header(headers["to"] ?? "")
+  const subject = decodeRfc2047Header(headers["subject"] ?? "(no subject)")
   const rawMessageId = (headers["message-id"] ?? "").replace(/^<|>$/g, "").trim()
   const references = headers["references"] ?? headers["in-reply-to"] ?? ""
   const firstRefMatch = /<([^<>]+)>/.exec(references)
   const timestampMs = parseTimestampMs(headers["date"], fallbackTimestampMs)
 
-  const encoding = (headers["content-transfer-encoding"] ?? "").trim().toLowerCase()
-  const body =
-    encoding === "base64"
-      ? utf8Decode(base64Decode(rawBody)).trim()
-      : encoding === "quoted-printable"
-        ? decodeQuotedPrintableUtf8(rawBody).trim()
-        : rawBody.trim()
+  const extractedBody = extractMimeParts(headers, rawBody, 0)
+  const body = extractedBody.plain.length > 0 ? extractedBody.plain : extractedBody.html
 
   const messageId =
     rawMessageId.length > 0

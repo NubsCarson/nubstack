@@ -411,6 +411,28 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
       try Effect.try(() => assert.strictEqual(mcpCall.status, 200))
       try Effect.try(() => assert.ok(mcpCall.text.includes("OAuth MCP Verification Note")))
       try Effect.try(() => assert.strictEqual(mcpCall.text.includes("Private Personal PKCE Note"), false))
+      try Effect.try(() => assert.strictEqual(String(tokenJson.scope).includes("vault:personal"), false))
+
+      const forbiddenWriteCall = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json, text/event-stream",
+          authorization: `Bearer ${accessToken}`,
+        },
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: 3,
+          method: "tools/call",
+          params: {
+            name: "vault_put_file",
+            arguments: { path: "notes/blocked.md", mimeType: "text/markdown", contentText: "no write scope" },
+          },
+        }),
+      }))
+      try Effect.try(() => assert.strictEqual(forbiddenWriteCall.status, 200))
+      try Effect.try(() => assert.ok(forbiddenWriteCall.text.includes("FORBIDDEN")))
+      try Effect.try(() => assert.ok(forbiddenWriteCall.text.includes("vault:write")))
 
       const rotatedRes = try tryPromise(() => httpRequest(`${server.url}/oauth/token`, {
         method: "POST",
@@ -907,6 +929,273 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
       try Effect.try(() => assert.strictEqual(Vault.resolveIdentity(vaultState.identities, "discord", "@alex_dev").length, 1))
 
       try tryPromise(() => client.close())
+    }
+  })
+
+  it.effect('enforces OAuth client scope intersection, forbids silent scope escalation, gates dispatch grants on dispatch:run, and enforces vault:personal in backend (spec/policy/index.md, "Story: Manage capability grant lifecycle with immediate revocation and expiration"; spec/policy/index.md, "Story: Authorize every vault query and append an audit record")', effect () => {
+    provide makeAllLayers() {
+      const policy = try Policy.Machine
+      const dispatch = try Dispatch.Machine
+      const oauthStore = try OAuthServerStore
+
+      try seedVaultItem({
+        itemId: "item-scope-dev",
+        threadId: "thread-scope-dev",
+        space: "Dev",
+        kind: "NoteItem",
+        sourceId: "notes",
+        sourceSeq: 1,
+        sensitivity: "StandardLevel",
+        authorPersonId: "owner",
+        title: "Dev Scope Sentinel",
+        body: "ScopeSentinel dev content visible without personal scope.",
+      })
+      try seedVaultItem({
+        itemId: "item-scope-personal",
+        threadId: "thread-scope-personal",
+        space: "PersonalComms",
+        kind: "MessageItem",
+        sourceId: "imessage",
+        sourceSeq: 1,
+        sensitivity: "PersonalLevel",
+        authorPersonId: "owner",
+        title: "Personal Scope Sentinel",
+        body: "ScopeSentinel private iMessage requires vault:personal scope.",
+      })
+
+      const server = try startHttpMcpServer({ host: "127.0.0.1", port: 0 })
+      try ensuring(
+        effect {
+          const redirectUri = "https://client.example/oauth/callback"
+          const verifier = "scope_hardening_pkce_verifier_entropy_0123456789abcdef"
+          const challenge = try Effect.try(() => sha256Base64Url(verifier))
+
+          const devRegRes = try tryPromise(() => httpRequest(`${server.url}/oauth/register`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              client_name: "DevOnly-Client",
+              redirect_uris: [redirectUri],
+              scope: "vault:read vault:dev",
+            }),
+          }))
+          try Effect.try(() => assert.strictEqual(devRegRes.status, 201))
+          const devClientId = String((try Effect.try(() => parseJsonObject(devRegRes.text))).client_id)
+
+          const unregScopeGet = try tryPromise(() => httpRequest(
+            `${server.url}/oauth/authorize?client_id=${encodeURIComponent(devClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=s1&scope=${encodeURIComponent("vault:personal")}`,
+          ))
+          try Effect.try(() => assert.strictEqual(unregScopeGet.status, 400))
+          try Effect.try(() => assert.strictEqual((parseJsonObject(unregScopeGet.text)).error, "invalid_scope"))
+
+          const bogusScopeGet = try tryPromise(() => httpRequest(
+            `${server.url}/oauth/authorize?client_id=${encodeURIComponent(devClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=s2&scope=${encodeURIComponent("admin:all")}`,
+          ))
+          try Effect.try(() => assert.strictEqual(bogusScopeGet.status, 400))
+          try Effect.try(() => assert.strictEqual((parseJsonObject(bogusScopeGet.text)).error, "invalid_scope"))
+
+          const mixedScopeGet = try tryPromise(() => httpRequest(
+            `${server.url}/oauth/authorize?client_id=${encodeURIComponent(devClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=s3&scope=${encodeURIComponent("vault:read vault:personal dispatch:run")}`,
+          ))
+          try Effect.try(() => assert.strictEqual(mixedScopeGet.status, 200))
+          try Effect.try(() => assert.strictEqual(mixedScopeGet.text.includes("vault:personal"), false))
+          try Effect.try(() => assert.strictEqual(mixedScopeGet.text.includes("dispatch:run"), false))
+          const mixedCsrf = try Effect.try(() => extractConsentCsrfToken(mixedScopeGet.text))
+          const mixedApprove = try tryPromise(() => httpRequest(`${server.url}/oauth/authorize`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              csrf_token: mixedCsrf,
+              decision: "approve",
+              preset: "personal",
+            }).toString(),
+          }))
+          try Effect.try(() => assert.strictEqual(mixedApprove.status, 302))
+          const mixedGrantId = mixedApprove.headers["x-nubstack-grant-id"] ?? ""
+          const mixedCode = new URL(mixedApprove.headers.location ?? "").searchParams.get("code") ?? ""
+          const mixedPolicyGrant = Policy.findGrant((try policy.get()).grants, mixedGrantId)
+          try Effect.try(() => assert.strictEqual(mixedPolicyGrant.allowedSpaces.includes("SpacePersonalComms"), false))
+          const dispatchGrantsAfterMixed = (try dispatch.get()).grants
+          try Effect.try(() => assert.strictEqual(dispatchGrantsAfterMixed.some((g) => g.grantId === mixedGrantId), false))
+
+          const mixedTokenRes = try tryPromise(() => httpRequest(`${server.url}/oauth/token`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              grant_type: "authorization_code",
+              code: mixedCode,
+              client_id: devClientId,
+              redirect_uri: redirectUri,
+              code_verifier: verifier,
+            }).toString(),
+          }))
+          try Effect.try(() => assert.strictEqual(mixedTokenRes.status, 200))
+          const mixedTokenJson = try Effect.try(() => parseJsonObject(mixedTokenRes.text))
+          try Effect.try(() => assert.strictEqual(mixedTokenJson.scope, "vault:read"))
+          const mixedAccessToken = String(mixedTokenJson.access_token)
+
+          const mixedSearch = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${mixedAccessToken}`,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 10,
+              method: "tools/call",
+              params: { name: "vault_search", arguments: { query: "ScopeSentinel" } },
+            }),
+          }))
+          try Effect.try(() => assert.strictEqual(mixedSearch.status, 200))
+          try Effect.try(() => assert.ok(mixedSearch.text.includes("Dev Scope Sentinel")))
+          try Effect.try(() => assert.strictEqual(mixedSearch.text.includes("Personal Scope Sentinel"), false))
+
+          const personalOnlyReg = try tryPromise(() => httpRequest(`${server.url}/oauth/register`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              client_name: "PersonalOnly-Client",
+              redirect_uris: [redirectUri],
+              scope: "vault:personal",
+            }),
+          }))
+          const personalOnlyClientId = String((try Effect.try(() => parseJsonObject(personalOnlyReg.text))).client_id)
+          const grantsBefore = (try policy.get()).grants.length
+          const personalOnlyGet = try tryPromise(() => httpRequest(
+            `${server.url}/oauth/authorize?client_id=${encodeURIComponent(personalOnlyClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=s4&scope=${encodeURIComponent("vault:personal")}`,
+          ))
+          try Effect.try(() => assert.strictEqual(personalOnlyGet.status, 200))
+          const personalOnlyCsrf = try Effect.try(() => extractConsentCsrfToken(personalOnlyGet.text))
+          const downgradedApprove = try tryPromise(() => httpRequest(`${server.url}/oauth/authorize`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              csrf_token: personalOnlyCsrf,
+              decision: "approve",
+              preset: "dev",
+            }).toString(),
+          }))
+          try Effect.try(() => assert.strictEqual(downgradedApprove.status, 302))
+          const downgradedUrl = new URL(downgradedApprove.headers.location ?? "")
+          try Effect.try(() => assert.strictEqual(downgradedUrl.searchParams.get("error"), "invalid_scope"))
+          try Effect.try(() => assert.strictEqual(downgradedUrl.searchParams.get("code"), null))
+          try Effect.try(() => assert.strictEqual(downgradedApprove.headers["x-nubstack-grant-id"], undefined))
+          const grantsAfter = (try policy.get()).grants.length
+          try Effect.try(() => assert.strictEqual(grantsAfter, grantsBefore))
+
+          const personalNoDispatchReg = try tryPromise(() => httpRequest(`${server.url}/oauth/register`, {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              client_name: "PersonalNoDispatch-Client",
+              redirect_uris: [redirectUri],
+              scope: "vault:read vault:personal",
+            }),
+          }))
+          const personalNoDispatchClientId = String((try Effect.try(() => parseJsonObject(personalNoDispatchReg.text))).client_id)
+          const personalNoDispatchGet = try tryPromise(() => httpRequest(
+            `${server.url}/oauth/authorize?client_id=${encodeURIComponent(personalNoDispatchClientId)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&code_challenge=${encodeURIComponent(challenge)}&code_challenge_method=S256&state=s4b&scope=${encodeURIComponent("vault:read vault:personal")}`,
+          ))
+          try Effect.try(() => assert.strictEqual(personalNoDispatchGet.status, 200))
+          const personalNoDispatchCsrf = try Effect.try(() => extractConsentCsrfToken(personalNoDispatchGet.text))
+          const personalNoDispatchApprove = try tryPromise(() => httpRequest(`${server.url}/oauth/authorize`, {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded" },
+            body: new URLSearchParams({
+              csrf_token: personalNoDispatchCsrf,
+              decision: "approve",
+              preset: "personal",
+            }).toString(),
+          }))
+          try Effect.try(() => assert.strictEqual(personalNoDispatchApprove.status, 302))
+          const personalNoDispatchGrantId = personalNoDispatchApprove.headers["x-nubstack-grant-id"] ?? ""
+          const dispatchGrantsAfterPersonal = (try dispatch.get()).grants
+          try Effect.try(() => assert.strictEqual(dispatchGrantsAfterPersonal.some((g) => g.grantId === personalNoDispatchGrantId), false))
+
+          try policy.send({
+            type: "requestGrant",
+            grantId: "grant-personal-backend-check",
+            actorId: "local-agent",
+            trustedAgent: true,
+            allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes", "SpacePersonalComms"],
+            allowedSources: ["notes", "imessage"],
+            maxSensitivity: "PersonalLevel",
+            restrictedElevated: false,
+            expiresAt: 10000,
+          })
+          try policy.send({ type: "approveGrant", grantId: "grant-personal-backend-check" })
+          try policy.send({ type: "activateGrant", grantId: "grant-personal-backend-check" })
+
+          const noPersonalToken = try oauthStore.issueLocalBearerToken(
+            "grant-personal-backend-check",
+            "local-agent",
+            "vault:read vault:dev",
+          )
+          const blockedPersonalSearch = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${noPersonalToken.accessToken}`,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 11,
+              method: "tools/call",
+              params: { name: "vault_search", arguments: { query: "ScopeSentinel" } },
+            }),
+          }))
+          try Effect.try(() => assert.strictEqual(blockedPersonalSearch.status, 200))
+          try Effect.try(() => assert.ok(blockedPersonalSearch.text.includes("Dev Scope Sentinel")))
+          try Effect.try(() => assert.strictEqual(blockedPersonalSearch.text.includes("Personal Scope Sentinel"), false))
+
+          try syncPolicyAndDispatchPosture("OpenVault")
+          const openVaultBlockedPersonal = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${noPersonalToken.accessToken}`,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 110,
+              method: "tools/call",
+              params: { name: "vault_search", arguments: { query: "ScopeSentinel" } },
+            }),
+          }))
+          try Effect.try(() => assert.strictEqual(openVaultBlockedPersonal.status, 200))
+          try Effect.try(() => assert.strictEqual(openVaultBlockedPersonal.text.includes("Personal Scope Sentinel"), false))
+
+          const withPersonalToken = try oauthStore.issueLocalBearerToken(
+            "grant-personal-backend-check",
+            "local-agent",
+            "vault:read vault:personal",
+          )
+          const allowedPersonalSearch = try tryPromise(() => httpRequest(`${server.url}/mcp`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${withPersonalToken.accessToken}`,
+            },
+            body: JSON.stringify({
+              jsonrpc: "2.0",
+              id: 12,
+              method: "tools/call",
+              params: { name: "vault_search", arguments: { query: "ScopeSentinel" } },
+            }),
+          }))
+          try Effect.try(() => assert.strictEqual(allowedPersonalSearch.status, 200))
+          try Effect.try(() => assert.ok(allowedPersonalSearch.text.includes("Dev Scope Sentinel")))
+          try Effect.try(() => assert.ok(allowedPersonalSearch.text.includes("Personal Scope Sentinel")))
+        },
+        effect {
+          tryPromise(() => server.close()) catch () => undefined
+        },
+      )
     }
   })
 })

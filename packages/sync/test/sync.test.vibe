@@ -134,9 +134,16 @@ module node {
       })
     })
   }
+  /** @throws {Error} */
+  export async function fetchRelayStatusNode(url: string, authorization?: string): Promise<number> {
+    const res = await fetch(url, {
+      ...(authorization !== undefined ? { headers: { authorization } } : {}),
+    })
+    return res.status
+  }
 }
 
-import { startMockS3AndBlossomServer } from node
+import { fetchRelayStatusNode, startMockS3AndBlossomServer } from node
 
 effect function makeMemorySyncMachine(): SyncSpec.Machine.Shape!! {
   provide SyncSpec.machine() {
@@ -189,11 +196,39 @@ describe("@nubstack/sync whole-journey suite", () => {
           nowSec,
           expectedAudienceDid: phone.did,
           requiredCapability: { with: "vault/capsules", can: "sync/pull" },
+          trustedRootDids: [mac.did],
         })
         try Effect.try(() => {
           assert.strictEqual(verifiedChild.iss, vps.did)
           assert.strictEqual(verifiedChild.aud, phone.did)
         })
+
+        const rogue = try generateDeviceIdentity("PhoneDevice")
+        const rogueRoot = try issueUcan(rogue, {
+          audienceDid: vps.did,
+          capabilities: [{ with: "vault/*", can: "sync/*" }],
+          expiresAtSec: nowSec + 3600,
+        })
+        const rogueDelegated = try issueUcan(vps, {
+          audienceDid: phone.did,
+          capabilities: [{ with: "vault/capsules", can: "sync/pull" }],
+          expiresAtSec: nowSec + 1800,
+          proofs: [rogueRoot],
+        })
+        const untrustedRootExit = try exit(
+          verifyUcan(rogueRoot, {
+            nowSec,
+            expectedAudienceDid: vps.did,
+            trustedRootDids: [mac.did],
+          }),
+        )
+        const untrustedDelegatedExit = try exit(
+          verifyUcan(rogueDelegated, {
+            nowSec,
+            expectedAudienceDid: phone.did,
+            trustedRootDids: [mac.did],
+          }),
+        )
 
         const escalatedUcan = try issueUcan(vps, {
           audienceDid: phone.did,
@@ -223,7 +258,92 @@ describe("@nubstack/sync whole-journey suite", () => {
           assert.strictEqual(Exit.isFailure(expiredExit), true)
           assert.strictEqual(Exit.isFailure(revokedNonceExit), true)
           assert.strictEqual(Exit.isFailure(revokedIssuerExit), true)
+          assert.strictEqual(Exit.isFailure(untrustedRootExit), true)
+          assert.strictEqual(Exit.isFailure(untrustedDelegatedExit), true)
         })
+
+        const badSigPaddingExit = try exit(
+          verifyUcan(`${rootUcan}=`, { nowSec, expectedAudienceDid: vps.did, trustedRootDids: [mac.did] }),
+        )
+        const badSigBangExit = try exit(
+          verifyUcan(`${rootUcan}!`, { nowSec, expectedAudienceDid: vps.did, trustedRootDids: [mac.did] }),
+        )
+        try Effect.try(() => {
+          assert.strictEqual(Exit.isFailure(badSigPaddingExit), true)
+          assert.strictEqual(Exit.isFailure(badSigBangExit), true)
+        })
+
+        const repeatedProofs = Array.from({ length: 33 }, () => rootUcan)
+        const floodedUcan = try issueUcan(vps, {
+          audienceDid: phone.did,
+          capabilities: [{ with: "vault/capsules", can: "sync/pull" }],
+          expiresAtSec: nowSec + 1800,
+          proofs: repeatedProofs,
+        })
+        const floodedExit = try exit(
+          verifyUcan(floodedUcan, { nowSec, expectedAudienceDid: phone.did, trustedRootDids: [mac.did] }),
+        )
+        try Effect.try(() => assert.strictEqual(Exit.isFailure(floodedExit), true))
+
+        const dupProofUcan = try issueUcan(vps, {
+          audienceDid: phone.did,
+          capabilities: [{ with: "vault/capsules", can: "sync/pull" }],
+          expiresAtSec: nowSec + 1800,
+          proofs: [rootUcan, rootUcan],
+        })
+        const verifiedDup = try verifyUcan(dupProofUcan, {
+          nowSec,
+          expectedAudienceDid: phone.did,
+          trustedRootDids: [mac.did],
+        })
+        try Effect.try(() => assert.strictEqual(verifiedDup.iss, vps.did))
+
+        const rogueMid = try issueUcan(rogue, {
+          audienceDid: phone.did,
+          capabilities: [{ with: "vault/capsules", can: "sync/pull" }],
+          expiresAtSec: nowSec + 1800,
+          proofs: [rootUcan],
+        })
+        const vpsMid = try issueUcan(vps, {
+          audienceDid: phone.did,
+          capabilities: [{ with: "vault/capsules", can: "sync/pull" }],
+          expiresAtSec: nowSec + 1800,
+          proofs: [rootUcan],
+        })
+        const diamondLeaf = try issueUcan(phone, {
+          audienceDid: mac.did,
+          capabilities: [{ with: "vault/capsules", can: "sync/pull" }],
+          expiresAtSec: nowSec + 1200,
+          proofs: [vpsMid, rogueMid],
+        })
+        const diamondExit = try exit(
+          verifyUcan(diamondLeaf, { nowSec, expectedAudienceDid: mac.did, trustedRootDids: [mac.did] }),
+        )
+        try Effect.try(() => assert.strictEqual(Exit.isFailure(diamondExit), true))
+
+        const authRelay = try startBlindRelayServer({
+          relayId: "case-insensitive-bearer-relay",
+          trustedRootDids: [mac.did],
+          requireAudienceDid: vps.did,
+          requiredCapability: { with: "vault/*", can: "sync/*" },
+        })
+        try ensuring(
+          effect {
+            const healthStatus = try tryPromise(() => fetchRelayStatusNode(`${authRelay.url}/health`))
+            const missingBearer = try tryPromise(() => fetchRelayStatusNode(`${authRelay.url}/capsules`))
+            const emptyBearer = try tryPromise(() => fetchRelayStatusNode(`${authRelay.url}/capsules`, "Bearer   "))
+            const lowerBearer = try tryPromise(() => fetchRelayStatusNode(`${authRelay.url}/capsules`, `bearer ${rootUcan}`))
+            const upperBearer = try tryPromise(() => fetchRelayStatusNode(`${authRelay.url}/capsules`, `BEARER   ${rootUcan}`))
+            try Effect.try(() => {
+              assert.strictEqual(healthStatus, 200)
+              assert.strictEqual(missingBearer, 401)
+              assert.strictEqual(emptyBearer, 401)
+              assert.strictEqual(lowerBearer, 200)
+              assert.strictEqual(upperBearer, 200)
+            })
+          },
+          authRelay.close(),
+        )
       },
   )
 

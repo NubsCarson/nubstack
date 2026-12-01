@@ -1,11 +1,13 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"; spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { makeVaultStoreMcpLayer, startHttpMcpServer } from "@nubstack/mcp";
 import { openVaultStore } from "@nubstack/storage";
-import { createBlindRelayHandler, startBlindRelayServer } from "@nubstack/sync";
+import { createBlindRelayHandler, generateDeviceIdentity, issueUcan, startBlindRelayServer } from "@nubstack/sync";
 import { Effect } from "effect";
 import { describe, expect, test } from "vitest";
 import { commands, createLiveConsoleApiHandler, defineCommand, runCli, type CliIo, type LiveConsoleSnapshot } from "../src/index.ts";
@@ -28,6 +30,21 @@ function createRecorder(): { readonly io: CliIo; readonly out: () => string; rea
     out: () => stdout.join(""),
     err: () => stderr.join(""),
   };
+}
+
+function sendRawHttp(port: number, rawRequest: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect({ host: "127.0.0.1", port });
+    const chunks: Buffer[] = [];
+    socket.on("connect", () => {
+      socket.write(rawRequest);
+    });
+    socket.on("data", (chunk: Buffer | string) => {
+      chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+    });
+    socket.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
+    socket.on("error", reject);
+  });
 }
 
 function parseJson(raw: string): Record<string, unknown> {
@@ -490,6 +507,84 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
           });
           expect(forbiddenRes.status).toBe(403);
 
+          const proxiedSnapRes = await fetch(`${server.url}/api/console/snapshot`, {
+            headers: { accept: "application/json", "x-forwarded-for": "203.0.113.9" },
+          });
+          expect(proxiedSnapRes.status).toBe(403);
+
+          const crossOriginRes = await fetch(`${server.url}/api/console/action`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-nubstack-console": "1",
+              origin: "https://evil.example",
+            },
+            body: JSON.stringify({ action: "setPosture", payload: { nextPosture: "OpenVault" } }),
+          });
+          expect(crossOriginRes.status).toBe(403);
+
+          const missingHostRaw = await sendRawHttp(
+            server.port,
+            "GET /api/console/snapshot HTTP/1.0\r\nAccept: application/json\r\n\r\n",
+          );
+          expect(missingHostRaw).toMatch(/^HTTP\/1\.[01] 403 /);
+
+          const spoofedHostLocalhost = await sendRawHttp(
+            server.port,
+            "GET /api/console/snapshot HTTP/1.1\r\nHost: localhost:4180@evil.com\r\nConnection: close\r\n\r\n",
+          );
+          expect(spoofedHostLocalhost).toMatch(/^HTTP\/1\.[01] 403 /);
+
+          const spoofedHostIp = await sendRawHttp(
+            server.port,
+            "GET /api/console/snapshot HTTP/1.1\r\nHost: 127.0.0.1:4180@evil.com\r\nConnection: close\r\n\r\n",
+          );
+          expect(spoofedHostIp).toMatch(/^HTTP\/1\.[01] 403 /);
+
+          const fakeLoopbackIncoming = { socket: { remoteAddress: "::1" } } as unknown as IncomingMessage;
+          const fakeRes = {} as unknown as ServerResponse;
+          const spoofedIpv6Res = await consoleApi({
+            method: "GET",
+            url: "/api/console/snapshot",
+            pathname: "/api/console/snapshot",
+            searchParams: {},
+            headers: { host: "[::1].evil.com" },
+            rawBody: "",
+            incoming: fakeLoopbackIncoming,
+            response: fakeRes,
+          });
+          expect(spoofedIpv6Res?.status).toBe(403);
+
+          const validIpv6Res = await consoleApi({
+            method: "GET",
+            url: "/api/console/snapshot",
+            pathname: "/api/console/snapshot",
+            searchParams: {},
+            headers: { host: "[::1]:4180" },
+            rawBody: "",
+            incoming: fakeLoopbackIncoming,
+            response: fakeRes,
+          });
+          expect(validIpv6Res?.status).toBe(200);
+
+          for (const badOrigin of ["file://localhost", "javascript://localhost", "ws://127.0.0.1:4180"]) {
+            const badOriginRes = await fetch(`${server.url}/api/console/snapshot`, {
+              headers: { accept: "application/json", origin: badOrigin },
+            });
+            expect(badOriginRes.status).toBe(403);
+          }
+
+          for (const [headerName, headerValue] of [
+            ["x-forwarded-host", "evil.example"],
+            ["x-forwarded-proto", "https"],
+            ["via", "1.1 tunnel.example"],
+          ] as const) {
+            const proxyRes = await fetch(`${server.url}/api/console/snapshot`, {
+              headers: { accept: "application/json", [headerName]: headerValue },
+            });
+            expect(proxyRes.status).toBe(403);
+          }
+
           const fileContent = "Live console dropped architecture brief for SQLite WAL verification.";
           const dropRes = await fetch(`${server.url}/api/console/action`, {
             method: "POST",
@@ -648,6 +743,176 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       expect(linuxData.content).toContain("[Unit]");
       expect(linuxData.content).toContain("ExecStart=");
       expect(linuxData.content).toContain("--watch");
+
+      const crlfDir = path.join(tmpRoot, "systemd-crlf");
+      const lfInject = await runJson([
+        "daemon",
+        "install",
+        "--platform",
+        "linux",
+        "--data-dir",
+        vaultDir,
+        "--out-dir",
+        crlfDir,
+        "--issuer",
+        "https://vault.example\nExecStartPre=/bin/evil",
+      ]);
+      expect(lfInject.code).not.toBe(0);
+      expect(lfInject.json.ok).toBe(false);
+      expect(fs.existsSync(path.join(crlfDir, "nubstack.service"))).toBe(false);
+
+      const crInject = await runJson([
+        "daemon",
+        "install",
+        "--platform",
+        "linux",
+        "--data-dir",
+        vaultDir,
+        "--out-dir",
+        crlfDir,
+        "--runner",
+        "claude-mac\rUser=root",
+      ]);
+      expect(crInject.code).not.toBe(0);
+      expect(crInject.json.ok).toBe(false);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('fails closed on empty --trusted-roots and enforces UCAN root, audience, and capability on sync relay & serve --relay (spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware")', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-trusted-roots-"));
+    const vaultDir = path.join(tmpRoot, "vault");
+    try {
+      const initRes = await runJson(["init", "--data-dir", vaultDir, "--device-name", "root-mac", "--platform", "mac"]);
+      expect(initRes.code).toBe(0);
+
+      const serveHelp = await runJson(["serve", "--help"]);
+      expect(String((serveHelp.json.data as { readonly usage: string }).usage)).toContain("--trusted-roots");
+      const syncHelp = await runJson(["sync", "--help"]);
+      expect(String((syncHelp.json.data as { readonly usage: string }).usage)).toContain("--trusted-roots");
+
+      for (const badRoots of ["", " , ", "not-a-did"]) {
+        const badSync = await runJson(["sync", "relay", "--port", "0", "--trusted-roots", badRoots, "--smoke", "--data-dir", vaultDir]);
+        expect(badSync.code).toBe(2);
+        expect(badSync.json.ok).toBe(false);
+
+        const badServe = await runJson(["serve", "--relay", "--port", "0", "--trusted-roots", badRoots, "--smoke", "--data-dir", vaultDir]);
+        expect(badServe.code).toBe(2);
+        expect(badServe.json.ok).toBe(false);
+      }
+
+      const rootId = await Effect.runPromise(generateDeviceIdentity("MacDevice"));
+      const relayId = await Effect.runPromise(generateDeviceIdentity("VpsDevice"));
+      const otherId = await Effect.runPromise(generateDeviceIdentity("PhoneDevice"));
+
+      const smokeSync = await runJson([
+        "sync",
+        "relay",
+        "--port",
+        "0",
+        "--trusted-roots",
+        rootId.did,
+        "--did",
+        relayId.did,
+        "--smoke",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(smokeSync.code).toBe(0);
+      expect(smokeSync.json.ok).toBe(true);
+
+      const smokeServe = await runJson([
+        "serve",
+        "--relay",
+        "--port",
+        "0",
+        "--trusted-roots",
+        rootId.did,
+        "--smoke",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(smokeServe.code).toBe(0);
+      expect(smokeServe.json.ok).toBe(true);
+
+      const child = spawn(
+        process.execPath,
+        [mainPath, "sync", "relay", "--host", "127.0.0.1", "--port", "0", "--trusted-roots", rootId.did, "--did", relayId.did, "--data-dir", vaultDir],
+        { cwd: templateRoot, stdio: ["ignore", "pipe", "pipe"] },
+      );
+      try {
+        const relayUrl = await new Promise<string>((resolve, reject) => {
+          let stdout = "";
+          let stderr = "";
+          child.stdout.on("data", (chunk: Buffer) => {
+            stdout += chunk.toString("utf8");
+            const match = /listening on (http:\/\/\S+)/.exec(stdout);
+            if (match?.[1]) {
+              resolve(match[1]);
+            }
+          });
+          child.stderr.on("data", (chunk: Buffer) => {
+            stderr += chunk.toString("utf8");
+          });
+          child.once("exit", (code) => {
+            reject(new Error(`Relay exited early (${String(code)}): ${stderr}`));
+          });
+        });
+
+        const nowSec = Math.floor(Date.now() / 1000);
+        const healthRes = await fetch(`${relayUrl}/health`);
+        expect(healthRes.status).toBe(200);
+
+        const noAuthRes = await fetch(`${relayUrl}/capsules`);
+        expect(noAuthRes.status).toBe(401);
+
+        const emptyCapToken = await Effect.runPromise(
+          issueUcan(rootId, {
+            audienceDid: relayId.did,
+            capabilities: [],
+            expiresAtSec: nowSec + 3600,
+          }),
+        );
+        const emptyCapRes = await fetch(`${relayUrl}/capsules`, {
+          headers: { authorization: `Bearer ${emptyCapToken}` },
+        });
+        expect(emptyCapRes.status).toBe(403);
+
+        const wrongAudToken = await Effect.runPromise(
+          issueUcan(rootId, {
+            audienceDid: otherId.did,
+            capabilities: [{ with: "vault/*", can: "sync/*" }],
+            expiresAtSec: nowSec + 3600,
+          }),
+        );
+        const wrongAudRes = await fetch(`${relayUrl}/capsules`, {
+          headers: { authorization: `Bearer ${wrongAudToken}` },
+        });
+        expect(wrongAudRes.status).toBe(403);
+
+        const validToken = await Effect.runPromise(
+          issueUcan(rootId, {
+            audienceDid: relayId.did,
+            capabilities: [{ with: "vault/*", can: "sync/*" }],
+            expiresAtSec: nowSec + 3600,
+          }),
+        );
+        const validRes = await fetch(`${relayUrl}/capsules`, {
+          headers: { authorization: `bearer ${validToken}` },
+        });
+        expect(validRes.status).toBe(200);
+      } finally {
+        const closed = new Promise<void>((resolve) => {
+          if (child.exitCode !== null) {
+            resolve();
+            return;
+          }
+          child.once("close", () => resolve());
+        });
+        child.kill("SIGTERM");
+        await closed;
+      }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

@@ -10,6 +10,7 @@ export {
   decryptWithMasterKey,
   encryptWithMasterKey,
   generateMasterKey,
+  isValidMasterKeyHex,
   type AesGcmBox,
 } from "./crypto.vibe"
 

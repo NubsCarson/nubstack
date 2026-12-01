@@ -428,6 +428,38 @@ effect function handleOAuthRegister(store: OAuthStoreState, request: RawHttpRequ
   })
 }
 
+function normalizeIntersectedScopes(rawScope: string, allowedScopes: readonly string[]): readonly string[] {
+  const supportedSet = new Set<string>(SUPPORTED_OAUTH_SCOPES)
+  const allowedSet = new Set<string>(allowedScopes)
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const token of rawScope.split(/\s+/)) {
+    if (token !== "" && supportedSet.has(token) && allowedSet.has(token) && !seen.has(token)) {
+      seen.add(token)
+      out.push(token)
+    }
+  }
+  return out
+}
+
+function redirectWithParams(
+  redirectUri: string,
+  params: Readonly<Record<string, string>>,
+  extraHeaders?: Readonly<Record<string, string>>,
+): HttpResponseSpec {
+  const qs = new URLSearchParams(params).toString()
+  const sep = redirectUri.includes("?") ? "&" : "?"
+  return {
+    status: 302,
+    headers: {
+      location: `${redirectUri}${sep}${qs}`,
+      "cache-control": "no-store",
+      ...(extraHeaders ?? {}),
+    },
+    body: "",
+  }
+}
+
 effect function handleOAuthAuthorizeGet(store: OAuthStoreState, request: RawHttpRequest) {
   const policy = try Policy.Machine
   const clientId = request.searchParams.client_id ?? ""
@@ -436,7 +468,6 @@ effect function handleOAuthAuthorizeGet(store: OAuthStoreState, request: RawHttp
   const codeChallenge = request.searchParams.code_challenge ?? ""
   const codeChallengeMethod = request.searchParams.code_challenge_method ?? ""
   const state = request.searchParams.state ?? ""
-  const scope = request.searchParams.scope ?? "vault:read vault:dev"
 
   const client = store.clients.get(clientId)
   if (!client) {
@@ -451,6 +482,15 @@ effect function handleOAuthAuthorizeGet(store: OAuthStoreState, request: RawHttp
   if (codeChallengeMethod !== "S256" || codeChallenge.length < 32) {
     return jsonResponse(400, { error: "invalid_request", error_description: "PKCE S256 code_challenge is required" })
   }
+  const rawScope = request.searchParams.scope ?? client.scopes.join(" ")
+  const permittedScopes = normalizeIntersectedScopes(rawScope, client.scopes)
+  if (permittedScopes.length === 0) {
+    return jsonResponse(400, {
+      error: "invalid_scope",
+      error_description: "Requested scope contains no supported scopes registered for this client",
+    })
+  }
+  const scope = permittedScopes.join(" ")
 
   const csrfToken = try orDie(Effect.try(() => randomOpaqueToken(24)))
   const csrfHash = sha256Hex(csrfToken)
@@ -507,23 +547,29 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
   store.consents.set(csrfHash, { ...pending, used: true })
 
   if (decision !== "approve") {
-    const denyParams = new URLSearchParams({
+    return redirectWithParams(pending.redirectUri, {
       error: "access_denied",
       ...(pending.state !== "" ? { state: pending.state } : {}),
     })
-    return {
-      status: 302,
-      headers: {
-        location: `${pending.redirectUri}?${denyParams.toString()}`,
-        "cache-control": "no-store",
-      },
-      body: "",
-    }
   }
 
-  const dispatchScopeRequested = pending.scope.split(/\s+/).includes("dispatch:run")
+  const client = store.clients.get(pending.clientId)
+  const requestedScopes = client ? normalizeIntersectedScopes(pending.scope, client.scopes) : []
   const isPersonalPreset = preset === "personal"
-  const presetConfig = GRANT_PRESETS[isPersonalPreset ? "personal" : "dev"]
+  const grantedScopes = isPersonalPreset
+    ? requestedScopes
+    : requestedScopes.filter((s) => s !== "vault:personal")
+  if (grantedScopes.length === 0) {
+    return redirectWithParams(pending.redirectUri, {
+      error: "invalid_scope",
+      error_description: "No requested scopes are permitted under the selected consent preset",
+      ...(pending.state !== "" ? { state: pending.state } : {}),
+    })
+  }
+  const effectiveScope = grantedScopes.join(" ")
+  const personalScopeGranted = isPersonalPreset && grantedScopes.includes("vault:personal")
+  const dispatchScopeRequested = grantedScopes.includes("dispatch:run")
+  const presetConfig = GRANT_PRESETS[personalScopeGranted ? "personal" : "dev"]
   const grantId = `grant-${(try orDie(Effect.try(() => randomOpaqueToken(9)))).slice(0, 12)}`
   const policyState = try policy.get()
   const expiresAt = policyState.clock + 86400
@@ -532,7 +578,7 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
     type: "requestGrant",
     grantId,
     actorId: pending.clientName,
-    trustedAgent: isPersonalPreset,
+    trustedAgent: personalScopeGranted,
     allowedSpaces: [...presetConfig.allowedSpaces],
     allowedSources: [...presetConfig.allowedSources],
     maxSensitivity: presetConfig.maxSensitivity,
@@ -546,7 +592,7 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
   const allowedRunners = allowedRunnersRaw !== ""
     ? allowedRunnersRaw.split(",").map((r) => r.trim()).filter((r) => r.length > 0)
     : currentDispatch.runnerIds
-  if (dispatchScopeRequested || isPersonalPreset) {
+  if (dispatchScopeRequested) {
     dispatch.send({
       type: "registerDispatchGrant",
       grantId,
@@ -565,24 +611,19 @@ effect function handleOAuthAuthorizePost(store: OAuthStoreState, request: RawHtt
     codeChallenge: pending.codeChallenge,
     grantId,
     actorId: pending.clientName,
-    scope: pending.scope,
+    scope: effectiveScope,
     expiresAt: now + 300,
     used: false,
   })
 
-  const redirectParams = new URLSearchParams({
-    code,
-    ...(pending.state !== "" ? { state: pending.state } : {}),
-  })
-  return {
-    status: 302,
-    headers: {
-      location: `${pending.redirectUri}?${redirectParams.toString()}`,
-      "cache-control": "no-store",
-      "x-nubstack-grant-id": grantId,
+  return redirectWithParams(
+    pending.redirectUri,
+    {
+      code,
+      ...(pending.state !== "" ? { state: pending.state } : {}),
     },
-    body: "",
-  }
+    { "x-nubstack-grant-id": grantId },
+  )
 }
 
 effect function handleOAuthToken(store: OAuthStoreState, request: RawHttpRequest) {
@@ -725,5 +766,6 @@ export effect function authenticateBearerHeader(
     grantId: record.grantId,
     actorId: record.actorId,
     humanConfirmed: false,
+    scopes: record.scope.split(/\s+/).filter((s) => s.length > 0),
   }
 }

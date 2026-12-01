@@ -163,19 +163,101 @@ module node {
 
 import { queryImessageRowsReadOnly } from node
 
-function extractTextFromAttributedBody(blob: Uint8Array | null): string {
-  if (!blob || blob.byteLength === 0) return ""
-  const decoded = utf8Decode(blob)
-  const nsStringIndex = decoded.indexOf("NSString")
-  if (nsStringIndex >= 0) {
-    const cleaned = decoded
-      .slice(nsStringIndex + 8)
-      .replace(/[^\x20-\x7E\n\r\t]/g, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-    if (cleaned.length > 0) return cleaned
+const NSSTRING_MARKER = new Uint8Array([0x4e, 0x53, 0x53, 0x74, 0x72, 0x69, 0x6e, 0x67])
+
+function findSubarray(haystack: Uint8Array, needle: Uint8Array): number {
+  const limit = haystack.byteLength - needle.byteLength
+  for (let i = 0; i <= limit; i++) {
+    let matched = true
+    for (let j = 0; j < needle.byteLength; j++) {
+      if (haystack[i + j] !== needle[j]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return i
   }
-  return decoded.replace(/[^\x20-\x7E\n\r\t]/g, " ").replace(/\s+/g, " ").trim()
+  return -1
+}
+
+function decodeTypedStreamUtf8(blob: Uint8Array, plusIndex: number): string | undefined {
+  const lenPos = plusIndex + 1
+  if (lenPos >= blob.byteLength) return undefined
+  const b0 = blob[lenPos] ?? 0
+  let byteLen: number
+  let textStart: number
+  if (b0 < 0x80) {
+    byteLen = b0
+    textStart = lenPos + 1
+  } else if (b0 === 0x81 && lenPos + 2 < blob.byteLength) {
+    byteLen = (blob[lenPos + 1] ?? 0) | ((blob[lenPos + 2] ?? 0) << 8)
+    textStart = lenPos + 3
+  } else if (b0 === 0x82 && lenPos + 4 < blob.byteLength) {
+    byteLen =
+      ((blob[lenPos + 1] ?? 0) |
+        ((blob[lenPos + 2] ?? 0) << 8) |
+        ((blob[lenPos + 3] ?? 0) << 16) |
+        ((blob[lenPos + 4] ?? 0) << 24)) >>>
+      0
+    textStart = lenPos + 5
+  } else if (b0 === 0x83 && lenPos + 8 < blob.byteLength) {
+    const high =
+      ((blob[lenPos + 5] ?? 0) |
+        ((blob[lenPos + 6] ?? 0) << 8) |
+        ((blob[lenPos + 7] ?? 0) << 16) |
+        ((blob[lenPos + 8] ?? 0) << 24)) >>>
+      0
+    if (high !== 0) return undefined
+    byteLen =
+      ((blob[lenPos + 1] ?? 0) |
+        ((blob[lenPos + 2] ?? 0) << 8) |
+        ((blob[lenPos + 3] ?? 0) << 16) |
+        ((blob[lenPos + 4] ?? 0) << 24)) >>>
+      0
+    textStart = lenPos + 9
+  } else {
+    return undefined
+  }
+  const textEnd = textStart + byteLen
+  if (byteLen < 0 || textEnd > blob.byteLength) return undefined
+  if (textEnd < blob.byteLength && blob[textEnd] !== 0x86) return undefined
+  return utf8Decode(blob.subarray(textStart, textEnd)).trim()
+}
+
+function sanitizeUtf8Fallback(raw: string): string {
+  const markerIdx = raw.search(/(?:NSDictionary|NSNumber|NSObject|__kIM[A-Za-z]+)/)
+  const bounded = markerIdx >= 0 ? raw.slice(0, markerIdx) : raw
+  let out = ""
+  for (let i = 0; i < bounded.length; i++) {
+    const code = bounded.charCodeAt(i)
+    const isDisallowedControl =
+      (code < 0x20 && code !== 0x09 && code !== 0x0a && code !== 0x0d) ||
+      code === 0x7f ||
+      code === 0xfffd
+    out += isDisallowedControl ? " " : bounded[i] ?? ""
+  }
+  return out.replace(/\s+/g, " ").trim()
+}
+
+export function extractTextFromAttributedBody(blob: Uint8Array | null): string {
+  if (!blob || blob.byteLength === 0) return ""
+  const nsIdx = findSubarray(blob, NSSTRING_MARKER)
+  if (nsIdx >= 0) {
+    const searchStart = nsIdx + NSSTRING_MARKER.byteLength
+    const searchLimit = Math.min(blob.byteLength, searchStart + 32)
+    for (let i = searchStart; i < searchLimit; i++) {
+      if (blob[i] === 0x2b) {
+        const typed = decodeTypedStreamUtf8(blob, i)
+        if (typed !== undefined) return typed
+        const fallbackAfterPlus = sanitizeUtf8Fallback(utf8Decode(blob.subarray(i + 1)))
+        if (fallbackAfterPlus.length > 0) return fallbackAfterPlus
+        break
+      }
+    }
+    const fallbackAfterMarker = sanitizeUtf8Fallback(utf8Decode(blob.subarray(searchStart)))
+    if (fallbackAfterMarker.length > 0) return fallbackAfterMarker
+  }
+  return sanitizeUtf8Fallback(utf8Decode(blob))
 }
 
 export interface ImessageConnectorConfig {

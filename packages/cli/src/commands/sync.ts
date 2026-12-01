@@ -16,6 +16,7 @@ import {
   mapCliPlatform,
   readStoredEnvelopes,
   resolveDataDir,
+  splitCsv,
   waitForShutdownSignal,
   withVaultStore,
   writeNodeMetadata,
@@ -92,10 +93,28 @@ export async function runSyncPass(
   };
 }
 
+export const RELAY_REQUIRED_CAPABILITY = { with: "vault/*", can: "sync/*" } as const;
+
+export function parseTrustedRootDids(
+  rawFlag: string | undefined,
+): { readonly ok: true; readonly trustedRootDids?: readonly string[] } | { readonly ok: false; readonly message: string } {
+  if (rawFlag === undefined) {
+    return { ok: true };
+  }
+  const dids = splitCsv(rawFlag);
+  if (dids.length === 0 || dids.some((did) => !did.startsWith("did:"))) {
+    return {
+      ok: false,
+      message: "--trusted-roots requires a comma-separated list of valid device DIDs (e.g. did:key:z6Mk...)",
+    };
+  }
+  return { ok: true, trustedRootDids: dids };
+}
+
 export const syncCommand = defineCommand({
   name: "sync",
   summary: "MIT end-to-end encrypted HLC capsule sync across Mac, VPS, Pi, Linux, Windows, and Phone",
-  usage: "nubstack sync <identity|status|authorize-device|revoke-device|seal|push|pull|sync-once|relay> [options] [--json]",
+  usage: "nubstack sync <identity|status|authorize-device|revoke-device|seal|push|pull|sync-once|relay> [--relay <url>] [--did <did>] [--trusted-roots <csv>] [options] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     relay: { kind: "string", short: "r", description: "Blind relay base URL (e.g. http://127.0.0.1:4190)" },
@@ -107,6 +126,7 @@ export const syncCommand = defineCommand({
     "note-value": { kind: "string", description: "Note value for seal delta operation" },
     host: { kind: "string", description: "Host for blind relay server (default 127.0.0.1)" },
     port: { kind: "string", description: "Port for blind relay server (default 4190)" },
+    "trusted-roots": { kind: "string", description: "CSV of trusted root device DIDs required for UCAN auth on relay" },
     smoke: { kind: "boolean", description: "Start relay, verify health, and stop immediately" },
   },
   run: async ({ flags, positionals }, ctx) => {
@@ -134,9 +154,27 @@ export const syncCommand = defineCommand({
       const parsedPort = flags.port !== undefined ? Number.parseInt(flags.port, 10) : 4190;
       const port = Number.isNaN(parsedPort) ? 4190 : parsedPort;
       const relayId = flags["relay-id"] ?? "nubstack-blind-relay";
-      const handle = await Effect.runPromise(startBlindRelayServer({ relayId, host, port }));
+      const parsedRoots = parseTrustedRootDids(flags["trusted-roots"]);
+      if (!parsedRoots.ok) {
+        return { ok: false, exitCode: 2, message: parsedRoots.message };
+      }
+      const audienceDid = flags.did?.trim();
+      const handle = await Effect.runPromise(
+        startBlindRelayServer({
+          relayId,
+          host,
+          port,
+          ...(parsedRoots.trustedRootDids !== undefined
+            ? {
+                trustedRootDids: parsedRoots.trustedRootDids,
+                requiredCapability: RELAY_REQUIRED_CAPABILITY,
+              }
+            : {}),
+          ...(audienceDid ? { requireAudienceDid: audienceDid } : {}),
+        }),
+      );
       if (flags.smoke) {
-        const res = await fetch(`${handle.url}/capsules`);
+        const res = await fetch(`${handle.url}/health`);
         await Effect.runPromise(handle.close());
         if (!res.ok) {
           return { ok: false, message: `Relay smoke check returned HTTP ${String(res.status)}` };

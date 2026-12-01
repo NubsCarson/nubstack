@@ -17,7 +17,7 @@ import {
 } from "./runtime.vibe";
 
 type ConsoleRuntime = ManagedRuntime.ManagedRuntime<ConsoleServices, never>;
-export type ConsoleConnectionState = "connecting" | "live" | "disconnected";
+type ConsoleConnectionState = "connecting" | "live" | "disconnected";
 
 interface ConsoleStoreState {
   readonly snapshot: ConsoleSnapshot;
@@ -67,11 +67,11 @@ function canProbeLiveDaemon(): boolean {
 
 const stores = new WeakMap<ConsoleRuntime, ConsoleStore>();
 
-function storeFor(runtime: ConsoleRuntime, allowProbe: boolean): ConsoleStore {
+function storeFor(runtime: ConsoleRuntime): ConsoleStore {
   const existing = stores.get(runtime);
   if (existing) return existing;
 
-  const probeEnabled = allowProbe && canProbeLiveDaemon();
+  const probeEnabled = canProbeLiveDaemon();
   let state: ConsoleStoreState = {
     snapshot: runtime.runSync(readSnapshot()),
     connectionState: probeEnabled ? "connecting" : "disconnected",
@@ -260,7 +260,7 @@ function storeFor(runtime: ConsoleRuntime, allowProbe: boolean): ConsoleStore {
   return store;
 }
 
-export const defaultConsoleRuntime: ConsoleRuntime = createConsoleRuntime();
+const defaultConsoleRuntime: ConsoleRuntime = createConsoleRuntime();
 
 export interface ConsoleActions {
   readonly setPosture: (nextPosture: Policy.VaultPosture) => void;
@@ -285,17 +285,14 @@ export interface ConsoleActions {
   readonly revokeCapsule: (capsuleId: string) => void;
 }
 
-export function useConsole(
-  runtime: ConsoleRuntime = defaultConsoleRuntime,
-  probeLive = true,
-): {
+export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
   readonly snapshot: ConsoleSnapshot;
   readonly connectionState: ConsoleConnectionState;
   readonly searchResult: ConsoleSearchResult | null;
   readonly isSearching: boolean;
   readonly actions: ConsoleActions;
 } {
-  const store = storeFor(runtime, probeLive);
+  const store = storeFor(runtime);
   const storeState = useSyncExternalStore(store.subscribe, store.get, store.get);
 
   const actions = useMemo<ConsoleActions>(

@@ -22,7 +22,7 @@ import {
   withVaultStore,
 } from "../vault-context.ts";
 import { expandIngestSources, runIngestPass } from "./ingest.ts";
-import { runSyncPass } from "./sync.ts";
+import { parseTrustedRootDids, RELAY_REQUIRED_CAPABILITY, runSyncPass } from "./sync.ts";
 
 function contentTypeForPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -159,13 +159,14 @@ function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest)
 export const serveCommand = defineCommand({
   name: "serve",
   summary: "Start the nubstack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
-  usage: "nubstack serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
+  usage: "nubstack serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--trusted-roots <csv>] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     host: { kind: "string", description: "Bind address (default 127.0.0.1)" },
     port: { kind: "string", short: "p", description: "HTTP port (default 4180; 0 for ephemeral)" },
     issuer: { kind: "string", description: "Public OAuth issuer URL (e.g. Tailscale/Cloudflare Tunnel URL)" },
     relay: { kind: "boolean", description: "Also mount a blind E2EE capsule relay on /capsules/*" },
+    "trusted-roots": { kind: "string", description: "CSV of trusted root device DIDs required for UCAN auth on --relay" },
     watch: { kind: "boolean", description: "Enable background autopilot scheduler (auto-ingest, auto-sync, and/or runner ticks)" },
     "watch-sources": { kind: "string", description: "CSV sources to auto-ingest when --watch is enabled (default codex,antigravity,claude-code,imessage)" },
     "watch-path": { kind: "string", description: "Optional directory path for files connector under --watch" },
@@ -186,7 +187,21 @@ export const serveCommand = defineCommand({
     const packagedConsole = path.join(ctx.rootDir, "console");
     const defaultConsoleDist = fs.existsSync(monorepoConsole) ? monorepoConsole : packagedConsole;
     const consoleDir = flags["console-dir"] ?? (fs.existsSync(defaultConsoleDist) ? defaultConsoleDist : undefined);
-    const blindRelay = flags.relay ? createBlindRelayHandler({ relayId: "nubstack-serve-relay" }) : undefined;
+    const parsedRoots = parseTrustedRootDids(flags["trusted-roots"]);
+    if (!parsedRoots.ok) {
+      return { ok: false, exitCode: 2, message: parsedRoots.message };
+    }
+    const blindRelay = flags.relay
+      ? createBlindRelayHandler({
+          relayId: "nubstack-serve-relay",
+          ...(parsedRoots.trustedRootDids !== undefined
+            ? {
+                trustedRootDids: parsedRoots.trustedRootDids,
+                requiredCapability: RELAY_REQUIRED_CAPABILITY,
+              }
+            : {}),
+        })
+      : undefined;
     const watchEnabled = Boolean(flags.watch || flags["watch-sources"] || flags["sync-relay"] || flags.runner);
     const rawWatchSources = splitCsv(flags["watch-sources"]);
     const watchSources = watchEnabled

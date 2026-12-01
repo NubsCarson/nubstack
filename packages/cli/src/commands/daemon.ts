@@ -15,6 +15,9 @@ function xmlEscape(value: string): string {
 }
 
 function systemdQuote(value: string): string {
+  if (/[\r\n\0]/.test(value)) {
+    throw new Error("Systemd unit value must not contain CR/LF or NUL characters");
+  }
   const escapedSpecifiers = value.replaceAll("%", "%%");
   if (/^[A-Za-z0-9_./:@=%-]+$/.test(escapedSpecifiers)) {
     return escapedSpecifiers;
@@ -116,7 +119,7 @@ function renderSystemdUnit(
     "[Service]",
     "Type=simple",
     `WorkingDirectory=${systemdQuote(workingDir)}`,
-    `Environment="PATH=${envPath}"`,
+    `Environment=${systemdQuote(`PATH=${envPath}`)}`,
     `ExecStart=${execStart}`,
     "Restart=on-failure",
     "RestartSec=5",

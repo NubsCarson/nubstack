@@ -21,7 +21,7 @@ import {
   type HttpResponseSpec,
   type RawHttpRequest,
 } from "@nubstack/mcp";
-import type { ItemRecord, VaultStoreHandle } from "@nubstack/storage";
+import { isValidMasterKeyHex, type ItemRecord, type VaultStoreHandle } from "@nubstack/storage";
 import { Effect } from "effect";
 import {
   configureAndPersistMasterKey,
@@ -516,7 +516,7 @@ async function handlePolicyAction(
       if (keyId === "" || secretKey === "") {
         return true;
       }
-      const keyHex = /^[0-9a-fA-F]{64}$/.test(secretKey) ? secretKey : sha256Hex(secretKey);
+      const keyHex = isValidMasterKeyHex(secretKey) ? secretKey : sha256Hex(secretKey);
       const configured = await configureAndPersistMasterKey(store, dataDir, keyId, keyHex);
       session.counter += 1;
       session.lastNotice = `Master key ${configured.keyId} active`;
@@ -842,6 +842,61 @@ async function handleDispatchAndProjectionAction(
   }
 }
 
+const PROXY_FORWARDING_HEADERS = [
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "forwarded",
+  "via",
+  "cf-connecting-ip",
+  "x-real-ip",
+  "true-client-ip",
+] as const;
+
+const LOOPBACK_HOST_PATTERN = /^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/;
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  if (!address) return false;
+  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
+}
+
+function isLoopbackHostHeader(hostHeader: string | undefined): boolean {
+  if (!hostHeader) return false;
+  return LOOPBACK_HOST_PATTERN.test(hostHeader.trim().toLowerCase());
+}
+
+function isLoopbackOriginHeader(originHeader: string | undefined): boolean {
+  if (!originHeader) return true;
+  try {
+    const parsed = new URL(originHeader);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    const host = parsed.hostname.toLowerCase();
+    return host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1";
+  } catch {
+    return false;
+  }
+}
+
+function isDirectLoopbackConsoleRequest(request: RawHttpRequest): boolean {
+  if (!isLoopbackAddress(request.incoming.socket?.remoteAddress)) {
+    return false;
+  }
+  for (const header of PROXY_FORWARDING_HEADERS) {
+    if (request.headers[header] !== undefined) {
+      return false;
+    }
+  }
+  if (!isLoopbackHostHeader(request.headers.host)) {
+    return false;
+  }
+  if (!isLoopbackOriginHeader(request.headers.origin)) {
+    return false;
+  }
+  return true;
+}
+
 export function createLiveConsoleApiHandler(
   store: VaultStoreHandle,
   dataDir: string,
@@ -858,6 +913,16 @@ export function createLiveConsoleApiHandler(
   };
 
   return async (request: RawHttpRequest): Promise<HttpResponseSpec | undefined> => {
+    if (!request.pathname.startsWith("/api/console/")) {
+      return undefined;
+    }
+    if (!isDirectLoopbackConsoleRequest(request)) {
+      return jsonResponse(403, {
+        error: "LOCAL_CONSOLE_ONLY",
+        message: "Console API only accepts direct loopback requests (proxy-forwarded and remote hosts are blocked)",
+      });
+    }
+
     if (request.pathname === "/api/console/snapshot" && request.method.toUpperCase() === "GET") {
       const backend = await getBackend();
       const snapshot = await buildLiveSnapshot(store, backend, dataDir, session);

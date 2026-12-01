@@ -22,19 +22,46 @@ function findButton(container: HTMLElement, label: string): HTMLButtonElement {
   return found;
 }
 
+function setTestUrl(url: string): void {
+  const happyDom = Reflect.get(window, "happyDOM") as { readonly setURL: (nextUrl: string) => void } | undefined;
+  happyDom?.setURL(url);
+}
+
 describe("nubstack Public Landing & Hidden Live Console UI", () => {
   const cleanups: (() => void)[] = [];
+  let initialUrl = "";
 
-  beforeAll(() => {
+  beforeAll(async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+    initialUrl = window.location.href;
+    await import("../src/ConsolePage.tsx");
   });
 
   afterEach(() => {
     while (cleanups.length > 0) {
       cleanups.pop()?.();
     }
+    setTestUrl(initialUrl);
     vi.restoreAllMocks();
   });
+
+  function mountRoot(onCleanup?: () => void) {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let active = true;
+    const unmount = () => {
+      if (!active) return;
+      active = false;
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+      onCleanup?.();
+    };
+    cleanups.push(unmount);
+    return { container, root, unmount };
+  }
 
   function stubDisconnectedEndpoint() {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
@@ -48,14 +75,7 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
   test("renders clean public landing on / with home link, all 8 agent launchers, demo video, and zero mock dashboard data", async () => {
     stubDisconnectedEndpoint();
     const runtime = createConsoleRuntime();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
+    const { container, root } = mountRoot(() => {
       void runtime.dispose();
     });
 
@@ -122,24 +142,97 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
     expect(statusNode?.textContent).toBe("");
   });
 
+  test("skips live probe fetches on static host nubstack.dev and shows Live Node console link on 127.0.0.1", async () => {
+    setTestUrl("https://nubstack.dev/");
+    const staticFetchSpy = vi.spyOn(globalThis, "fetch");
+    const staticMount = mountRoot();
+
+    await act(async () => {
+      staticMount.root.render(<App nodeOrigin="https://nubstack.dev" initialPath="/" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(staticFetchSpy).not.toHaveBeenCalled();
+    expect(staticMount.container.querySelector('a[aria-label="Open Local Console"]')).toBeNull();
+    staticMount.unmount();
+    staticFetchSpy.mockRestore();
+
+    setTestUrl("http://127.0.0.1:4180/");
+    let resolveStaleProbe: ((response: Response) => void) | undefined;
+    let firstSignal: AbortSignal | undefined;
+    let probeCalls = 0;
+    const loopbackFetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation((_input, init) => {
+      probeCalls += 1;
+      if (probeCalls === 1) {
+        firstSignal = init?.signal ?? undefined;
+        return new Promise<Response>((resolve) => {
+          resolveStaleProbe = resolve;
+        });
+      }
+      if (probeCalls === 2) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ mode: "disconnected" }), {
+            status: 200,
+            headers: { "content-type": "application/json" },
+          }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ mode: "live" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+    });
+
+    const staleMount = mountRoot();
+    await act(async () => {
+      staleMount.root.render(<App nodeOrigin="http://127.0.0.1:4180" initialPath="/" />);
+      await Promise.resolve();
+    });
+    expect(firstSignal?.aborted).toBe(false);
+    staleMount.unmount();
+    expect(firstSignal?.aborted).toBe(true);
+
+    const disconnectedMount = mountRoot();
+    await act(async () => {
+      disconnectedMount.root.render(<App nodeOrigin="http://127.0.0.1:4180" initialPath="/" />);
+      resolveStaleProbe?.(
+        new Response(JSON.stringify({ mode: "live" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(disconnectedMount.container.querySelector('a[aria-label="Open Local Console"]')).toBeNull();
+    disconnectedMount.unmount();
+
+    const liveMount = mountRoot();
+    await act(async () => {
+      liveMount.root.render(<App nodeOrigin="http://127.0.0.1:4180" initialPath="/" />);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const lastProbeCall = loopbackFetchSpy.mock.calls.at(-1);
+    expect(lastProbeCall?.[0]).toBe("/api/console/snapshot");
+    expect(lastProbeCall?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    const liveLink = liveMount.container.querySelector('a[aria-label="Open Local Console"]');
+    expect(liveLink?.getAttribute("href")).toBe("/console");
+    expect(liveLink?.textContent).toContain("Live Node · Console →");
+  });
+
   test("shows honest offline screen on /console when no local daemon is connected (zero mock data)", async () => {
     stubDisconnectedEndpoint();
     const runtime = createConsoleRuntime();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
+    const { container, root } = mountRoot(() => {
       void runtime.dispose();
     });
 
     await act(async () => {
       root.render(<App runtime={runtime} nodeOrigin="https://nubstack.dev" initialPath="/console" />);
-      await Promise.resolve();
-      await Promise.resolve();
       await Promise.resolve();
     });
 
@@ -232,22 +325,13 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
     });
 
     const uiRuntime = createConsoleRuntime();
-    const container = document.createElement("div");
-    document.body.appendChild(container);
-    const root = createRoot(container);
-    cleanups.push(() => {
-      act(() => {
-        root.unmount();
-      });
-      container.remove();
+    const { container, root } = mountRoot(() => {
       void uiRuntime.dispose();
       void backendRuntime.dispose();
     });
 
     await act(async () => {
       root.render(<App runtime={uiRuntime} nodeOrigin="http://127.0.0.1:4180" initialPath="/console" />);
-      await Promise.resolve();
-      await Promise.resolve();
       await Promise.resolve();
     });
 

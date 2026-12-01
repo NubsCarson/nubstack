@@ -10,6 +10,7 @@ import {
   cocoaDateToUnixMs,
   createDefaultConnectorRegistry,
   describeAllConnectors,
+  extractTextFromAttributedBody,
   ingestAntigravity,
   ingestBatchIntoVaultMachine,
   ingestClaudeCode,
@@ -20,6 +21,7 @@ import {
   ingestLocalFiles,
   ingestTelegram,
   normalizeHandle,
+  parseEmlMessage,
   validateAndApplyBatch,
 } from "../src/index.vibe"
 
@@ -812,6 +814,265 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
           },
           sync(() => removeTempRoot(tmp)),
         )
+      },
+  )
+
+  it.effect(
+    "decodes macOS Sonoma typedstream UTF-8/emoji attributedBody blobs and multipart MIME emails with RFC 2047 headers",
+    () =>
+      effect {
+        const messageText = "Shipped 🚀 — café & 日本語 works!"
+        const utf8Bytes = new TextEncoder().encode(messageText)
+        const prefix = new Uint8Array([
+          0x04, 0x0b, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x74, 0x79, 0x70, 0x65, 0x64,
+          0x4e, 0x53, 0x53, 0x74, 0x72, 0x69, 0x6e, 0x67,
+          0x01, 0x94, 0x84, 0x01, 0x2b,
+          utf8Bytes.byteLength,
+        ])
+        const suffix = new Uint8Array([
+          0x86, 0x84, 0x02, 0x69, 0x49, 0x01, 0x20, 0x4e, 0x53, 0x44, 0x69, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x61, 0x72, 0x79,
+        ])
+        const sonomaBlob = new Uint8Array(prefix.byteLength + utf8Bytes.byteLength + suffix.byteLength)
+        sonomaBlob.set(prefix, 0)
+        sonomaBlob.set(utf8Bytes, prefix.byteLength)
+        sonomaBlob.set(suffix, prefix.byteLength + utf8Bytes.byteLength)
+
+        const extracted = extractTextFromAttributedBody(sonomaBlob)
+
+        const multipartRaw = [
+          "From: =?UTF-8?B?UmVuw6k=?= <rene@example.com>",
+          "To: nubs@example.com",
+          "Subject: =?UTF-8?Q?Launch_=F0=9F=9A=80_Notes?=",
+          "Message-ID: <mime-root-1@example.com>",
+          "Date: Sun, 29 Nov 2026 19:00:00 +0000",
+          'Content-Type: multipart/mixed; boundary="outer-bound"',
+          "",
+          "--outer-bound",
+          'Content-Type: multipart/alternative; boundary="inner-bound"',
+          "",
+          "--inner-bound",
+          "Content-Type: text/plain; charset=utf-8",
+          "Content-Transfer-Encoding: quoted-printable",
+          "",
+          "Plain=20body=20with=20=E2=9C=93=20and=20no=20HTML=20noise.",
+          "--inner-bound",
+          "Content-Type: text/html; charset=utf-8",
+          "",
+          "<html><body><p>HTML duplicate should be ignored when text/plain exists</p></body></html>",
+          "--inner-bound--",
+          "--outer-bound",
+          "Content-Type: application/pdf; name=invoice.pdf",
+          'Content-Disposition: attachment; filename="invoice.pdf"',
+          "Content-Transfer-Encoding: base64",
+          "",
+          "JVBERi0xLjQK",
+          "--outer-bound--",
+        ].join("\n")
+
+        const htmlOnlyRaw = [
+          "From: alerts@example.com",
+          "Subject: HTML Alert",
+          "Content-Type: text/html; charset=utf-8",
+          "",
+          "<style>.x{color:red}</style><p>Hello &amp; welcome<br/>Line 2</p>",
+        ].join("\n")
+
+        const parsedMultipart = parseEmlMessage(multipartRaw, 1764500000000)
+        const parsedHtmlOnly = parseEmlMessage(htmlOnlyRaw, 1764500000000)
+
+        try Effect.try(() => {
+          assert.strictEqual(extracted, messageText)
+          assert.strictEqual(parsedMultipart.fromName, "René")
+          assert.strictEqual(parsedMultipart.subject, "Launch 🚀 Notes")
+          assert.strictEqual(parsedMultipart.body, "Plain body with ✓ and no HTML noise.")
+          assert.strictEqual(parsedMultipart.threadId, "email:mime-root-1@example.com")
+          assert.strictEqual(parsedHtmlOnly.body, "Hello & welcome\nLine 2")
+        })
+      },
+  )
+
+  it.effect(
+    "handles empty/whitespace Sonoma typedstream blobs, attachment-only/deep multipart, anchored boundaries, Apple Mail multipart/alternative+related, literal UTF-8 QP, ISO-8859-1 RFC 2047, and HTML entity ordering",
+    () =>
+      effect {
+        const buildSonomaBlob = (text: string, includeTrailer: boolean): Uint8Array => {
+          const utf8Bytes = new TextEncoder().encode(text)
+          const prefix = new Uint8Array([
+            0x04, 0x0b, 0x73, 0x74, 0x72, 0x65, 0x61, 0x6d, 0x74, 0x79, 0x70, 0x65, 0x64,
+            0x4e, 0x53, 0x53, 0x74, 0x72, 0x69, 0x6e, 0x67,
+            0x01, 0x94, 0x84, 0x01, 0x2b,
+            utf8Bytes.byteLength,
+          ])
+          const suffix = includeTrailer
+            ? new Uint8Array([
+                0x86, 0x84, 0x02, 0x69, 0x49, 0x01, 0x20,
+                0x4e, 0x53, 0x44, 0x69, 0x63, 0x74, 0x69, 0x6f, 0x6e, 0x61, 0x72, 0x79,
+              ])
+            : new Uint8Array(0)
+          const out = new Uint8Array(prefix.byteLength + utf8Bytes.byteLength + suffix.byteLength)
+          out.set(prefix, 0)
+          out.set(utf8Bytes, prefix.byteLength)
+          out.set(suffix, prefix.byteLength + utf8Bytes.byteLength)
+          return out
+        }
+
+        const emptyTypedWithTrailer = extractTextFromAttributedBody(buildSonomaBlob("", true))
+        const emptyTypedEof = extractTextFromAttributedBody(buildSonomaBlob("", false))
+        const whitespaceTypedWithTrailer = extractTextFromAttributedBody(buildSonomaBlob("  \t\n ", true))
+
+        const attachmentOnlyRaw = [
+          "From: billing@example.com",
+          "Subject: Invoice PDF Only",
+          'Content-Type: multipart/mixed; boundary="att-only"',
+          "",
+          "--att-only",
+          "Content-Type: application/pdf; name=invoice.pdf",
+          'Content-Disposition: attachment; filename="invoice.pdf"',
+          "Content-Transfer-Encoding: base64",
+          "",
+          "JVBERi0xLjQK",
+          "--att-only--",
+        ].join("\n")
+
+        let deepBody = [
+          "--d6",
+          "Content-Type: text/plain",
+          "",
+          "Too deep to index",
+          "--d6--",
+        ].join("\n")
+        for (let level = 5; level >= 0; level--) {
+          deepBody = [
+            `--d${String(level)}`,
+            `Content-Type: multipart/mixed; boundary="d${String(level + 1)}"`,
+            "",
+            deepBody,
+            `--d${String(level)}--`,
+          ].join("\n")
+        }
+        const deepMultipartRaw = [
+          "From: deep@example.com",
+          "Subject: Deeply Nested",
+          'Content-Type: multipart/mixed; boundary="d0"',
+          "",
+          deepBody,
+        ].join("\n")
+
+        const boundaryEdgeRaw = [
+          "From: edge@example.com",
+          "Subject: Boundary Edge Cases",
+          'Content-Type: multipart/mixed; name="xboundary=fake"; boundary="b1+.(x)"',
+          "",
+          "--b1+.(x)",
+          "Content-Type: text/plain; charset=utf-8",
+          "",
+          "Before --b1+.(x)-- after and --b1+.(x)-inner inline",
+          "--b1+.(x)",
+          'Content-Type: multipart/mixed; boundary="b1+.(x)-inner"',
+          "",
+          "--b1+.(x)-inner",
+          "",
+          "Headerless inner part text",
+          "--b1+.(x)-inner--",
+          "--b1+.(x)--",
+          "Epilogue text must be ignored",
+        ].join("\n")
+
+        const appleMailRaw = [
+          "From: sender@icloud.com",
+          "Subject: Apple Mail Photo",
+          'Content-Type: multipart/alternative; boundary="alt-bound"',
+          "",
+          "--alt-bound",
+          "Content-Type: text/plain; charset=utf-8",
+          "",
+          "See photo below",
+          "--alt-bound",
+          'Content-Type: multipart/related; boundary="rel-bound"',
+          "",
+          "--rel-bound",
+          "Content-Type: text/html; charset=utf-8",
+          "",
+          '<html><body><p>See photo below <img src="cid:photo1"/></p></body></html>',
+          "--rel-bound",
+          "Content-Type: image/png; name=photo.png",
+          "Content-Transfer-Encoding: base64",
+          "",
+          "iVBORw0KGgo=",
+          "--rel-bound--",
+          "--alt-bound--",
+        ].join("\n")
+
+        const appleMailHtmlFallbackRaw = [
+          "From: sender@icloud.com",
+          "Subject: HTML Fallback Photo",
+          'Content-Type: multipart/alternative; boundary="alt-html"',
+          "",
+          "--alt-html",
+          "Content-Type: text/plain; charset=utf-8",
+          "",
+          "   ",
+          "--alt-html",
+          'Content-Type: multipart/related; boundary="rel-html"',
+          "",
+          "--rel-html",
+          "Content-Type: text/html; charset=utf-8",
+          "",
+          "<p>Rich photo caption</p>",
+          "--rel-html--",
+          "--alt-html--",
+        ].join("\n")
+
+        const literalUtf8QpRaw = [
+          "From: =?ISO-8859-1?Q?Ren=E9?= <rene@example.com>",
+          "To: =?latin1?Q?Fran=E7ois?= <francois@example.com>",
+          "Subject: =?ISO-8859-1?B?Q2Fm6Q==?= =?windows-1252?Q?_price_=8050_=96_na=EFve?=",
+          "Content-Type: text/plain; charset=utf-8",
+          "Content-Transfer-Encoding: quoted-printable",
+          "",
+          "café=20🚀=20and=20=\n日本語=20=E2=9C=93",
+        ].join("\n")
+
+        const htmlEntityOrderRaw = [
+          "From: sec@example.com",
+          "Subject: Entities",
+          "Content-Type: text/html; charset=utf-8",
+          "",
+          "<p>Use &amp;lt;script&amp;gt; and &lt;code&gt; &amp; &amp;quot;ok&amp;quot;</p>",
+        ].join("\n")
+
+        const parsedAttachmentOnly = parseEmlMessage(attachmentOnlyRaw, 1764500000000)
+        const parsedDeep = parseEmlMessage(deepMultipartRaw, 1764500000000)
+        const parsedBoundaryEdge = parseEmlMessage(boundaryEdgeRaw, 1764500000000)
+        const parsedAppleMail = parseEmlMessage(appleMailRaw, 1764500000000)
+        const parsedAppleMailHtmlFallback = parseEmlMessage(appleMailHtmlFallbackRaw, 1764500000000)
+        const parsedLiteralUtf8Qp = parseEmlMessage(literalUtf8QpRaw, 1764500000000)
+        const parsedHtmlEntityOrder = parseEmlMessage(htmlEntityOrderRaw, 1764500000000)
+
+        try Effect.try(() => {
+          assert.strictEqual(emptyTypedWithTrailer, "")
+          assert.strictEqual(emptyTypedEof, "")
+          assert.strictEqual(whitespaceTypedWithTrailer, "")
+
+          assert.strictEqual(parsedAttachmentOnly.body, "")
+          assert.strictEqual(parsedDeep.body, "")
+          assert.strictEqual(
+            parsedBoundaryEdge.body,
+            "Before --b1+.(x)-- after and --b1+.(x)-inner inline\n\nHeaderless inner part text",
+          )
+          assert.strictEqual(parsedAppleMail.body, "See photo below")
+          assert.strictEqual(parsedAppleMailHtmlFallback.body, "Rich photo caption")
+
+          assert.strictEqual(parsedLiteralUtf8Qp.fromName, "René")
+          assert.strictEqual(parsedLiteralUtf8Qp.toRaw, "François <francois@example.com>")
+          assert.strictEqual(parsedLiteralUtf8Qp.subject, "Café price €50 – naïve")
+          assert.strictEqual(parsedLiteralUtf8Qp.body, "café 🚀 and 日本語 ✓")
+
+          assert.strictEqual(
+            parsedHtmlEntityOrder.body,
+            "Use &lt;script&gt; and <code> & &quot;ok&quot;",
+          )
+        })
       },
   )
 })

@@ -39,6 +39,7 @@ export interface VerifyUcanOptions {
   readonly requiredCapability?: UcanCapability
   readonly revokedNonces?: readonly string[]
   readonly revokedDids?: readonly string[]
+  readonly trustedRootDids?: readonly string[]
 }
 
 function wildcardCovers(parent: string, child: string): boolean {
@@ -123,8 +124,11 @@ export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): 
   return `${signingInput}.${sig}`
 }
 
+const BASE64URL_PATTERN = /^[A-Za-z0-9_-]+$/
+const MAX_PROOF_NODES = 32
+
 effect function decodeBase64UrlJson(segment: string, label: string): unknown!UcanError {
-  if (!/^[A-Za-z0-9_-]+$/.test(segment)) {
+  if (!BASE64URL_PATTERN.test(segment)) {
     throw new UcanError({ reason: "malformed", detail: `Invalid base64url ${label}` })
   }
   const decoded = utf8Decode(base64Decode(segment))
@@ -135,6 +139,10 @@ effect function decodeBase64UrlJson(segment: string, label: string): unknown!Uca
 }
 
 export effect function verifyUcan(token: string, options: VerifyUcanOptions): UcanPayload!UcanError {
+  let proofNodesSeen = 0
+  const visiting = new Set<string>()
+  const verifiedProofs = new Map<string, UcanPayload>()
+
   effect function verifyAtDepth(
     currentToken: string,
     currentOptions: VerifyUcanOptions,
@@ -143,6 +151,10 @@ export effect function verifyUcan(token: string, options: VerifyUcanOptions): Uc
     if (depth > 8) {
       throw new UcanError({ reason: "proof_depth", detail: "UCAN delegation chain exceeded max depth" })
     }
+    if (visiting.has(currentToken)) {
+      throw new UcanError({ reason: "proof_cycle", detail: "Cyclic UCAN delegation proof detected" })
+    }
+    visiting.add(currentToken)
     const parts = currentToken.split(".")
     if (parts.length !== 3) {
       throw new UcanError({ reason: "malformed", detail: "UCAN token must have 3 dot-separated segments" })
@@ -150,6 +162,9 @@ export effect function verifyUcan(token: string, options: VerifyUcanOptions): Uc
     const headerB64 = parts[0] ?? ""
     const payloadB64 = parts[1] ?? ""
     const sigB64 = parts[2] ?? ""
+    if (!BASE64URL_PATTERN.test(sigB64)) {
+      throw new UcanError({ reason: "malformed", detail: "Invalid base64url signature" })
+    }
     const headerUnknown = try decodeBase64UrlJson(headerB64, "header")
     if (
       typeof headerUnknown !== "object" ||
@@ -193,16 +208,37 @@ export effect function verifyUcan(token: string, options: VerifyUcanOptions): Uc
     if (payload.prf.length > 0) {
       const parentCaps: UcanCapability[] = []
       for (const parentToken of payload.prf) {
-        const parent = try verifyAtDepth(
-          parentToken,
-          {
-            nowSec: currentOptions.nowSec,
-            expectedAudienceDid: payload.iss,
-            revokedNonces: currentOptions.revokedNonces,
-            revokedDids: currentOptions.revokedDids,
-          },
-          depth + 1,
-        )
+        proofNodesSeen += 1
+        if (proofNodesSeen > MAX_PROOF_NODES) {
+          throw new UcanError({
+            reason: "proof_limit",
+            detail: `UCAN delegation chain exceeded max ${MAX_PROOF_NODES} proof nodes`,
+          })
+        }
+        let parent: UcanPayload
+        const cached = verifiedProofs.get(parentToken)
+        if (cached !== undefined) {
+          if (cached.aud !== payload.iss) {
+            throw new UcanError({
+              reason: "audience_mismatch",
+              detail: `Expected audience ${payload.iss}, got ${cached.aud}`,
+            })
+          }
+          parent = cached
+        } else {
+          parent = try verifyAtDepth(
+            parentToken,
+            {
+              nowSec: currentOptions.nowSec,
+              expectedAudienceDid: payload.iss,
+              revokedNonces: currentOptions.revokedNonces,
+              revokedDids: currentOptions.revokedDids,
+              trustedRootDids: currentOptions.trustedRootDids,
+            },
+            depth + 1,
+          )
+          verifiedProofs.set(parentToken, parent)
+        }
         if (payload.exp > parent.exp) {
           throw new UcanError({
             reason: "attenuation_violation",
@@ -219,6 +255,14 @@ export effect function verifyUcan(token: string, options: VerifyUcanOptions): Uc
           })
         }
       }
+    } else if (
+      currentOptions.trustedRootDids !== undefined &&
+      !currentOptions.trustedRootDids.includes(payload.iss)
+    ) {
+      throw new UcanError({
+        reason: "untrusted_root",
+        detail: `Root issuer DID ${payload.iss} is not in trustedRootDids`,
+      })
     }
     if (
       currentOptions.requiredCapability !== undefined &&
@@ -229,6 +273,7 @@ export effect function verifyUcan(token: string, options: VerifyUcanOptions): Uc
         detail: `Missing capability ${currentOptions.requiredCapability.with}:${currentOptions.requiredCapability.can}`,
       })
     }
+    visiting.delete(currentToken)
     return payload
   }
   return try verifyAtDepth(token, options, 0)
