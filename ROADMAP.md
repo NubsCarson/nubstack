@@ -74,3 +74,53 @@ The overarching goal of **v2** is to make nubstack feel **completely effortless 
 - **Voice Memos & Instant Transcription:** Hold-to-talk thought capture → local Whisper transcription → auto-linked to People Graph & Markdown mirror.
 - **Biometric Airgap Approver (Face ID / Touch ID):** Push notifications for `Paranoid` mode query approvals, new OAuth agent grants, cross-device `agent_dispatch` approvals, and 1-tap **Kill Switch** from your pocket.
 - **Offline Pocket Vault & Instant Search:** Local encrypted SQLite index on-device so you can search notes, contacts, and recent threads on an airplane.
+
+---
+
+## v3 Architecture — Universal Personal Data Fabric (Clean, Cross-Platform, Plugin-First)
+
+**Honest take on v1/v2:** Local macOS SQLite readers (`chat.db`) + desktop computer-use (`lcu` / browser scraping) were the fastest zero-API way to prove the stack end-to-end — **but** screen scraping is fragile, Mac-skewed, and breaks whenever an app changes its UI.
+
+**v3's goal:** Make nubstack a **clean, non-hacky, OS-agnostic personal data & sync fabric** that works identically across **Mac, Linux, Windows, Docker VPS/NAS, Raspberry Pi, Browser, and iOS/Android** — with a huge modular connector plugin ecosystem where users install only what they want, and every device syncs cleanly over one E2EE mesh.
+
+### Phase 3.0 — Modular Connector Plugin SDK & Sandboxed Execution (`@nubstack/connector-sdk`)
+- **Zero-bloat plugin CLI (`nubstack plugin add / list / remove / doctor`):**
+  - Core stays lean (~4 runtime deps); every data source beyond core local files/sessions becomes an installable read-only plugin package (`@nubstack/connector-*` or community MIT plugins).
+  - Every plugin implements one typed, formally constrained contract (`manifest + OKF knowledge + monotonic cursor + secret scrubber`), with `outboundDispatched == 0` enforced by `@nubstack/core`.
+- **Least-privilege out-of-process connector sandboxing:**
+  - Third-party plugins run in isolated worker subprocesses with Node `--permission` (read-only allowlisted paths/domains) — no access to other connectors' `SecretVault` entries, no direct SQLite mutation, and zero outbound message permissions.
+
+### Phase 3.1 — Clean, Universal Data Sources (Replacing Fragile Scraping)
+A modular suite of installable connectors grouped by capture layer — preferring open protocols, browser-native extensions, and local databases over UI automation:
+
+| Category | Connectors & Plugins | How It Captures (Non-Hacky) |
+| --- | --- | --- |
+| **Browser & Search Context** | **Browser Companion Extension** (Chrome, Arc, Brave, Firefox, Safari) | Clean local loopback (`127.0.0.1`) bridge indexing browsing/search history, bookmarks, reading list, YouTube watch history, X/Reddit/Substack saves, and ChatGPT/Claude/Gemini/Perplexity web chats — works identically on Mac, Windows, and Linux with zero Playwright scraping. |
+| **Messaging & Team Channels** | **Slack**, **Discord**, **Telegram**, **WhatsApp**, **Signal**, **Matrix / Beeper**, **iMessage**, **Android SMS/RCS** | Protocol-native read-only sync (Slack OAuth/Socket Mode, Telegram MTProto, WhatsApp linked-device bridge, cross-platform Signal Desktop DB, open Matrix Client-Server API via Beeper/bridges unlocking Instagram/LinkedIn/WhatsApp/iMessage on *any* OS). |
+| **Email, Calendar & Contacts** | **IMAP IDLE / JMAP** (Gmail, Fastmail, iCloud, Proton Bridge, Outlook), **CalDAV / CardDAV** | Open RFC standards that run cleanly on laptops **and** headless Docker/VPS nodes — automatically enriching the People Graph with real contacts and calendar context. |
+| **Knowledge, Code & Tasks** | **Obsidian / Logseq**, **Notion**, **Linear**, **GitHub** (PRs, issues, stars, gists), **Jira**, **Google Drive / Dropbox**, **Apple Notes & Reminders**, **Readwise / Raindrop** | Official read-only APIs or local vault watchers with incremental cursors and SHA-256 blob dedup. |
+| **Opt-In Activity & Computer History** | **Terminal / Shell History**, **Git Commit Log**, **IDE Workspace Timeline**, **Meeting Transcripts** (local Whisper, Granola, Fathom), **Opt-In Window/OCR Context** (à la Codex computer-history plugins) | Strictly opt-in, privacy-scoped plugins stored in local `Dev`/`Notes` spaces with automatic secret scrubbing and hard exclusions for password managers, private browsing windows, and banking apps. |
+| **Media, Health & Life Archive** | **Camera Roll / Photos** (Mobile Companion, Apple Photos, Immich, Google Takeout), **Voice Memos**, **Spotify / Podcasts**, **Apple Health / Oura / Garmin / Whoop**, **Receipts / Finance** (SimpleFIN / receipt parser) | Local EXIF/GPS + on-device/Ollama VLM visual captioning & Whisper transcription; financial/health items quarantined into `Restricted` space by default. |
+
+### Phase 3.2 — Dedicated Mobile Companion App (iOS & Android)
+*(Already sketched in Phase 2.4 — v3 promotes it to a full first-class mesh peer rather than an afterthought.)*
+- **Immich-Style E2EE Camera Roll Backup:** Automatic background Wi-Fi/cellular sync of phone photos & videos to your Mac/NAS/VPS with SHA-256 deduplication and local VLM captioning so any agent can search your visual history.
+- **1-Tap Share Sheet & Voice Capture:** Send links, PDFs, screenshots, receipts, or hold-to-talk voice memos (Whisper-transcribed) from any app straight into your vault, even offline.
+- **Android Native Collectors:** Optional read-only SMS/RCS and notification-history capture (with per-app allowlists).
+- **Biometric Airgap Approver:** Face ID / Touch ID push approvals for `Paranoid` queries, OAuth grants, `agent_dispatch` jobs, and a pocket Kill Switch.
+
+### Phase 3.3 — Universal Multi-Device CRDT + Blob Sync Mesh ("Sync All, Any Setup")
+- **Full Vault + Chunked Blob Replication:** Replicate structured items, People Graph merges, Policy state, **and** content-addressed media blobs (photos, PDFs, audio) end-to-end encrypted across **Mac ↔ Windows ↔ Linux ↔ Docker VPS/NAS ↔ Raspberry Pi ↔ Phone**.
+- **Per-Device Sync Profiles:**
+  - **Full NAS** (home Mac / Synology / Linux server): stores full vault + all original media blobs.
+  - **Workstation** (laptop / desktop): full metadata + hot spaces (`Dev`, `Notes`, recent comms), on-demand blob hydration.
+  - **Pocket** (iPhone / Android): compact FTS index + recent threads + camera upload queue.
+  - **Blind Relay** (Docker VPS / Fly.io / Coolify): ciphertext capsules only, zero decryption keys, UCAN `--trusted-roots` pinned.
+- **Zero-Config Transport Mesh:** Direct LAN/Tailscale P2P sync, self-hosted Docker blind relay, S3/R2/Backblaze B2/MinIO, Nostr Blossom, and iCloud/Syncthing folder sync.
+
+### Phase 3.4 — Clean Packaging, Containers & Core Maintainability
+- **Right runtime for every host:**
+  - **Host-native CLI** (`npx @nubstack/cli`, plus optional single-binary Node SEA builds) for laptops/desktops where OS connectors and local coding runners live.
+  - **Hardened Docker images** (`Dockerfile` + `docker-compose.yml` — **shipped today!**) for VPS, Raspberry Pi, Unraid, Synology NAS, Coolify, and Fly.io (non-root `10001`, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, loopback-locked console API).
+  - **OS-level daemon hardening:** `systemd` least-privilege confinement (`NoNewPrivileges=yes`, `UMask=0077`) and optional Node `--permission` sandboxing.
+- **Core architecture cleanup:** Versioned SQLite schema migrations, incremental encrypted vault backup/restore (`nubstack backup / restore`), and cleanly separating the `McpVaultBackend` storage contract from MCP tool execution.

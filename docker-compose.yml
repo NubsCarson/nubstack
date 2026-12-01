@@ -1,0 +1,79 @@
+# Hardened Docker Compose for VPS, Raspberry Pi, Synology/Unraid NAS, and homelabs.
+# On Macs/laptops, run `npx @nubstack/cli serve --relay --watch` natively (no Docker needed).
+#
+# Default service (blind E2EE sync relay only — stores ciphertext, zero keys):
+#   NUBSTACK_TRUSTED_ROOTS=did:key:z6Mk... docker compose up -d
+#
+# Optional always-on headless MCP + sync node (front with Caddy / Cloudflare Tunnel / Tailscale):
+#   NUBSTACK_ISSUER=https://vault.example.com docker compose --profile node up -d
+
+services:
+  relay:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nubstack:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    environment:
+      - NUBSTACK_DATA_DIR=/data
+      - NUBSTACK_PORT=4190
+      - NUBSTACK_TRUSTED_ROOTS
+    ports:
+      - "127.0.0.1:4190:4190"
+    volumes:
+      - nubstack_relay_data:/data
+    command:
+      - sync
+      - relay
+      - --host
+      - 0.0.0.0
+      - --port
+      - "4190"
+      - --data-dir
+      - /data
+
+  node:
+    profiles:
+      - node
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: nubstack:latest
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=16m
+    environment:
+      - NUBSTACK_DATA_DIR=/data
+      - NUBSTACK_PORT=4180
+      - NUBSTACK_ISSUER
+      - NUBSTACK_TRUSTED_ROOTS
+    ports:
+      - "127.0.0.1:4180:4180"
+    volumes:
+      - nubstack_node_data:/data
+    command:
+      - serve
+      - --host
+      - 0.0.0.0
+      - --port
+      - "4180"
+      - --relay
+      - --watch
+      - --data-dir
+      - /data
+
+volumes:
+  nubstack_relay_data:
+  nubstack_node_data:

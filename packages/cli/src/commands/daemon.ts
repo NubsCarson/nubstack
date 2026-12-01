@@ -121,6 +121,8 @@ function renderSystemdUnit(
     `WorkingDirectory=${systemdQuote(workingDir)}`,
     `Environment=${systemdQuote(`PATH=${envPath}`)}`,
     `ExecStart=${execStart}`,
+    "NoNewPrivileges=yes",
+    "UMask=0077",
     "Restart=on-failure",
     "RestartSec=5",
     "",

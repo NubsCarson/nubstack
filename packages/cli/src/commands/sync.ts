@@ -98,14 +98,15 @@ export const RELAY_REQUIRED_CAPABILITY = { with: "vault/*", can: "sync/*" } as c
 export function parseTrustedRootDids(
   rawFlag: string | undefined,
 ): { readonly ok: true; readonly trustedRootDids?: readonly string[] } | { readonly ok: false; readonly message: string } {
-  if (rawFlag === undefined) {
+  const effectiveRaw = rawFlag !== undefined ? rawFlag : process.env.NUBSTACK_TRUSTED_ROOTS;
+  if (effectiveRaw === undefined) {
     return { ok: true };
   }
-  const dids = splitCsv(rawFlag);
+  const dids = splitCsv(effectiveRaw);
   if (dids.length === 0 || dids.some((did) => !did.startsWith("did:"))) {
     return {
       ok: false,
-      message: "--trusted-roots requires a comma-separated list of valid device DIDs (e.g. did:key:z6Mk...)",
+      message: "--trusted-roots (or NUBSTACK_TRUSTED_ROOTS) requires a comma-separated list of valid device DIDs (e.g. did:key:z6Mk...)",
     };
   }
   return { ok: true, trustedRootDids: dids };

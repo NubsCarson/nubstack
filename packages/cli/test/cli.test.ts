@@ -742,6 +742,8 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       expect(fs.existsSync(linuxData.servicePath)).toBe(true);
       expect(linuxData.content).toContain("[Unit]");
       expect(linuxData.content).toContain("ExecStart=");
+      expect(linuxData.content).toContain("NoNewPrivileges=yes");
+      expect(linuxData.content).toContain("UMask=0077");
       expect(linuxData.content).toContain("--watch");
 
       const crlfDir = path.join(tmpRoot, "systemd-crlf");
@@ -912,6 +914,23 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
         });
         child.kill("SIGTERM");
         await closed;
+      }
+
+      const prevEnvRoots = process.env.NUBSTACK_TRUSTED_ROOTS;
+      try {
+        process.env.NUBSTACK_TRUSTED_ROOTS = "";
+        const emptyEnvRes = await runJson(["sync", "relay", "--port", "0", "--smoke", "--data-dir", vaultDir]);
+        expect(emptyEnvRes.code).toBe(2);
+
+        process.env.NUBSTACK_TRUSTED_ROOTS = rootId.did;
+        const validEnvRes = await runJson(["sync", "relay", "--port", "0", "--smoke", "--data-dir", vaultDir]);
+        expect(validEnvRes.code).toBe(0);
+      } finally {
+        if (prevEnvRoots === undefined) {
+          delete process.env.NUBSTACK_TRUSTED_ROOTS;
+        } else {
+          process.env.NUBSTACK_TRUSTED_ROOTS = prevEnvRoots;
+        }
       }
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });

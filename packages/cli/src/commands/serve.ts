@@ -273,12 +273,13 @@ export const serveCommand = defineCommand({
         }
       };
 
+      const issuer = flags.issuer ?? (process.env.NUBSTACK_ISSUER?.trim() || undefined);
       const running = await Effect.runPromise(
         Effect.provide(
           startHttpMcpServer({
             host,
             port: Number.isNaN(port) ? 4180 : port,
-            ...(flags.issuer ? { issuer: flags.issuer } : {}),
+            ...(issuer ? { issuer } : {}),
             skillFilePath,
             ...(blindRelay
               ? {

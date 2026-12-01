@@ -231,14 +231,29 @@ pnpm cli sync sync-once --relay http://127.0.0.1:4190 --json
 
 ---
 
-## v2 Roadmap (Building in Public)
+## Self-Hosting with Docker (VPS, Raspberry Pi & NAS)
+
+Use native `npx @nubstack/cli` on Macs/laptops so local connectors (`chat.db`, coding sessions) and local dispatch runners work with zero Docker overhead. Use the hardened [Dockerfile](Dockerfile) + [docker-compose.yml](docker-compose.yml) (non-root `uid 10001`, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, loopback-locked `/api/console/*`) on Linux VPSs, Raspberry Pis, Synology/Unraid NASs, Coolify, or Fly.io:
+
+```sh
+# 1. Hardened blind E2EE sync relay (stores ciphertext only, UCAN root-pinned):
+NUBSTACK_TRUSTED_ROOTS=did:key:z6Mk... docker compose up -d
+
+# 2. Always-on headless remote MCP + sync node (front with Caddy / Cloudflare Tunnel / Tailscale):
+NUBSTACK_ISSUER=https://vault.example.com docker compose --profile node up -d
+```
+
+---
+
+## v2 & v3 Roadmap (Building in Public)
 
 See the full architecture and phased plan in **[ROADMAP.md](ROADMAP.md)**:
-- **Phase 2.0 — One-Daemon Autopilot & OS Installer (Shipped!):** `nubstack serve --relay --watch` runs live local ingestion, automatic E2EE HLC delta sync, and runner ticks in one process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)), plus `nubstack daemon install / uninstall / status` for macOS LaunchAgent & Linux `systemd --user`.
+- **Phase 2.0 — One-Daemon Autopilot & OS Installer (Shipped!):** `nubstack serve --relay --watch` runs live local ingestion, automatic E2EE HLC delta sync, and runner ticks in one process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)), plus `nubstack daemon install / uninstall / status` for macOS LaunchAgent & Linux `systemd --user` (`NoNewPrivileges=yes`, `UMask=0077`).
 - **Phase 2.1 — Zero-API Universal Agent Capture (Shipped!):** Audited `vault_ingest_items` MCP tool lets desktop agents with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index apps you're already signed into (Gmail, Discord DMs, Slack, X, Notes) with zero API keys or manual exports. VPS nodes stay focused on server-native CLI sessions, repos, blind E2EE relay, and always-on HTTPS `/mcp` (headless API pollers deferred in [Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
-- **Phase 2.2 — Frictionless Distribution & Offline Intelligence (Shipped!):** Standalone [`@nubstack/cli`](https://www.npmjs.com/package/@nubstack/cli) published on npm (`npx @nubstack/cli`, `pnpm pack:npm`, `.github/workflows/release.yml`) + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`).
+- **Phase 2.2 — Frictionless Distribution & Offline Intelligence (Shipped!):** Standalone [`@nubstack/cli`](https://www.npmjs.com/package/@nubstack/cli) published on npm (`npx @nubstack/cli`, `pnpm pack:npm`, `.github/workflows/release.yml`) + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`) + hardened Docker relay/VPS setup.
 - **Phase 2.3 — Zero-Config Remote HTTPS & Full Blob Mesh:** `nubstack tunnel` 1-command HTTPS wrapper for ChatGPT/Claude Mobile MCP, full E2EE photo/file blob replication, optional `@nubstack/sync-tinycloud` plugin, and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
 - **Phase 2.4 — Native Mobile Companion (iOS/Android):** Encrypted Camera Roll backup (Immich-style), 1-tap Share Sheet from any app, voice-memo Whisper transcription, Face ID `Paranoid` / Kill Switch approvals, and offline pocket search.
+- **v3 — Universal Cross-Platform Personal Data Fabric ([ROADMAP.md](ROADMAP.md#v3-architecture--universal-personal-data-fabric-clean-cross-platform-plugin-first)):** Moving beyond Mac-specific and computer-use hacks to a clean, sandboxed **Connector Plugin SDK** (`nubstack plugin add`), **Browser Companion Extension** (cross-platform history, bookmarks, web AI chats), protocol-native connectors (**Slack, WhatsApp, Signal, Matrix/Beeper, IMAP/JMAP, CalDAV/CardDAV, Notion, Linear, GitHub**, opt-in computer/terminal/meeting history, health/photos), first-class **Mobile Companion**, and per-device **CRDT + Blob Sync Profiles** across every OS.
 
 ---
 
