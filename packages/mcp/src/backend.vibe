@@ -904,6 +904,142 @@ effect function handleVaultWriteTools(
   }
 }
 
+effect function handleVaultIngestItems(
+  ctx: McpCallContext,
+  args: Record<string, unknown>,
+) {
+  const vault = try Vault.Machine
+  const sourceId = String(args.sourceId).trim()
+  const rawItems = Array.isArray(args.items) ? (args.items as readonly unknown[]) : []
+  const candidates: Policy.QueryCandidate[] = []
+  const prepared: {
+    readonly itemId: string
+    readonly threadId: string
+    readonly space: Vault.VaultSpace
+    readonly kind: Vault.ItemKind
+    readonly sensitivity: Policy.Sensitivity
+    readonly authorPersonId: string
+    readonly authorDisplayName: string
+    readonly authorNamespace?: string
+    readonly authorHandle?: string
+    readonly title: string
+    readonly body: string
+    readonly redactionCount: number
+    readonly path?: string
+    readonly tags: readonly string[]
+    readonly createdAt: string
+  }[] = []
+
+  for (const entry of rawItems) {
+    const rec = asRecord(entry)
+    const threadId = String(rec.threadId ?? "").trim()
+    const title = String(rec.title ?? "").trim()
+    const rawBody = String(rec.body ?? "").trim()
+    if (threadId === "" || title === "" || rawBody === "") continue
+    const space = (typeof rec.space === "string" ? rec.space : "Notes") as Vault.VaultSpace
+    const kind = (typeof rec.kind === "string" ? rec.kind : "MessageItem") as Vault.ItemKind
+    const scrubbed = scrubSecrets(rawBody)
+    const cleanTitle = scrubSecrets(title).text
+    const digest = sha256Hex(`${sourceId}:${threadId}:${cleanTitle}:${scrubbed.text}`).slice(0, 16)
+    const itemId = typeof rec.itemId === "string" && rec.itemId.trim() !== ""
+      ? rec.itemId.trim()
+      : `${sourceId}:${digest}`
+    const authorNamespace = typeof rec.authorNamespace === "string" && rec.authorNamespace.trim() !== ""
+      ? rec.authorNamespace.trim().toLowerCase()
+      : undefined
+    const authorHandle = typeof rec.authorHandle === "string" && rec.authorHandle.trim() !== ""
+      ? rec.authorHandle.trim().toLowerCase()
+      : undefined
+    const authorDisplayName = typeof rec.authorName === "string" && rec.authorName.trim() !== ""
+      ? rec.authorName.trim()
+      : authorHandle ?? ctx.actorId
+    const authorPersonId = authorNamespace !== undefined && authorHandle !== undefined
+      ? `person:${slugify(authorDisplayName, `${authorNamespace}-${authorHandle}`)}`
+      : ctx.actorId
+    const sensitivity: Policy.Sensitivity = space === "PersonalComms" ? "PersonalLevel" : "StandardLevel"
+    candidates.push({
+      itemId,
+      space: CoreSpec.policySpaceOf(space),
+      sourceId: "mcp-upload",
+      sensitivity,
+    })
+    prepared.push({
+      itemId,
+      threadId,
+      space,
+      kind,
+      sensitivity,
+      authorPersonId,
+      authorDisplayName,
+      ...(authorNamespace !== undefined ? { authorNamespace } : {}),
+      ...(authorHandle !== undefined ? { authorHandle } : {}),
+      title: cleanTitle,
+      body: scrubbed.text,
+      redactionCount: scrubbed.redactedCount,
+      ...(typeof rec.path === "string" && rec.path.trim() !== "" ? { path: rec.path.trim() } : {}),
+      tags: asStringArray(rec.tags) ?? [sourceId],
+      createdAt: typeof rec.createdAt === "string" && rec.createdAt.trim() !== ""
+        ? rec.createdAt.trim()
+        : new Date().toISOString(),
+    })
+  }
+
+  const auth = try authorizeAndAuditCandidates(ctx, `vault_ingest_items:${sourceId}`, candidates)
+  const vaultState = try vault.get()
+  let nextSeq = readVaultCursor(vaultState.cursors, sourceId)
+  const ingestedIds: string[] = []
+  let redactedTotal = 0
+  let skippedCount = 0
+
+  for (const item of prepared) {
+    if (!auth.deliveredIds.has(item.itemId)) {
+      skippedCount += 1
+      continue
+    }
+    nextSeq += 1
+    redactedTotal += item.redactionCount
+    const stored = try seedVaultItem({
+      itemId: item.itemId,
+      threadId: item.threadId,
+      space: item.space,
+      kind: item.kind,
+      sourceId,
+      sourceSeq: nextSeq,
+      sensitivity: item.sensitivity,
+      authorPersonId: item.authorPersonId,
+      authorDisplayName: item.authorDisplayName,
+      title: item.title,
+      body: item.body,
+      ...(item.path !== undefined ? { path: item.path } : {}),
+      mimeType: "text/plain",
+      tags: item.tags,
+      createdAt: item.createdAt,
+    })
+    if (item.authorNamespace !== undefined && item.authorHandle !== undefined) {
+      const curVault = try vault.get()
+      if (Vault.canLinkIdentity(curVault, item.authorNamespace, item.authorHandle, stored.authorPersonId)) {
+        vault.send({
+          type: "linkIdentity",
+          namespace: item.authorNamespace,
+          handle: item.authorHandle,
+          personId: stored.authorPersonId,
+        }) catch () => curVault
+      }
+    }
+    ingestedIds.push(stored.itemId)
+  }
+
+  return {
+    sourceId,
+    ingestedCount: ingestedIds.length,
+    skippedCount,
+    redactedSecretCount: redactedTotal,
+    itemIds: ingestedIds,
+    nextCursor: nextSeq,
+    auditSeq: auth.auditSeq,
+  }
+}
+
 effect function handleProjectionTools(
   ctx: McpCallContext,
   toolName: "projection_draft" | "projection_status",
@@ -1156,6 +1292,7 @@ export effect function executeMcpTool(
     when "vault_sources": try handleVaultReadTools(ctx, toolName, args);
     when "vault_put_file": try handleVaultWriteTools(ctx, toolName, args);
     when "vault_pin_decision": try handleVaultWriteTools(ctx, toolName, args);
+    when "vault_ingest_items": try handleVaultIngestItems(ctx, args);
     when "projection_draft": try handleProjectionTools(ctx, toolName, args);
     when "projection_status": try handleProjectionTools(ctx, toolName, args);
     when "agent_list_runners": try handleDispatchTools(ctx, toolName, args);

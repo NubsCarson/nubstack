@@ -347,12 +347,44 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
 
       const mcpDescribe = await runJson(["mcp", "--describe"]);
       expect(mcpDescribe.code).toBe(0);
-      expect((mcpDescribe.json.data as { readonly toolCount: number }).toolCount).toBe(13);
+      expect((mcpDescribe.json.data as { readonly toolCount: number }).toolCount).toBe(14);
 
-      const serveSmoke = await runJson(["serve", "--data-dir", vaultDir, "--port", "0", "--relay", "--smoke"]);
-      expect(serveSmoke.code).toBe(0);
-      expect((serveSmoke.json.data as { readonly oauthDiscoveryServed: boolean }).oauthDiscoveryServed).toBe(true);
-      expect((serveSmoke.json.data as { readonly consoleSnapshotLive: boolean }).consoleSnapshotLive).toBe(true);
+      const watchDir = path.join(tmpRoot, "watch-files");
+      fs.mkdirSync(watchDir, { recursive: true });
+      fs.writeFileSync(path.join(watchDir, "autopilot.md"), "Nub Stack v2 autopilot smoke note", "utf8");
+      const watchRelay = await Effect.runPromise(startBlindRelayServer({ relayId: "autopilot-test-relay", host: "127.0.0.1", port: 0 }));
+      try {
+        const serveSmoke = await runJson([
+          "serve",
+          "--data-dir",
+          vaultDir,
+          "--port",
+          "0",
+          "--relay",
+          "--watch",
+          "--watch-sources",
+          "files",
+          "--watch-path",
+          watchDir,
+          "--sync-relay",
+          watchRelay.url,
+          "--smoke",
+        ]);
+        expect(serveSmoke.code).toBe(0);
+        const smokeData = serveSmoke.json.data as {
+          readonly oauthDiscoveryServed: boolean;
+          readonly consoleSnapshotLive: boolean;
+          readonly watchEnabled: boolean;
+          readonly autopilotTick?: { readonly ingestedItems: number; readonly syncedPushed: number };
+        };
+        expect(smokeData.oauthDiscoveryServed).toBe(true);
+        expect(smokeData.consoleSnapshotLive).toBe(true);
+        expect(smokeData.watchEnabled).toBe(true);
+        expect(smokeData.autopilotTick?.ingestedItems).toBeGreaterThanOrEqual(1);
+        expect(smokeData.autopilotTick?.syncedPushed).toBeGreaterThanOrEqual(1);
+      } finally {
+        await Effect.runPromise(watchRelay.close());
+      }
 
       const relaySmoke = await runJson(["sync", "relay", "--port", "0", "--smoke", "--data-dir", vaultDir]);
       expect(relaySmoke.code).toBe(0);

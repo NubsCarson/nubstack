@@ -10,6 +10,7 @@ export schema McpToolName =
   | "vault_sources"
   | "vault_put_file"
   | "vault_pin_decision"
+  | "vault_ingest_items"
   | "projection_draft"
   | "projection_status"
   | "agent_list_runners"
@@ -25,6 +26,7 @@ export interface McpToolDefinition {
 
 const VAULT_SPACE_ENUM = ["PersonalComms", "Dev", "Files", "Notes", "Restricted"] as const
 const WRITE_SPACE_ENUM = ["Dev", "Files", "Notes"] as const
+const INGEST_SPACE_ENUM = ["PersonalComms", "Dev", "Files", "Notes"] as const
 const ITEM_KIND_ENUM = ["FileItem", "NoteItem", "MessageItem", "EmailItem", "CodingSessionItem"] as const
 const CAPSULE_KIND_ENUM = ["MatchProfile", "Availability", "RedLines"] as const
 const RUNNER_KIND_ENUM = [
@@ -138,6 +140,42 @@ export const MCP_TOOL_DEFINITIONS: readonly McpToolDefinition[] = [
         space: { type: "string", enum: [...WRITE_SPACE_ENUM] },
         threadId: { type: "string", minLength: 1 },
         tags: { type: "array", items: { type: "string", minLength: 1 } },
+      },
+    },
+  },
+  {
+    name: "vault_ingest_items",
+    description: "Zero-API read-only capture tool for agents using computer-use (lcu) or browser-use to index items from already-signed-in apps with automatic secret scrubbing, SHA-256 dedup, and People Graph linking.",
+    inputSchema: {
+      type: "object",
+      additionalProperties: false,
+      required: ["sourceId", "items"],
+      properties: {
+        sourceId: { type: "string", minLength: 1, maxLength: 128 },
+        items: {
+          type: "array",
+          minItems: 1,
+          maxItems: 100,
+          items: {
+            type: "object",
+            additionalProperties: false,
+            required: ["threadId", "title", "body"],
+            properties: {
+              itemId: { type: "string", minLength: 1, maxLength: 256 },
+              threadId: { type: "string", minLength: 1, maxLength: 256 },
+              title: { type: "string", minLength: 1, maxLength: 300 },
+              body: { type: "string", minLength: 1, maxLength: 32000 },
+              space: { type: "string", enum: [...INGEST_SPACE_ENUM] },
+              kind: { type: "string", enum: [...ITEM_KIND_ENUM] },
+              authorName: { type: "string", minLength: 1, maxLength: 160 },
+              authorNamespace: { type: "string", minLength: 1, maxLength: 64 },
+              authorHandle: { type: "string", minLength: 1, maxLength: 160 },
+              path: { type: "string", minLength: 1, maxLength: 512 },
+              tags: { type: "array", items: { type: "string", minLength: 1, maxLength: 64 } },
+              createdAt: { type: "string", minLength: 1, maxLength: 64 },
+            },
+          },
+        },
       },
     },
   },

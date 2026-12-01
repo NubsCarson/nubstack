@@ -130,7 +130,7 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
       const fullPair = try connectInMemoryMcpClient({ grantId: "grant-full", actorId: "antigravity-local", humanConfirmed: false })
 
       const listed = try tryPromise(() => devPair.client.listTools())
-      try Effect.try(() => assert.strictEqual(listed.tools.length, 13))
+      try Effect.try(() => assert.strictEqual(listed.tools.length, 14))
 
       const badInputRes = try tryPromise(() => devPair.client.callTool({
         name: "vault_search",
@@ -844,5 +844,69 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
         Effect.try(() => removeTempVaultDir(tmpDir)) catch () => undefined
       },
     )
+  })
+
+  it.effect('vault_ingest_items captures zero-API computer-use/browser items with secret scrubbing and People Graph linking (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Authorize every vault query and append an audit record")', effect () => {
+    provide makeAllLayers() {
+      const policy = try Policy.Machine
+      const vault = try Vault.Machine
+      try policy.send({
+        type: "requestGrant",
+        grantId: "grant-lcu-agent",
+        actorId: "agent-lcu",
+        trustedAgent: true,
+        allowedSpaces: ["SpaceDev", "SpaceFiles", "SpaceNotes", "SpacePersonalComms"],
+        allowedSources: ["mcp-upload", "lcu:discord"],
+        maxSensitivity: "PersonalLevel",
+        restrictedElevated: false,
+        expiresAt: 999999,
+      })
+      try policy.send({ type: "approveGrant", grantId: "grant-lcu-agent" })
+      try policy.send({ type: "activateGrant", grantId: "grant-lcu-agent" })
+
+      const client = try connectInMemoryMcpClient({
+        grantId: "grant-lcu-agent",
+        actorId: "agent-lcu",
+        humanConfirmed: false,
+      })
+
+      const ingestRes = try tryPromise(() => client.client.callTool({
+        name: "vault_ingest_items",
+        arguments: {
+          sourceId: "lcu:discord",
+          items: [
+            {
+              threadId: "discord:dm-1",
+              title: "Discord DM · Alex",
+              body: "Shipping Nub Stack v2 autopilot! Do not store token ghp_1234567890abcdefghij1234567890",
+              space: "PersonalComms",
+              kind: "MessageItem",
+              authorName: "Alex",
+              authorNamespace: "discord",
+              authorHandle: "@alex_dev",
+            },
+          ],
+        },
+      }))
+      try Effect.try(() => assert.strictEqual(ingestRes.isError, false))
+      const ingestJson = try Effect.try(() => extractToolJson(ingestRes as { readonly content: readonly unknown[] }))
+      try Effect.try(() => assert.strictEqual(ingestJson.ingestedCount, 1))
+      try Effect.try(() => assert.strictEqual(ingestJson.redactedSecretCount, 1))
+
+      const searchRes = try tryPromise(() => client.client.callTool({
+        name: "vault_search",
+        arguments: { query: "autopilot" },
+      }))
+      const searchJson = try Effect.try(() => extractToolJson(searchRes as { readonly content: readonly unknown[] }))
+      const foundItems = searchJson.items as readonly { readonly snippet: string; readonly sourceId: string }[]
+      try Effect.try(() => assert.strictEqual(foundItems.length, 1))
+      try Effect.try(() => assert.strictEqual(foundItems[0]?.sourceId, "lcu:discord"))
+      try Effect.try(() => assert.strictEqual(foundItems[0]?.snippet.includes("ghp_1234567890"), false))
+
+      const vaultState = try vault.get()
+      try Effect.try(() => assert.strictEqual(Vault.resolveIdentity(vaultState.identities, "discord", "@alex_dev").length, 1))
+
+      try tryPromise(() => client.close())
+    }
   })
 })

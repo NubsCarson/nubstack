@@ -1,3 +1,4 @@
+import type { VaultStoreHandle } from "@nubstack/storage";
 import {
   createHttpBlindRelayTransport,
   createSyncNode,
@@ -16,7 +17,70 @@ import {
   resolveDataDir,
   withVaultStore,
   writeNodeMetadata,
+  type NodeMetadata,
 } from "../vault-context.ts";
+
+export interface SyncPassResult {
+  readonly relayId: string;
+  readonly relayUrl: string;
+  readonly sealedSha256?: string;
+  readonly pushed: readonly string[];
+  readonly received: readonly string[];
+  readonly mergedCount: number;
+  readonly snapshotNotes: number;
+}
+
+export async function runSyncPass(
+  store: VaultStoreHandle,
+  dataDir: string,
+  meta: NodeMetadata,
+  relayUrl: string,
+  relayId = "primary-relay",
+  deltaOps?: readonly DeltaOperation[],
+): Promise<SyncPassResult> {
+  const node = await Effect.runPromise(
+    createSyncNode({
+      vaultId: meta.vaultId,
+      identity: meta.identity,
+      machine: store.syncMachine,
+      knownPeers: meta.knownPeers,
+    }),
+  );
+  let sealedSha256: string | undefined;
+  if (deltaOps !== undefined && deltaOps.length > 0) {
+    const sealed = await Effect.runPromise(node.stageAndSealDelta(deltaOps));
+    appendStoredEnvelope(dataDir, sealed.envelope);
+    sealedSha256 = sealed.envelope.sha256;
+  }
+  const transport = createHttpBlindRelayTransport({ relayId, baseUrl: relayUrl });
+  const envelopes = readStoredEnvelopes(dataDir);
+  const pushed: string[] = [];
+  for (const env of envelopes) {
+    const res = await Effect.runPromise(transport.putCapsule(env));
+    const state = await Effect.runPromise(store.syncMachine.get());
+    const cap = state.capsules.find((c) => c.sha256 === env.sha256);
+    if (cap && !cap.relaysPushed.includes(relayId)) {
+      await Effect.runPromise(store.syncMachine.send({ type: "pushCapsuleToRelay", sha256: env.sha256, relayId }));
+    }
+    const afterPush = await Effect.runPromise(store.syncMachine.get());
+    const capAfter = afterPush.capsules.find((c) => c.sha256 === env.sha256);
+    if (res.acked && capAfter && !capAfter.relaysAcked.includes(relayId)) {
+      await Effect.runPromise(store.syncMachine.send({ type: "ackCapsuleFromRelay", sha256: env.sha256, relayId }));
+    }
+    pushed.push(env.sha256);
+  }
+  const pulled = await Effect.runPromise(node.pullFromRelay(transport));
+  const snapshot = await Effect.runPromise(node.getMergedSnapshot());
+  return {
+    relayId,
+    relayUrl,
+    ...(sealedSha256 !== undefined ? { sealedSha256 } : {}),
+    pushed,
+    received: pulled.received,
+    mergedCount: pulled.mergedCount,
+    snapshotNotes: snapshot.notes.length,
+  };
+}
 
 export const syncCommand = defineCommand({
   name: "sync",
@@ -169,9 +233,23 @@ export const syncCommand = defineCommand({
             lines: [`Sealed E2EE delta capsule ${sealed.envelope.sha256}`],
           };
         }
-        case "push":
-        case "pull":
         case "sync-once": {
+          const relayUrl = flags.relay;
+          if (!relayUrl) {
+            return { ok: false, message: "Provide --relay <http://host:port>", exitCode: 2 };
+          }
+          const relayId = flags["relay-id"] ?? "primary-relay";
+          const synced = await runSyncPass(store, dataDir, meta, relayUrl, relayId);
+          return {
+            ok: true,
+            data: synced,
+            lines: [
+              `Synced with ${relayUrl}: pushed=${String(synced.pushed.length)} received=${String(synced.received.length)} merged=${String(synced.mergedCount)}`,
+            ],
+          };
+        }
+        case "push":
+        case "pull": {
           const relayUrl = flags.relay;
           if (!relayUrl) {
             return { ok: false, message: "Provide --relay <http://host:port>", exitCode: 2 };
@@ -179,7 +257,7 @@ export const syncCommand = defineCommand({
           const relayId = flags["relay-id"] ?? "primary-relay";
           const transport = createHttpBlindRelayTransport({ relayId, baseUrl: relayUrl });
 
-          if (action === "push" || action === "sync-once") {
+          if (action === "push") {
             const envelopes = readStoredEnvelopes(dataDir);
             const pushed: string[] = [];
             for (const env of envelopes) {
@@ -196,28 +274,10 @@ export const syncCommand = defineCommand({
               }
               pushed.push(env.sha256);
             }
-            if (action === "push") {
-              return {
-                ok: true,
-                data: { relayId, relayUrl, pushedCount: pushed.length, pushed },
-                lines: [`Pushed ${String(pushed.length)} encrypted capsule(s) to ${relayUrl}`],
-              };
-            }
-            const pulled = await Effect.runPromise(node.pullFromRelay(transport));
-            const snapshot = await Effect.runPromise(node.getMergedSnapshot());
             return {
               ok: true,
-              data: {
-                relayId,
-                relayUrl,
-                pushed,
-                received: pulled.received,
-                mergedCount: pulled.mergedCount,
-                snapshotNotes: snapshot.notes.length,
-              },
-              lines: [
-                `Synced with ${relayUrl}: pushed=${String(pushed.length)} received=${String(pulled.received.length)} merged=${String(pulled.mergedCount)}`,
-              ],
+              data: { relayId, relayUrl, pushedCount: pushed.length, pushed },
+              lines: [`Pushed ${String(pushed.length)} encrypted capsule(s) to ${relayUrl}`],
             };
           }
 

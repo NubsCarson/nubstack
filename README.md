@@ -222,10 +222,11 @@ pnpm cli sync sync-once --relay http://127.0.0.1:4190 --json
 
 ## v2 Roadmap (Building in Public)
 
-v1 is live and working end-to-end today. Next up in v2:
-- **[#1 — Background auto-ingest & automatic vault-delta E2EE sync inside `serve`](https://github.com/NubsCarson/nubstack/issues/1)**
-- **[#2 — Live read-only pollers for Discord, Telegram, and Email (IMAP/Gmail)](https://github.com/NubsCarson/nubstack/issues/2)**
-- **[#3 — Optional TinyCloud sync plugin & zero-config LAN HTTPS helper](https://github.com/NubsCarson/nubstack/issues/3)**
+See the full architecture and phased plan in **[ROADMAP.md](ROADMAP.md)**:
+- **Phase 2.0 — One-Daemon Autopilot (Shipped!):** `pnpm cli serve --watch --watch-sources codex,antigravity,claude-code,imessage --sync-relay <url> --runner <id>` runs live local ingestion, automatic E2EE HLC delta sealing/sync, and dispatch runner ticks in one background process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)).
+- **Phase 2.1 — Zero-API Universal Agent Capture (Shipped tool / In Progress):** New audited `vault_ingest_items` MCP tool lets any agent with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index apps you're already signed into (Gmail, Discord DMs, Slack, X, Notes) with zero API keys or manual exports, plus optional headless API pollers for VPS/Pi ([Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
+- **Phase 2.2 — Frictionless Distribution & Offline Intelligence:** `npx nubstack` npm release + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`, shipped!).
+- **Phase 2.3 — Seamless Remote & P2P Mesh:** Zero-config LAN HTTPS, optional `@nubstack/sync-tinycloud` plugin, optional `tailcat`/`Iroh` P2P sidecar, and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
 
 ---
 
@@ -237,7 +238,7 @@ Every CLI subcommand supports `--json` and `--help`:
 pnpm cli --help
 pnpm cli init [--data-dir <dir>] [--posture <OpenVault|Compartments|Paranoid>] [--json]
 pnpm cli status [--package <name|path>] [--data-dir <dir>] [--json]
-pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--smoke] [--json]
+pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--smoke] [--json]
 pnpm cli mcp [--data-dir <dir>] [--grant <id>] [--actor <name>] [--human-confirmed] [--describe] [--json]
 pnpm cli ingest --source <files|antigravity|codex|claude-code|imessage|discord|telegram|email|all> [--path <path>] [--json]
 pnpm cli search <query> [--space <csv>] [--source <csv>] [--kind <csv>] [--person <id>] [--grant <id>] [--human-confirmed] [--json]
@@ -252,8 +253,8 @@ pnpm cli sync <identity|status|authorize-device|revoke-device|seal|push|pull|syn
 pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 ```
 
-**MCP Tools (13 total, strict Ajv `additionalProperties: false`):**
-`vault_search` · `vault_thread` · `vault_person_timeline` · `vault_recent_sessions` · `vault_sources` · `vault_put_file` · `vault_pin_decision` · `projection_draft` · `projection_status` · `agent_list_runners` · `agent_dispatch` · `agent_task_status` · `agent_cancel_task`
+**MCP Tools (14 total, strict Ajv `additionalProperties: false`):**
+`vault_search` · `vault_thread` · `vault_person_timeline` · `vault_recent_sessions` · `vault_sources` · `vault_put_file` · `vault_pin_decision` · `vault_ingest_items` · `projection_draft` · `projection_status` · `agent_list_runners` · `agent_dispatch` · `agent_task_status` · `agent_cancel_task`
 
 ---
 

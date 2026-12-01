@@ -20,9 +20,16 @@ module node {
     readonly apiKey: string
     readonly model: string
   } {
-    const baseUrl = (process.env["EMBEDDING_BASE_URL"] ?? "").trim()
+    const explicitBase = (process.env["EMBEDDING_BASE_URL"] ?? "").trim()
+    const provider = (process.env["EMBEDDING_PROVIDER"] ?? "").trim().toLowerCase()
+    const ollamaHost = (process.env["OLLAMA_HOST"] ?? "").trim()
+    const useOllama = explicitBase === "" && (provider === "ollama" || ollamaHost !== "")
+    const baseUrl = useOllama
+      ? `${(ollamaHost !== "" ? ollamaHost : "http://127.0.0.1:11434").replace(/\/+$/, "")}/v1`
+      : explicitBase
     const apiKey = (process.env["EMBEDDING_API_KEY"] ?? "").trim()
-    const model = (process.env["EMBEDDING_MODEL"] ?? "").trim()
+    const rawModel = (process.env["EMBEDDING_MODEL"] ?? "").trim()
+    const model = rawModel !== "" ? rawModel : useOllama ? "nomic-embed-text" : ""
     return { baseUrl, apiKey, model }
   }
 

@@ -9,6 +9,7 @@ import {
   ingestTelegram,
   type NormalizedIngestBatch,
 } from "@nubstack/connectors";
+import type { VaultStoreHandle } from "@nubstack/storage";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
 import {
@@ -30,18 +31,38 @@ const SUPPORTED_SOURCES = [
   "all",
 ] as const;
 
-type SupportedSource = (typeof SUPPORTED_SOURCES)[number];
+export type SupportedSource = (typeof SUPPORTED_SOURCES)[number];
+export type ConcreteIngestSource = Exclude<SupportedSource, "all">;
 
-function isSupportedSource(value: string): value is SupportedSource {
+export function isSupportedSource(value: string): value is SupportedSource {
   return (SUPPORTED_SOURCES as readonly string[]).includes(value);
 }
 
-function canonicalSourceId(source: Exclude<SupportedSource, "all">): string {
+export function expandIngestSources(rawSources: readonly string[]): readonly ConcreteIngestSource[] {
+  const expanded: ConcreteIngestSource[] = [];
+  for (const raw of rawSources) {
+    const normalized = raw.trim().toLowerCase();
+    if (!isSupportedSource(normalized)) {
+      continue;
+    }
+    const list: readonly ConcreteIngestSource[] = normalized === "all"
+      ? ["files", "antigravity", "codex", "claude-code", "imessage", "discord", "telegram", "email"]
+      : [normalized];
+    for (const item of list) {
+      if (!expanded.includes(item)) {
+        expanded.push(item);
+      }
+    }
+  }
+  return expanded;
+}
+
+function canonicalSourceId(source: ConcreteIngestSource): string {
   return source === "files" ? "local-files" : source;
 }
 
 async function pollSingleSource(
-  source: Exclude<SupportedSource, "all">,
+  source: ConcreteIngestSource,
   cursor: number,
   targetPath: string | undefined,
 ): Promise<NormalizedIngestBatch> {
@@ -105,6 +126,24 @@ async function pollSingleSource(
   }
 }
 
+export async function runIngestPass(
+  store: VaultStoreHandle,
+  sourcesToRun: readonly ConcreteIngestSource[],
+  targetPath?: string,
+): Promise<readonly AppliedBatchSummary[]> {
+  const summaries: AppliedBatchSummary[] = [];
+  for (const src of sourcesToRun) {
+    const cursor = await Effect.runPromise(store.getCursor(canonicalSourceId(src)));
+    const batch = await pollSingleSource(src, cursor, targetPath);
+    const applied = await applyConnectorBatchToStore(store, batch);
+    summaries.push(applied);
+  }
+  if (summaries.some((s) => s.itemsIngested > 0 || s.blobsStored > 0)) {
+    await Effect.runPromise(store.syncMarkdownMirror());
+  }
+  return summaries;
+}
+
 export const ingestCommand = defineCommand({
   name: "ingest",
   summary: "Run read-only local connectors with monotonic cursors and SHA-256 deduplication",
@@ -124,19 +163,13 @@ export const ingestCommand = defineCommand({
       };
     }
     const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
-    const sourcesToRun: readonly Exclude<SupportedSource, "all">[] = sourceRaw === "all"
-      ? ["files", "antigravity", "codex", "claude-code", "imessage", "discord", "telegram", "email"]
-      : [sourceRaw];
+    const sourcesToRun = expandIngestSources([sourceRaw]);
 
     const results = await withVaultStore(dataDir, async (store) => {
-      const summaries: AppliedBatchSummary[] = [];
-      for (const src of sourcesToRun) {
-        const cursor = await Effect.runPromise(store.getCursor(canonicalSourceId(src)));
-        const batch = await pollSingleSource(src, cursor, flags.path);
-        const applied = await applyConnectorBatchToStore(store, batch);
-        summaries.push(applied);
+      const summaries = await runIngestPass(store, sourcesToRun, flags.path);
+      if (summaries.every((s) => s.itemsIngested === 0 && s.blobsStored === 0)) {
+        await Effect.runPromise(store.syncMarkdownMirror());
       }
-      await Effect.runPromise(store.syncMarkdownMirror());
       return summaries;
     });
 

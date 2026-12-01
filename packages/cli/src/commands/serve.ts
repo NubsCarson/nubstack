@@ -1,16 +1,38 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { Dispatch } from "@nubstack/core";
 import {
+  createCommandRunnerExecutor,
   makeVaultStoreMcpLayer,
+  pollAndExecuteOnce,
   startHttpMcpServer,
   type HttpResponseSpec,
+  type LocalRunnerConfig,
+  type LocalRunnerKindAlias,
   type RawHttpRequest,
 } from "@nubstack/mcp";
-import { createBlindRelayHandler } from "@nubstack/sync";
-import { Effect } from "effect";
+import { createBlindRelayHandler, type DeltaOperation } from "@nubstack/sync";
+import { Effect, Fiber } from "effect";
 import { createLiveConsoleApiHandler } from "../console-api.ts";
 import { defineCommand } from "../runner.ts";
-import { resolveDataDir, withVaultStore } from "../vault-context.ts";
+import { ensureNodeIdentity, resolveDataDir, splitCsv, withVaultStore } from "../vault-context.ts";
+import { expandIngestSources, runIngestPass } from "./ingest.ts";
+import { runSyncPass } from "./sync.ts";
+
+function mapDispatchKindToAlias(kind: Dispatch.RunnerKind): LocalRunnerKindAlias {
+  switch (kind) {
+    case "RunnerClaudeCode":
+      return "claude-code";
+    case "RunnerCodex":
+      return "codex";
+    case "RunnerEliza":
+      return "eliza";
+    case "RunnerOpenClaw":
+      return "openclaw";
+    case "RunnerHermes":
+      return "hermes";
+  }
+}
 
 function contentTypeForPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -57,16 +79,22 @@ function tryServeStatic(consoleDir: string | undefined, pathname: string): HttpR
 
 export const serveCommand = defineCommand({
   name: "serve",
-  summary: "Start the Nub Stack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay)",
-  usage: "pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--console-dir <dir>] [--smoke] [--json]",
+  summary: "Start the Nub Stack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
+  usage: "pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     host: { kind: "string", description: "Bind address (default 127.0.0.1)" },
     port: { kind: "string", short: "p", description: "HTTP port (default 4180; 0 for ephemeral)" },
     issuer: { kind: "string", description: "Public OAuth issuer URL (e.g. Tailscale/Cloudflare Tunnel URL)" },
     relay: { kind: "boolean", description: "Also mount a blind E2EE capsule relay on /capsules/*" },
+    watch: { kind: "boolean", description: "Enable background autopilot scheduler (auto-ingest, auto-sync, and/or runner ticks)" },
+    "watch-sources": { kind: "string", description: "CSV sources to auto-ingest when --watch is enabled (default codex,antigravity,claude-code,imessage)" },
+    "watch-path": { kind: "string", description: "Optional directory path for files connector under --watch" },
+    "poll-ms": { kind: "string", description: "Background autopilot interval in ms (default 30000, min 200)" },
+    "sync-relay": { kind: "string", description: "Blind E2EE relay URL to automatically seal deltas and push/pull against" },
+    runner: { kind: "string", description: "Registered dispatch runner ID to poll inside the same daemon" },
     "console-dir": { kind: "string", description: "Static directory for built apps/console/dist" },
-    smoke: { kind: "boolean", description: "Start server, verify /health, /SKILL.md, OAuth, and Live Console API, then shut down cleanly" },
+    smoke: { kind: "boolean", description: "Start server, verify /health, /SKILL.md, OAuth, Live Console API (and one autopilot tick if --watch), then shut down cleanly" },
   },
   run: async ({ flags }, ctx) => {
     const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
@@ -76,10 +104,77 @@ export const serveCommand = defineCommand({
     const defaultConsoleDist = path.join(ctx.rootDir, "apps/console/dist");
     const consoleDir = flags["console-dir"] ?? (fs.existsSync(defaultConsoleDist) ? defaultConsoleDist : undefined);
     const blindRelay = flags.relay ? createBlindRelayHandler({ relayId: "nubstack-serve-relay" }) : undefined;
+    const watchEnabled = Boolean(flags.watch || flags["watch-sources"] || flags["sync-relay"] || flags.runner);
+    const rawWatchSources = splitCsv(flags["watch-sources"]);
+    const watchSources = watchEnabled
+      ? expandIngestSources(
+          rawWatchSources.length > 0
+            ? rawWatchSources
+            : flags["watch-path"]
+              ? ["files", "codex", "antigravity", "claude-code", "imessage"]
+              : ["codex", "antigravity", "claude-code", "imessage"],
+        )
+      : [];
+    const parsedPollMs = flags["poll-ms"] !== undefined ? Number.parseInt(flags["poll-ms"], 10) : 30000;
+    const pollMs = Number.isFinite(parsedPollMs) ? Math.max(200, parsedPollMs) : 30000;
 
     return withVaultStore(dataDir, async (store) => {
       const layer = makeVaultStoreMcpLayer(store);
       const consoleApiHandler = createLiveConsoleApiHandler(store, dataDir);
+      const nodeMeta = watchEnabled ? await ensureNodeIdentity(dataDir) : undefined;
+      let tickInFlight = false;
+      let lastTickSummary: {
+        readonly ingestedItems: number;
+        readonly syncedPushed: number;
+        readonly syncedReceived: number;
+        readonly runnerClaimed: boolean;
+      } | undefined;
+
+      const runAutopilotTick = async () => {
+        if (tickInFlight) {
+          return lastTickSummary;
+        }
+        tickInFlight = true;
+        try {
+          let ingestedItems = 0;
+          if (watchSources.length > 0) {
+            const summaries = await runIngestPass(store, watchSources, flags["watch-path"]);
+            ingestedItems = summaries.reduce((sum, entry) => sum + entry.itemsIngested, 0);
+          }
+          let syncedPushed = 0;
+          let syncedReceived = 0;
+          if (flags["sync-relay"] && nodeMeta) {
+            const deltaOps: readonly DeltaOperation[] | undefined = ingestedItems > 0
+              ? [{ op: "note", key: `autopilot:${String(Date.now())}`, value: `Ingested ${String(ingestedItems)} new item(s)` }]
+              : undefined;
+            const synced = await runSyncPass(store, dataDir, nodeMeta, flags["sync-relay"], "autopilot-relay", deltaOps);
+            syncedPushed = synced.pushed.length;
+            syncedReceived = synced.received.length;
+          }
+          let runnerClaimed = false;
+          if (flags.runner) {
+            const dispatchState = await Effect.runPromise(store.dispatchMachine.get());
+            const existing = dispatchState.runners.find((r) => r.runnerId === flags.runner && r.enabled);
+            if (existing) {
+              const runnerConfig: LocalRunnerConfig = {
+                runnerId: existing.runnerId,
+                deviceDid: existing.deviceDid,
+                kind: mapDispatchKindToAlias(existing.kind),
+                allowedWorkspaces: existing.allowedWorkspaces,
+              };
+              const outcome = await Effect.runPromise(
+                Effect.provide(pollAndExecuteOnce(runnerConfig, createCommandRunnerExecutor(runnerConfig)), layer),
+              );
+              runnerClaimed = outcome.claimed;
+            }
+          }
+          lastTickSummary = { ingestedItems, syncedPushed, syncedReceived, runnerClaimed };
+          return lastTickSummary;
+        } finally {
+          tickInFlight = false;
+        }
+      };
+
       const running = await Effect.runPromise(
         Effect.provide(
           startHttpMcpServer({
@@ -111,6 +206,7 @@ export const serveCommand = defineCommand({
       );
 
       if (flags.smoke) {
+        const autopilotTick = watchEnabled ? await runAutopilotTick() : undefined;
         const healthRes = await fetch(`${running.url}/health`);
         const skillRes = await fetch(`${running.url}/SKILL.md`);
         const oauthRes = await fetch(`${running.url}/.well-known/oauth-authorization-server`);
@@ -129,6 +225,8 @@ export const serveCommand = defineCommand({
           oauthDiscoveryServed: oauthRes.ok,
           consoleSnapshotLive,
           relayEnabled: flags.relay,
+          watchEnabled,
+          ...(autopilotTick !== undefined ? { autopilotTick } : {}),
         };
         if (!healthRes.ok || !skillRes.ok || !oauthRes.ok || !consoleSnapshotLive) {
           return {
@@ -154,6 +252,19 @@ export const serveCommand = defineCommand({
       if (flags.relay) {
         ctx.io.writeOut(`  Blind relay:  ${running.url}/capsules\n`);
       }
+      const watchFiber = watchEnabled
+        ? (() => {
+            ctx.io.writeOut(
+              `  Autopilot:    every ${String(pollMs)}ms (sources=${watchSources.join(",") || "none"}${flags["sync-relay"] ? ` relay=${flags["sync-relay"]}` : ""}${flags.runner ? ` runner=${flags.runner}` : ""})\n`,
+            );
+            const loop = Effect.forever(
+              Effect.promise(() => runAutopilotTick().catch(() => undefined)).pipe(
+                Effect.andThen(Effect.sleep(pollMs)),
+              ),
+            );
+            return Effect.runFork(loop);
+          })()
+        : undefined;
 
       await new Promise<void>((resolve) => {
         const stop = () => {
@@ -164,6 +275,9 @@ export const serveCommand = defineCommand({
         process.on("SIGINT", stop);
         process.on("SIGTERM", stop);
       });
+      if (watchFiber !== undefined) {
+        await Effect.runPromise(Fiber.interrupt(watchFiber));
+      }
       await running.close();
       return { ok: true, data: { url: running.url, stopped: true } };
     });

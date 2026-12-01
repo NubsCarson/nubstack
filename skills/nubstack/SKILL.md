@@ -131,11 +131,11 @@ Expose securely over Tailscale Serve or Cloudflare Tunnel with `--issuer https:/
 
 ---
 
-## 4. MCP Tool Reference (13 Strictly Validated Tools)
+## 4. MCP Tool Reference (14 Strictly Validated Tools)
 
 Every tool enforces strict Ajv `additionalProperties: false` validation, passes through the `@nubstack/core` `Policy` 3-posture firewall, and appends an immutable `AuditRecord`.
 
-### Memory & Files
+### Memory, Files & Zero-API Agent Capture
 - `vault_search` — Search unified memory, files, notes, messages, and coding sessions (`query`, optional `spaces`, `sources`, `kinds`, `personId`, `since`, `until`, `limit`, `confirmationToken`).
 - `vault_thread` — Read chronological items in a thread (`threadId`, optional `limit`, `confirmationToken`).
 - `vault_person_timeline` — Read merged People Graph timeline & identities (`personId` or `namespace` + `handle`, optional `limit`, `confirmationToken`).
@@ -143,6 +143,7 @@ Every tool enforces strict Ajv `additionalProperties: false` validation, passes 
 - `vault_sources` — List connected read-only sources, monotonic cursors, and permitted item counts.
 - `vault_put_file` — Store a SHA-256 content-addressed file (`path`, `mimeType`, `contentText` or `contentBase64`, optional `space`, `title`, `tags`).
 - `vault_pin_decision` — Pin a durable decision into the vault and Markdown mirror (`title`, `decision`, optional `rationale`, `space`, `threadId`, `tags`).
+- `vault_ingest_items` — **Zero-API universal capture** for agents with computer-use (`lcu`) or browser-use (`chrome-devtools` / Playwright) to index items read from apps/websites the user is already signed into (`sourceId`, `items[]` with `threadId`, `title`, `body`, optional `space`, `kind`, `authorName`, `authorNamespace`, `authorHandle`, `tags`). Automatically scrubs secrets, deduplicates by SHA-256, and links People Graph handles. Never ask the user for API keys or zip exports when you can read their signed-in app read-only and call `vault_ingest_items`.
 
 ### Consented External Projections (The Network)
 - `projection_draft` — Draft or edit a PII-scrubbed `MatchProfile`, `Availability`, or `RedLines` capsule (`capsuleId`, `targetApp`, `kind`, `payload`). Automatically rejects raw messages, third-party handles, or secrets. Editing invalidates prior approval.
