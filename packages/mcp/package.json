@@ -1,6 +1,6 @@
 {
   "name": "@nubstack/mcp",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Stdio and OAuth 2.1 Streamable HTTP MCP server for nubstack.",
   "license": "MIT",
   "private": true,

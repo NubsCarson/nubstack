@@ -1,6 +1,6 @@
 {
   "name": "nubstack",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "MIT-licensed local-first personal NAS and AI-agent memory hub built on Vibestack and Node 26.",
   "license": "MIT",
   "private": true,

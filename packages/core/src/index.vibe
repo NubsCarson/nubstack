@@ -25,4 +25,4 @@ export {
   utf8Encode,
 } from "./shared.vibe"
 
-export const NUBSTACK_VERSION = "0.1.1"
+export const NUBSTACK_VERSION = "0.1.2"

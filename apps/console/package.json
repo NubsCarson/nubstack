@@ -1,6 +1,6 @@
 {
   "name": "@nubstack/console",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Local browser console for nubstack built with React, Vite, Tailwind v4, shadcn/ui, and agent-deeplinks.",
   "license": "MIT",
   "private": true,
