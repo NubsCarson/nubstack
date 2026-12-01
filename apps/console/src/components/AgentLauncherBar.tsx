@@ -63,10 +63,17 @@ export function AgentLauncherBar({ nodeOrigin }: AgentLauncherBarProps) {
         <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-foreground">
           100% MIT
         </span>
-        <span aria-hidden>·</span>
+        <span aria-hidden="true">·</span>
         <span>313/313 Dafny Proved</span>
-        <span aria-hidden>·</span>
-        <span>Node 26 SQLite + OAuth 2.1 MCP</span>
+        <span aria-hidden="true">·</span>
+        <a
+          href="https://vibestack.fun"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="transition-colors hover:text-foreground"
+        >
+          Built on Vibestack
+        </a>
       </div>
 
       <h1 className="text-balance text-5xl font-extrabold tracking-tight text-foreground sm:text-7xl">

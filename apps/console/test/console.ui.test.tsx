@@ -67,6 +67,11 @@ describe("Nub Stack Public Landing & Hidden Live Console UI", () => {
 
     const homeLink = container.querySelector('a[aria-label="Nub Stack Home"]');
     expect(homeLink?.getAttribute("href")).toBe("/");
+    expect(container.querySelector('a[aria-label="Star Nub Stack on GitHub"]')?.getAttribute("href")).toBe(
+      "https://github.com/NubsCarson/nubstack",
+    );
+    expect(container.querySelector('a[href="https://vibestack.fun"]')).not.toBeNull();
+    expect(container.querySelector('button[aria-label="Toggle color theme"]')).toBeNull();
 
     const launcherLinks = Array.from(container.querySelectorAll('a[aria-label*="with Nub Stack skill"]'));
     expect(launcherLinks).toHaveLength(8);

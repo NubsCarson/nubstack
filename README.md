@@ -10,8 +10,8 @@ Your local-first personal NAS & unified AI-agent memory hub — where **your age
   <a href="https://nubstack.dev"><img src="https://img.shields.io/badge/Live_Site-nubstack.dev-09090b?style=for-the-badge" alt="nubstack.dev" /></a>
   <a href="https://github.com/NubsCarson/nubstack/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/NubsCarson/nubstack/ci.yml?branch=main&style=for-the-badge&label=CI" alt="CI" /></a>
   <a href="https://github.com/NubsCarson/nubstack/blob/main/spec/lock.json"><img src="https://img.shields.io/badge/Dafny_Proofs-313%2F313_Proved-15803d?style=for-the-badge" alt="313/313 Dafny Proved" /></a>
+  <a href="https://vibestack.fun"><img src="https://img.shields.io/badge/Built_on-Vibestack-18181b?style=for-the-badge" alt="Built on Vibestack" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-100%25_MIT-18181b?style=for-the-badge" alt="MIT License" /></a>
-  <img src="https://img.shields.io/badge/Runtime-Node_26_SQLite-3f3f46?style=for-the-badge" alt="Node 26 SQLite" />
 </p>
 
 <a href="https://nubstack.dev">
