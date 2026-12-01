@@ -152,8 +152,12 @@ export const serveCommand = defineCommand({
     const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
     const host = flags.host ?? "127.0.0.1";
     const port = flags.port !== undefined ? Number.parseInt(flags.port, 10) : 4180;
-    const skillFilePath = path.join(ctx.rootDir, "skills/nubstack/SKILL.md");
-    const defaultConsoleDist = path.join(ctx.rootDir, "apps/console/dist");
+    const monorepoSkill = path.join(ctx.rootDir, "skills/nubstack/SKILL.md");
+    const packagedSkill = path.join(ctx.rootDir, "SKILL.md");
+    const skillFilePath = fs.existsSync(monorepoSkill) ? monorepoSkill : packagedSkill;
+    const monorepoConsole = path.join(ctx.rootDir, "apps/console/dist");
+    const packagedConsole = path.join(ctx.rootDir, "console");
+    const defaultConsoleDist = fs.existsSync(monorepoConsole) ? monorepoConsole : packagedConsole;
     const consoleDir = flags["console-dir"] ?? (fs.existsSync(defaultConsoleDist) ? defaultConsoleDist : undefined);
     const blindRelay = flags.relay ? createBlindRelayHandler({ relayId: "nubstack-serve-relay" }) : undefined;
     const watchEnabled = Boolean(flags.watch || flags["watch-sources"] || flags["sync-relay"] || flags.runner);

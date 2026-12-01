@@ -47,13 +47,14 @@ async function runJson(argv: readonly string[]): Promise<{ readonly code: number
 }
 
 describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', () => {
-  test('lists all 15 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
+  test('lists all 16 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
     const human = createRecorder();
     expect(await runCli({ argv: ["--help"], commands, rootDir: templateRoot, cwd: templateRoot, io: human.io })).toBe(0);
     expect(human.out()).toContain("Usage: pnpm cli <command> [options]");
     expect(human.out()).toContain("status");
     expect(human.out()).toContain("init");
     expect(human.out()).toContain("dispatch");
+    expect(human.out()).toContain("daemon");
 
     const structured = await runJson(["help"]);
     expect(structured.code).toBe(0);
@@ -75,6 +76,7 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       "runner",
       "sync",
       "audit",
+      "daemon",
     ]);
 
     const single = await runJson(["status", "--help"]);
@@ -579,6 +581,73 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       expect(persistedGrants.code).toBe(0);
       const grants = (persistedGrants.json.data as { readonly grants: readonly { readonly status: string }[] }).grants;
       expect(grants.every((g) => g.status === "GrantRevoked")).toBe(true);
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('generates, inspects, and removes macOS LaunchAgent and Linux systemd daemon units without touching vault data (spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures")', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-daemon-test-"));
+    const vaultDir = path.join(tmpRoot, "vault");
+    const macDir = path.join(tmpRoot, "launch-agents");
+    const linuxDir = path.join(tmpRoot, "systemd-user");
+    try {
+      const macInstall = await runJson([
+        "daemon",
+        "install",
+        "--platform",
+        "darwin",
+        "--data-dir",
+        vaultDir,
+        "--out-dir",
+        macDir,
+        "--port",
+        "4189",
+        "--sync-relay",
+        "https://relay.example.com",
+      ]);
+      expect(macInstall.code).toBe(0);
+      const macData = macInstall.json.data as { readonly servicePath: string; readonly content: string };
+      expect(fs.existsSync(macData.servicePath)).toBe(true);
+      expect(macData.content).toContain("<string>dev.nubstack.daemon</string>");
+      expect(macData.content).toContain("<string>--watch</string>");
+      expect(macData.content).toContain("<string>https://relay.example.com</string>");
+
+      const macStatus = await runJson([
+        "daemon",
+        "status",
+        "--platform",
+        "darwin",
+        "--out-dir",
+        macDir,
+        "--port",
+        "4189",
+      ]);
+      expect(macStatus.code).toBe(0);
+      expect((macStatus.json.data as { readonly installed: boolean }).installed).toBe(true);
+
+      const macUninstall = await runJson(["daemon", "uninstall", "--platform", "darwin", "--out-dir", macDir]);
+      expect(macUninstall.code).toBe(0);
+      expect(fs.existsSync(macData.servicePath)).toBe(false);
+
+      const linuxInstall = await runJson([
+        "daemon",
+        "install",
+        "--platform",
+        "linux",
+        "--data-dir",
+        vaultDir,
+        "--out-dir",
+        linuxDir,
+        "--port",
+        "4190",
+      ]);
+      expect(linuxInstall.code).toBe(0);
+      const linuxData = linuxInstall.json.data as { readonly servicePath: string; readonly content: string };
+      expect(fs.existsSync(linuxData.servicePath)).toBe(true);
+      expect(linuxData.content).toContain("[Unit]");
+      expect(linuxData.content).toContain("ExecStart=");
+      expect(linuxData.content).toContain("--watch");
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }

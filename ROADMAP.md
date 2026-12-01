@@ -40,24 +40,24 @@ You don't have to stay on home Wi-Fi to use Nub Stack:
 
 The overarching goal of **v2** is to make Nub Stack feel **completely effortless across every device** — Mac, Linux VPS, Raspberry Pi, browser, and iPhone/Android — with zero manual export/import files and zero API-key obstacle courses.
 
-### Phase 2.0 — One-Daemon Autopilot ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1))
-*Status: `serve --watch` shipped; OS daemon installer tracked in [Issue #4](https://github.com/NubsCarson/nubstack/issues/4)*
+### Phase 2.0 — One-Daemon Autopilot & OS Installer ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1), [Issue #4](https://github.com/NubsCarson/nubstack/issues/4))
+*Status: Shipped (`serve --watch` + `daemon install / uninstall / status`)*
 
-- **Single unified background daemon (`pnpm cli serve --watch`):**
+- **Single unified background daemon (`nubstack serve --watch`):**
   - Runs HTTP MCP + Live `/console` API + optional Blind E2EE Relay **and** a non-overlapping Effect fiber scheduler in one process (`--watch-sources`, `--watch-path`, `--poll-ms`, `--sync-relay`, `--runner`).
-- **1-Command OS Auto-Start (`nubstack daemon install / uninstall`):** Cross-platform installer for macOS LaunchAgent (`~/Library/LaunchAgents`) and Linux `systemd --user` units.
+- **1-Command OS Auto-Start (`nubstack daemon install / uninstall / status`):** Cross-platform installer for macOS LaunchAgent (`~/Library/LaunchAgents/dev.nubstack.daemon.plist`) and Linux `systemd --user` (`~/.config/systemd/user/nubstack.service`).
 
 ### Phase 2.1 — Zero-API Universal Agent Capture (Eliminating Manual Import/Export)
-*Status: `vault_ingest_items` shipped; headless live pollers tracked in [Issue #2](https://github.com/NubsCarson/nubstack/issues/2)*
+*Status: Tier 0 & Tier 1 shipped (`vault_ingest_items`); optional headless VPS pollers deferred ([Issue #2](https://github.com/NubsCarson/nubstack/issues/2))*
 
 | Tier | How It Captures | Best For | Setup Required |
 | --- | --- | --- | --- |
-| **Tier 0 — Local Direct Readers** | Reads local SQLite / JSONL / files silently 24/7 (`serve --watch`) | Local files/repos, Codex, Claude Code, Antigravity, macOS iMessage, Apple Notes | Zero API keys |
-| **Tier 1 — Universal Agent Collector (`vault_ingest_items`)** | User's own agent uses **computer-use** ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) for desktop apps + **browser-use** (`chrome-devtools` / Playwright) for already-signed-in web apps (Gmail, Discord DMs, Slack, X, Notion, Linear, ChatGPT/Claude web history), piping read-only items into `vault_ingest_items` | Everyday Mac/PC users who want full coverage with zero developer portals or exports | Already signed in! Strict secret scrubbing + Policy grant + SHA-256 dedup enforced inside Nub Stack |
-| **Tier 2 — Optional Headless Live Pollers ([Issue #2](https://github.com/NubsCarson/nubstack/issues/2))** | Official background API pollers reading tokens strictly from the local AES-256-GCM `SecretVault` (Gmail OAuth / IMAP IDLE, Telegram read-only MTProto / Bot API, Discord Bot API) | Headless Linux VPS & Raspberry Pi nodes with no screen | Secrets sealed locally in `/console` |
+| **Tier 0 — Local Direct Readers** | Reads local SQLite / JSONL / files silently 24/7 (`serve --watch`) | Mac/desktop files/repos, Codex, Claude Code, Antigravity, macOS iMessage — plus VPS-native Claude Code/Codex CLI sessions & server repos | Zero API keys |
+| **Tier 1 — Universal Agent Collector (`vault_ingest_items`)** | User's own desktop agent uses **computer-use** ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) for desktop apps + **browser-use** (`chrome-devtools` / Playwright) for already-signed-in web apps (Gmail, Discord DMs, Slack, X, Notion, Linear, ChatGPT/Claude web history), piping read-only items into `vault_ingest_items` and replicating them E2EE to your VPS | Mac/PC nodes where you are already signed into personal apps (VPS nodes stay clean and only sync server-native CLI sessions + E2EE capsules from your Mac) | Already signed in! Strict secret scrubbing + Policy grant + SHA-256 dedup enforced inside Nub Stack |
+| **Tier 2 — Optional Headless API Pollers *(Deferred)* ([Issue #2](https://github.com/NubsCarson/nubstack/issues/2))** | Optional background API pollers reading tokens strictly from the local AES-256-GCM `SecretVault` (IMAP IDLE, Telegram, Discord) | Only if someone runs 100% headless with no Mac/PC in the mesh | Deferred — Tier 0 + Tier 1 covers everyday workflows with zero API keys |
 
 ### Phase 2.2 — Frictionless Distribution & Offline Intelligence ([Issue #4](https://github.com/NubsCarson/nubstack/issues/4))
-- **1-Command npm / `npx` Release:** Publish `@nubstack/cli` (`npx nubstack` / `npm i -g @nubstack/cli`) and update `https://nubstack.dev/SKILL.md` so agents don't need to clone and compile from source.
+- **1-Command npm / `npx` Release (`nubstack`):** Standalone bundled npm package (`pnpm pack:npm` + `.github/workflows/release.yml`) shipping `dist/cli.mjs`, `console/`, and `SKILL.md` so agents run `npx nubstack` with zero git clone/build step.
 - **Zero-Key Offline Semantic Search:** Built-in Ollama (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`, `nomic-embed-text`) alongside OpenAI-compatible embeddings (already shipped in `@nubstack/storage`) + local multimodal indexing (EXIF, OCR, CLIP/VLM image captions, Whisper voice transcription).
 - **People Graph Auto-Merge Suggestions:** Surface high-confidence cross-platform identity merge suggestions (`iMessage` + `Discord` + `Email` + `Telegram`) in `/console` for 1-click human approval.
 

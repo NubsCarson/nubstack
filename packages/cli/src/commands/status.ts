@@ -132,7 +132,7 @@ export const statusCommand = defineCommand({
     }
 
     let vault: VaultStatusSummary | undefined;
-    if (flags["data-dir"]) {
+    if (flags["data-dir"] || allPackages.length === 0) {
       const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
       const dbExists = fs.existsSync(path.join(dataDir, "nubstack.db"));
       const meta = readNodeMetadata(dataDir);

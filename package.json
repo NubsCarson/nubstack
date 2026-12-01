@@ -22,6 +22,7 @@
     "doctor": "vibestack doctor",
     "postinstall": "vibestack link",
     "build": "spec tasks build",
+    "pack:npm": "node packages/cli/src/pack-npm.ts",
     "test": "vitest run",
     "test:browser": "spec tasks test:browser",
     "typecheck": "vibelang --noEmit -p tsconfig.json",

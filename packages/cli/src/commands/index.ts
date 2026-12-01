@@ -1,5 +1,6 @@
 import type { RegisteredCommand } from "../runner.ts";
 import { auditCommand } from "./audit.ts";
+import { daemonCommand } from "./daemon.ts";
 import { dispatchCommand } from "./dispatch.ts";
 import { fileCommand } from "./file.ts";
 import { grantCommand } from "./grant.ts";
@@ -31,4 +32,5 @@ export const commands: readonly RegisteredCommand[] = [
   runnerCommand,
   syncCommand,
   auditCommand,
+  daemonCommand,
 ];

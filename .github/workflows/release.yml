@@ -1,0 +1,45 @@
+name: Publish nubstack to npm
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.24.0
+
+      - name: Install Node 26
+        shell: bash
+        run: |
+          NODE_VER="v26.13.0"
+          curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-x64.tar.xz" -o /tmp/node26.tar.xz
+          mkdir -p "$HOME/.local/share/node26"
+          tar -xJf /tmp/node26.tar.xz -C "$HOME/.local/share/node26" --strip-components=1
+          echo "$HOME/.local/share/node26/bin" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build & verify
+        run: pnpm build && pnpm quick
+
+      - name: Bundle standalone nubstack npm package
+        run: pnpm pack:npm
+
+      - name: Publish to npm
+        working-directory: dist-npm/nubstack
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public --provenance
