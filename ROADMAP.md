@@ -64,7 +64,7 @@ The overarching goal of **v2** is to make nubstack feel **completely effortless 
 ### Phase 2.3 — Zero-Config Remote Access & Mesh Sync ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3))
 - **1-Command Remote HTTPS Tunnel (`nubstack tunnel`):** Guided wrapper around Tailscale Funnel / Cloudflare Tunnel / Caddy so any Mac or VPS gets an instant `https://<your-node>/mcp` URL for ChatGPT Mobile, Claude Mobile, and remote `/console` access without manual reverse-proxy config.
 - **Encrypted Full-Vault Sync + Blob Replication:** Extend HLC capsule sync so both structured items **and** content-addressed media blobs (photos, PDFs, voice memos) replicate E2EE between Mac ↔ VPS ↔ Phone over your blind relay, S3/R2/MinIO, or Nostr Blossom.
-- **Optional TinyCloud Adapter (`@nubstack/sync-tinycloud`):** Separate adapter package implementing the MIT `TinyCloudBlobClient` seam without introducing EGPL-1.5 into nubstack core.
+- **Optional TinyCloud Adapter (`@nubstack/sync-tinycloud` — Shipped in `packages/sync-tinycloud`):** Separate MIT adapter & `nubstack-sync-tinycloud` CLI implementing the `TinyCloudBlobClient` seam (zero-EGPL CLI subprocess mode + optional `@tinycloud/node-sdk` peer mode) without introducing EGPL-1.5 into nubstack core or lockfiles.
 - **Live The Network Webhook Target:** Connect the formally verified Projection Gate (`spec/projection/index.md`) to The Network's live external ingestion endpoint once public, keeping exact-hash human approval and zero-raw-data attestation enforced on every capsule.
 
 ### Phase 2.4 — nubstack Mobile Companion (iOS & Android + PWA)
