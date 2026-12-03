@@ -4,12 +4,16 @@ import path from "node:path";
 import { slugify, type Policy, type SyncSpec } from "@nubstack/core";
 import type { NormalizedIngestBatch } from "@nubstack/connectors";
 import { writeUtf8Atomic } from "@nubstack/mcp";
-import { generateMasterKey, openVaultStore, type VaultStoreHandle } from "@nubstack/storage";
+import { generateMasterKey, isValidMasterKeyHex, openVaultStore, type VaultStoreHandle } from "@nubstack/storage";
 import {
   generateDeviceIdentity,
+  isSealedDeviceIdentity,
+  sealDeviceIdentityNode,
+  unsealDeviceIdentityNode,
   type DeviceKeypair,
   type PublicDeviceKey,
   type SealedCapsuleEnvelope,
+  type SealedDeviceIdentity,
 } from "@nubstack/sync";
 import { Effect } from "effect";
 
@@ -18,6 +22,25 @@ export interface NodeMetadata {
   readonly deviceName: string;
   readonly platform: SyncSpec.DevicePlatform;
   readonly identity: DeviceKeypair;
+  readonly knownPeers: readonly PublicDeviceKey[];
+  readonly masterKeyId?: string;
+}
+
+export interface PersistedNodeMetadata {
+  readonly vaultId: string;
+  readonly deviceName: string;
+  readonly platform: SyncSpec.DevicePlatform;
+  readonly identity: DeviceKeypair | SealedDeviceIdentity;
+  readonly knownPeers: readonly PublicDeviceKey[];
+  readonly masterKeyId?: string;
+}
+
+export interface PublicNodeMetadata {
+  readonly vaultId: string;
+  readonly deviceName: string;
+  readonly platform: SyncSpec.DevicePlatform;
+  readonly did: string;
+  readonly identitySealed: boolean;
   readonly knownPeers: readonly PublicDeviceKey[];
   readonly masterKeyId?: string;
 }
@@ -43,7 +66,16 @@ export function writePersistedMasterKey(dataDir: string, masterKeyHex: string): 
   writeUtf8Atomic(path.join(dataDir, ".master.key"), `${masterKeyHex.trim()}\n`);
 }
 
-export function readNodeMetadata(dataDir: string): NodeMetadata | undefined {
+function resolveEffectiveMasterKey(dataDir: string, explicitMasterKeyHex?: string): string | undefined {
+  const candidate = explicitMasterKeyHex ?? process.env.NUBSTACK_MASTER_KEY ?? readPersistedMasterKey(dataDir);
+  if (candidate === undefined) {
+    return undefined;
+  }
+  const trimmed = candidate.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function readPublicNodeMetadata(dataDir: string): PublicNodeMetadata | undefined {
   const file = path.join(dataDir, "node.json");
   if (!fs.existsSync(file)) {
     return undefined;
@@ -52,11 +84,59 @@ export function readNodeMetadata(dataDir: string): NodeMetadata | undefined {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return undefined;
   }
-  return parsed as NodeMetadata;
+  const persisted = parsed as PersistedNodeMetadata;
+  const sealed = isSealedDeviceIdentity(persisted.identity);
+  return {
+    vaultId: persisted.vaultId,
+    deviceName: persisted.deviceName,
+    platform: persisted.platform,
+    did: persisted.identity.did,
+    identitySealed: sealed,
+    knownPeers: persisted.knownPeers,
+    ...(persisted.masterKeyId !== undefined ? { masterKeyId: persisted.masterKeyId } : {}),
+  };
 }
 
-export function writeNodeMetadata(dataDir: string, meta: NodeMetadata): void {
-  writeUtf8Atomic(path.join(dataDir, "node.json"), `${JSON.stringify(meta, null, 2)}\n`);
+export function readNodeMetadata(dataDir: string, masterKeyHex?: string): NodeMetadata | undefined {
+  const file = path.join(dataDir, "node.json");
+  if (!fs.existsSync(file)) {
+    return undefined;
+  }
+  const parsed: unknown = JSON.parse(fs.readFileSync(file, "utf8"));
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+    return undefined;
+  }
+  const persisted = parsed as PersistedNodeMetadata;
+  if (isSealedDeviceIdentity(persisted.identity)) {
+    const effectiveKey = resolveEffectiveMasterKey(dataDir, masterKeyHex);
+    if (effectiveKey === undefined) {
+      throw new Error(
+        `Device identity in ${file} is sealed with AES-256-GCM; provide NUBSTACK_MASTER_KEY or .master.key to unseal`,
+      );
+    }
+    const unsealed = unsealDeviceIdentityNode(persisted.identity, effectiveKey);
+    return {
+      vaultId: persisted.vaultId,
+      deviceName: persisted.deviceName,
+      platform: persisted.platform,
+      identity: unsealed,
+      knownPeers: persisted.knownPeers,
+      ...(persisted.masterKeyId !== undefined ? { masterKeyId: persisted.masterKeyId } : {}),
+    };
+  }
+  return persisted as NodeMetadata;
+}
+
+export function writeNodeMetadata(dataDir: string, meta: NodeMetadata, masterKeyHex?: string): void {
+  const effectiveKey = resolveEffectiveMasterKey(dataDir, masterKeyHex);
+  const persisted: PersistedNodeMetadata =
+    effectiveKey !== undefined && isValidMasterKeyHex(effectiveKey)
+      ? {
+          ...meta,
+          identity: sealDeviceIdentityNode(meta.identity, effectiveKey, meta.masterKeyId),
+        }
+      : meta;
+  writeUtf8Atomic(path.join(dataDir, "node.json"), `${JSON.stringify(persisted, null, 2)}\n`);
 }
 
 export async function configureAndPersistMasterKey(
@@ -65,12 +145,12 @@ export async function configureAndPersistMasterKey(
   keyId: string,
   masterKeyHex?: string,
 ): Promise<{ readonly keyId: string; readonly masterKeyHex: string }> {
+  const existingMeta = readNodeMetadata(dataDir);
   const effectiveHex = masterKeyHex ?? (await Effect.runPromise(generateMasterKey()));
   const configured = await Effect.runPromise(store.configureMasterKey(keyId, effectiveHex));
   writePersistedMasterKey(dataDir, configured.masterKeyHex);
-  const meta = readNodeMetadata(dataDir);
-  if (meta) {
-    writeNodeMetadata(dataDir, { ...meta, masterKeyId: configured.keyId });
+  if (existingMeta) {
+    writeNodeMetadata(dataDir, { ...existingMeta, masterKeyId: configured.keyId }, configured.masterKeyHex);
   }
   return configured;
 }

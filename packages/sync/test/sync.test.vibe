@@ -3,6 +3,9 @@ import { assert, describe, it } from "@effect/vitest"
 import { utf8Encode } from "@nubstack/core"
 import {
   SyncSpec,
+  type DeviceKeypair,
+  type SealedCapsuleEnvelopeV2,
+  computeEnvelopeSha256,
   createBlossomTransport,
   createHttpBlindRelayTransport,
   createS3BlindTransport,
@@ -10,19 +13,70 @@ import {
   createTinyCloudSyncTransport,
   decodeDidKeyEd25519,
   generateDeviceIdentity,
+  hasPqcDeviceKeys,
+  isSealedDeviceIdentity,
   issueUcan,
   openDeltaCapsule,
+  parseSealedCapsuleEnvelope,
   sealDeltaCapsule,
+  sealDeviceIdentity,
   signDidBytes,
+  signMlDsa65Bytes,
   startBlindRelayServer,
   toPublicDeviceKey,
+  unsealDeviceIdentity,
+  upgradeDeviceIdentityToPqc,
   verifyDidSignature,
+  verifyMlDsa65Signature,
   verifyUcan,
 } from "../src/index.vibe"
 
 module node {
+  import * as crypto from "node:crypto"
   import * as http from "node:http"
   import { type AddressInfo } from "node:net"
+
+  /** @throws {never} */
+  export function base64ByteLengthNode(encoded: string): number {
+    return Buffer.from(encoded, "base64").byteLength
+  }
+
+  /** @throws {never} */
+  export function base64UrlByteLengthNode(encoded: string): number {
+    return Buffer.from(encoded, "base64url").byteLength
+  }
+
+  /** @throws {never} */
+  export function flipFirstBase64ByteNode(encoded: string): string {
+    const buf = Buffer.from(encoded, "base64")
+    if (buf.length > 0) {
+      buf[0] = (buf[0] ?? 0) ^ 0x01
+    }
+    return buf.toString("base64")
+  }
+
+  /** @throws {never} */
+  export function flipFirstBase64UrlByteNode(encoded: string): string {
+    const buf = Buffer.from(encoded, "base64url")
+    if (buf.length > 0) {
+      buf[0] = (buf[0] ?? 0) ^ 0x01
+    }
+    return buf.toString("base64url")
+  }
+
+  /** @throws {never} */
+  export function flipFirstHexByteNode(hex: string): string {
+    const buf = Buffer.from(hex, "hex")
+    if (buf.length > 0) {
+      buf[0] = (buf[0] ?? 0) ^ 0x01
+    }
+    return buf.toString("hex")
+  }
+
+  /** @throws {never} */
+  export function randomMasterKeyHexNode(): string {
+    return crypto.randomBytes(32).toString("hex")
+  }
 
   /** @throws {Error} */
   export function startMockS3AndBlossomServer(): Promise<{
@@ -143,7 +197,16 @@ module node {
   }
 }
 
-import { fetchRelayStatusNode, startMockS3AndBlossomServer } from node
+import {
+  base64ByteLengthNode,
+  base64UrlByteLengthNode,
+  fetchRelayStatusNode,
+  flipFirstBase64ByteNode,
+  flipFirstBase64UrlByteNode,
+  flipFirstHexByteNode,
+  randomMasterKeyHexNode,
+  startMockS3AndBlossomServer,
+} from node
 
 effect function makeMemorySyncMachine(): SyncSpec.Machine.Shape!! {
   provide SyncSpec.machine() {
@@ -625,6 +688,351 @@ describe("@nubstack/sync whole-journey suite", () => {
           },
           promise(() => mockServer.close()),
         )
+      },
+  )
+
+  it.live(
+    'seals and verifies Envelope v2 Hybrid PQ capsules (X25519 + ML-KEM-768 KEK, dual Ed25519 + ML-DSA-65 signatures) and rejects every tamper vector (spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays")',
+    () =>
+      effect {
+        const macId = try generateDeviceIdentity("MacDevice")
+        const vpsId = try generateDeviceIdentity("VpsDevice")
+        const phoneId = try generateDeviceIdentity("PhoneDevice")
+        const outsiderId = try generateDeviceIdentity("LinuxDevice")
+
+        const payload = utf8Encode("nubstack-pqc-v2-ml-dsa-65-check")
+        const mlDsaSig = try signMlDsa65Bytes(macId, payload)
+        const mlDsaOk = try verifyMlDsa65Signature(macId.mlDsa65PublicKeyB64 ?? "", payload, mlDsaSig)
+        const mlDsaWrongKey = try verifyMlDsa65Signature(vpsId.mlDsa65PublicKeyB64 ?? "", payload, mlDsaSig)
+
+        try Effect.try(() => {
+          assert.strictEqual(hasPqcDeviceKeys(macId), true)
+          assert.strictEqual(base64UrlByteLengthNode(mlDsaSig), 3309)
+          assert.strictEqual(mlDsaOk, true)
+          assert.strictEqual(mlDsaWrongKey, false)
+        })
+
+        const secretBody = "POST_QUANTUM_HYBRID_CAPSULE_SECRET_2026"
+        const envelope = try sealDeltaCapsule(
+          macId,
+          [toPublicDeviceKey(vpsId), toPublicDeviceKey(phoneId)],
+          {
+            vaultId: "vault:pqc-v2",
+            authorDid: macId.did,
+            hlc: { wallTime: 1_700_000_020_000, logical: 1 },
+            operations: [{ op: "note", key: "pqc-secret", value: secretBody }],
+          },
+        )
+
+        const rawEnvelopeUnknown = try Effect.try(() => JSON.parse(JSON.stringify(envelope)) as unknown)
+        const parsed = try parseSealedCapsuleEnvelope(rawEnvelopeUnknown)
+        const rawJson = JSON.stringify(parsed)
+        try Effect.try(() => {
+          assert.strictEqual(parsed.version, 2)
+          assert.strictEqual(parsed.sha256, computeEnvelopeSha256(parsed))
+          assert.strictEqual(rawJson.includes(secretBody), false)
+          if (parsed.version === 2) {
+            assert.strictEqual(parsed.authorMlDsa65PublicKeyB64, macId.mlDsa65PublicKeyB64)
+            assert.strictEqual(base64UrlByteLengthNode(parsed.mlDsa65SignatureB64Url), 3309)
+            assert.strictEqual(parsed.recipients.length, 3)
+            for (const wrap of parsed.recipients) {
+              assert.strictEqual(base64ByteLengthNode(wrap.mlKem768CiphertextB64), 1088)
+            }
+          }
+        })
+
+        const v2Env = parsed as SealedCapsuleEnvelopeV2
+        const trustedPeers = [toPublicDeviceKey(macId), toPublicDeviceKey(vpsId), toPublicDeviceKey(phoneId)]
+
+        const selfPlain = try openDeltaCapsule(macId, v2Env, {
+          authorizedPeers: trustedPeers,
+          requirePqc: true,
+        })
+        const vpsPlain = try openDeltaCapsule(vpsId, v2Env, {
+          authorizedPeers: trustedPeers,
+          requirePqc: true,
+        })
+        const phonePlain = try openDeltaCapsule(phoneId, v2Env, {
+          authorizedPeers: trustedPeers,
+          requirePqc: true,
+        })
+        const outsiderExit = try exit(openDeltaCapsule(outsiderId, v2Env, { authorizedPeers: trustedPeers }))
+
+        try Effect.try(() => {
+          assert.strictEqual(selfPlain.operations[0]?.op, "note")
+          assert.strictEqual(vpsPlain.vaultId, "vault:pqc-v2")
+          assert.strictEqual(phonePlain.authorDid, macId.did)
+          assert.strictEqual(Exit.isFailure(outsiderExit), true)
+        })
+
+        const badEd25519: SealedCapsuleEnvelopeV2 = {
+          ...v2Env,
+          signatureB64Url: flipFirstBase64UrlByteNode(v2Env.signatureB64Url),
+        }
+        const badEd25519Exit = try exit(openDeltaCapsule(vpsId, badEd25519, { authorizedPeers: trustedPeers }))
+
+        const badMlDsa: SealedCapsuleEnvelopeV2 = {
+          ...v2Env,
+          mlDsa65SignatureB64Url: flipFirstBase64UrlByteNode(v2Env.mlDsa65SignatureB64Url),
+        }
+        const badMlDsaExit = try exit(openDeltaCapsule(vpsId, badMlDsa, { authorizedPeers: trustedPeers }))
+
+        const substitutedUnsigned = {
+          version: 2 as const,
+          authorDid: v2Env.authorDid,
+          authorMlDsa65PublicKeyB64: outsiderId.mlDsa65PublicKeyB64 ?? "",
+          hlc: v2Env.hlc,
+          ivHex: v2Env.ivHex,
+          ciphertextTag: v2Env.ciphertextTag,
+          ciphertextB64: v2Env.ciphertextB64,
+          recipients: v2Env.recipients,
+        }
+        const subSha = computeEnvelopeSha256(substitutedUnsigned)
+        const subEdSig = try signDidBytes(macId, utf8Encode(subSha))
+        const subMlDsaSig = try signMlDsa65Bytes(outsiderId, utf8Encode(subSha))
+        const substitutedEnvelope: SealedCapsuleEnvelopeV2 = {
+          ...substitutedUnsigned,
+          sha256: subSha,
+          signatureB64Url: subEdSig,
+          mlDsa65SignatureB64Url: subMlDsaSig,
+        }
+        const substitutedPeerExit = try exit(
+          openDeltaCapsule(vpsId, substitutedEnvelope, { authorizedPeers: trustedPeers }),
+        )
+        const substitutedMapExit = try exit(
+          openDeltaCapsule(vpsId, substitutedEnvelope, {
+            trustedAuthorMlDsa65Keys: { [macId.did]: macId.mlDsa65PublicKeyB64 ?? "" },
+          }),
+        )
+
+        const mutatedKemRecipients = v2Env.recipients.map((r) =>
+          r.recipientDid === vpsId.did
+            ? { ...r, mlKem768CiphertextB64: flipFirstBase64ByteNode(r.mlKem768CiphertextB64) }
+            : r,
+        )
+        const badKemUnsigned = {
+          version: 2 as const,
+          authorDid: v2Env.authorDid,
+          authorMlDsa65PublicKeyB64: v2Env.authorMlDsa65PublicKeyB64,
+          hlc: v2Env.hlc,
+          ivHex: v2Env.ivHex,
+          ciphertextTag: v2Env.ciphertextTag,
+          ciphertextB64: v2Env.ciphertextB64,
+          recipients: mutatedKemRecipients,
+        }
+        const badKemSha = computeEnvelopeSha256(badKemUnsigned)
+        const badKemEnvelope: SealedCapsuleEnvelopeV2 = {
+          ...badKemUnsigned,
+          sha256: badKemSha,
+          signatureB64Url: try signDidBytes(macId, utf8Encode(badKemSha)),
+          mlDsa65SignatureB64Url: try signMlDsa65Bytes(macId, utf8Encode(badKemSha)),
+        }
+        const badKemExit = try exit(openDeltaCapsule(vpsId, badKemEnvelope, { authorizedPeers: trustedPeers }))
+
+        const mutatedX25519Recipients = v2Env.recipients.map((r) =>
+          r.recipientDid === vpsId.did
+            ? { ...r, ephemeralX25519PublicHex: flipFirstHexByteNode(r.ephemeralX25519PublicHex) }
+            : r,
+        )
+        const badX25519Unsigned = {
+          version: 2 as const,
+          authorDid: v2Env.authorDid,
+          authorMlDsa65PublicKeyB64: v2Env.authorMlDsa65PublicKeyB64,
+          hlc: v2Env.hlc,
+          ivHex: v2Env.ivHex,
+          ciphertextTag: v2Env.ciphertextTag,
+          ciphertextB64: v2Env.ciphertextB64,
+          recipients: mutatedX25519Recipients,
+        }
+        const badX25519Sha = computeEnvelopeSha256(badX25519Unsigned)
+        const badX25519Envelope: SealedCapsuleEnvelopeV2 = {
+          ...badX25519Unsigned,
+          sha256: badX25519Sha,
+          signatureB64Url: try signDidBytes(macId, utf8Encode(badX25519Sha)),
+          mlDsa65SignatureB64Url: try signMlDsa65Bytes(macId, utf8Encode(badX25519Sha)),
+        }
+        const badX25519Exit = try exit(openDeltaCapsule(vpsId, badX25519Envelope, { authorizedPeers: trustedPeers }))
+
+        const badPayload: SealedCapsuleEnvelopeV2 = {
+          ...v2Env,
+          ciphertextB64: flipFirstBase64ByteNode(v2Env.ciphertextB64),
+        }
+        const badPayloadExit = try exit(openDeltaCapsule(vpsId, badPayload, { authorizedPeers: trustedPeers }))
+
+        try Effect.try(() => {
+          assert.strictEqual(Exit.isFailure(badEd25519Exit), true)
+          assert.strictEqual(Exit.isFailure(badMlDsaExit), true)
+          assert.strictEqual(Exit.isFailure(substitutedPeerExit), true)
+          assert.strictEqual(Exit.isFailure(substitutedMapExit), true)
+          assert.strictEqual(Exit.isFailure(badKemExit), true)
+          assert.strictEqual(Exit.isFailure(badX25519Exit), true)
+          assert.strictEqual(Exit.isFailure(badPayloadExit), true)
+        })
+      },
+  )
+
+  it.live(
+    'preserves backwards-compatible v1 capsule decryption, fails closed on forced v2 or requirePqc downgrade, and upgrades legacy identities cleanly (spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays")',
+    () =>
+      effect {
+        const macId = try generateDeviceIdentity("MacDevice")
+        const vpsId = try generateDeviceIdentity("VpsDevice")
+
+        const legacyMac: DeviceKeypair = {
+          did: macId.did,
+          platform: macId.platform,
+          ed25519PublicKeyHex: macId.ed25519PublicKeyHex,
+          ed25519PrivateKeyPem: macId.ed25519PrivateKeyPem,
+          ed25519PublicKeyPem: macId.ed25519PublicKeyPem,
+          x25519PublicKeyHex: macId.x25519PublicKeyHex,
+          x25519PrivateKeyPem: macId.x25519PrivateKeyPem,
+          x25519PublicKeyPem: macId.x25519PublicKeyPem,
+        }
+        const legacyVps: DeviceKeypair = {
+          did: vpsId.did,
+          platform: vpsId.platform,
+          ed25519PublicKeyHex: vpsId.ed25519PublicKeyHex,
+          ed25519PrivateKeyPem: vpsId.ed25519PrivateKeyPem,
+          ed25519PublicKeyPem: vpsId.ed25519PublicKeyPem,
+          x25519PublicKeyHex: vpsId.x25519PublicKeyHex,
+          x25519PrivateKeyPem: vpsId.x25519PrivateKeyPem,
+          x25519PublicKeyPem: vpsId.x25519PublicKeyPem,
+        }
+
+        const v1Auto = try sealDeltaCapsule(legacyMac, [toPublicDeviceKey(legacyVps)], {
+          vaultId: "vault:legacy-compat",
+          authorDid: legacyMac.did,
+          hlc: { wallTime: 1_700_000_030_000, logical: 0 },
+          operations: [{ op: "note", key: "compat", value: "legacy-v1-ok" }],
+        })
+        const v1RawUnknown = try Effect.try(() => JSON.parse(JSON.stringify(v1Auto)) as unknown)
+        const v1Parsed = try parseSealedCapsuleEnvelope(v1RawUnknown)
+        const openedByLegacy = try openDeltaCapsule(legacyVps, v1Parsed)
+        const openedByPqc = try openDeltaCapsule(vpsId, v1Parsed)
+
+        const v1Explicit = try sealDeltaCapsule(
+          macId,
+          [toPublicDeviceKey(vpsId)],
+          {
+            vaultId: "vault:legacy-compat",
+            authorDid: macId.did,
+            hlc: { wallTime: 1_700_000_031_000, logical: 0 },
+            operations: [{ op: "note", key: "compat", value: "explicit-v1-ok" }],
+          },
+          { version: 1 },
+        )
+        const openedExplicit = try openDeltaCapsule(vpsId, v1Explicit)
+
+        const downgradeExit = try exit(openDeltaCapsule(vpsId, v1Parsed, { requirePqc: true }))
+        const forcedV2MissingPqcExit = try exit(
+          sealDeltaCapsule(
+            macId,
+            [toPublicDeviceKey(legacyVps)],
+            {
+              vaultId: "vault:legacy-compat",
+              authorDid: macId.did,
+              hlc: { wallTime: 1_700_000_032_000, logical: 0 },
+              operations: [{ op: "note", key: "compat", value: "must-fail" }],
+            },
+            { version: 2 },
+          ),
+        )
+
+        const upgradedMac = try upgradeDeviceIdentityToPqc(legacyMac)
+        const upgradedVps = try upgradeDeviceIdentityToPqc(legacyVps)
+        const v2AfterUpgrade = try sealDeltaCapsule(upgradedMac, [toPublicDeviceKey(upgradedVps)], {
+          vaultId: "vault:legacy-compat",
+          authorDid: upgradedMac.did,
+          hlc: { wallTime: 1_700_000_033_000, logical: 0 },
+          operations: [{ op: "note", key: "compat", value: "upgraded-v2-ok" }],
+        })
+        const openedUpgraded = try openDeltaCapsule(upgradedVps, v2AfterUpgrade, {
+          authorizedPeers: [toPublicDeviceKey(upgradedMac)],
+          requirePqc: true,
+        })
+
+        try Effect.try(() => {
+          assert.strictEqual(hasPqcDeviceKeys(legacyMac), false)
+          assert.strictEqual(v1Auto.version, 1)
+          assert.strictEqual(v1Parsed.version, 1)
+          assert.strictEqual(openedByLegacy.vaultId, "vault:legacy-compat")
+          assert.strictEqual(openedByPqc.vaultId, "vault:legacy-compat")
+          assert.strictEqual(v1Explicit.version, 1)
+          assert.strictEqual(openedExplicit.authorDid, macId.did)
+          assert.strictEqual(Exit.isFailure(downgradeExit), true)
+          assert.strictEqual(Exit.isFailure(forcedV2MissingPqcExit), true)
+          assert.strictEqual(upgradedMac.did, legacyMac.did)
+          assert.strictEqual(upgradedMac.ed25519PublicKeyHex, legacyMac.ed25519PublicKeyHex)
+          assert.strictEqual(upgradedMac.x25519PublicKeyHex, legacyMac.x25519PublicKeyHex)
+          assert.strictEqual(hasPqcDeviceKeys(upgradedMac), true)
+          assert.strictEqual(v2AfterUpgrade.version, 2)
+          assert.strictEqual(openedUpgraded.operations[0]?.op, "note")
+        })
+      },
+  )
+
+  it.live(
+    'seals and unseals all four device private keys (Ed25519, X25519, ML-KEM-768, ML-DSA-65) under the local AES-256-GCM master key (spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware")',
+    () =>
+      effect {
+        const id = try generateDeviceIdentity("MacDevice")
+        const peer = try generateDeviceIdentity("VpsDevice")
+        const masterKeyHex = randomMasterKeyHexNode()
+        const wrongMasterKeyHex = randomMasterKeyHexNode()
+
+        const sealed = try sealDeviceIdentity(id, masterKeyHex, "mk-mac-pqc")
+        const serialized = JSON.stringify(sealed)
+        const unsealed = try unsealDeviceIdentity(sealed, masterKeyHex)
+
+        const v2Cap = try sealDeltaCapsule(unsealed, [toPublicDeviceKey(peer)], {
+          vaultId: "vault:sealed-id-check",
+          authorDid: unsealed.did,
+          hlc: { wallTime: 1_700_000_040_000, logical: 0 },
+          operations: [{ op: "note", key: "sealed-key", value: "roundtrip-ok" }],
+        })
+        const opened = try openDeltaCapsule(peer, v2Cap, {
+          authorizedPeers: [toPublicDeviceKey(unsealed)],
+          requirePqc: true,
+        })
+
+        const wrongKeyExit = try exit(unsealDeviceIdentity(sealed, wrongMasterKeyHex))
+        const tamperedCipherExit = try exit(
+          unsealDeviceIdentity(
+            {
+              ...sealed,
+              sealedPrivateKeys: {
+                ...sealed.sealedPrivateKeys,
+                ciphertextB64: flipFirstBase64ByteNode(sealed.sealedPrivateKeys.ciphertextB64),
+              },
+            },
+            masterKeyHex,
+          ),
+        )
+        const tamperedDidExit = try exit(
+          unsealDeviceIdentity(
+            {
+              ...sealed,
+              did: peer.did,
+            },
+            masterKeyHex,
+          ),
+        )
+
+        try Effect.try(() => {
+          assert.strictEqual(isSealedDeviceIdentity(sealed), true)
+          assert.strictEqual(isSealedDeviceIdentity(id), false)
+          assert.strictEqual(serialized.includes("BEGIN PRIVATE KEY"), false)
+          assert.strictEqual(sealed.did, id.did)
+          assert.strictEqual(sealed.mlKem768PublicKeyB64, id.mlKem768PublicKeyB64)
+          assert.strictEqual(sealed.mlDsa65PublicKeyB64, id.mlDsa65PublicKeyB64)
+          assert.strictEqual(sealed.sealedPrivateKeys.keyId, "mk-mac-pqc")
+          assert.deepStrictEqual(unsealed, id)
+          assert.strictEqual(v2Cap.version, 2)
+          assert.strictEqual(opened.vaultId, "vault:sealed-id-check")
+          assert.strictEqual(Exit.isFailure(wrongKeyExit), true)
+          assert.strictEqual(Exit.isFailure(tamperedCipherExit), true)
+          assert.strictEqual(Exit.isFailure(tamperedDidExit), true)
+        })
       },
   )
 })

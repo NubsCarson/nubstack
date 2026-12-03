@@ -3,7 +3,7 @@ import path from "node:path";
 import { tryParseJsonRecord } from "@nubstack/mcp";
 import { Effect } from "effect";
 import { defineCommand } from "../runner.ts";
-import { readNodeMetadata, resolveDataDir, withVaultStore } from "../vault-context.ts";
+import { readPublicNodeMetadata, resolveDataDir, withVaultStore } from "../vault-context.ts";
 
 interface PackageSummary {
   readonly name: string;
@@ -134,7 +134,7 @@ export const statusCommand = defineCommand({
     if (flags["data-dir"] || allPackages.length === 0) {
       const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
       const dbExists = fs.existsSync(path.join(dataDir, "nubstack.db"));
-      const meta = readNodeMetadata(dataDir);
+      const meta = readPublicNodeMetadata(dataDir);
       if (!dbExists) {
         vault = { dataDir, initialized: false };
       } else {
@@ -146,7 +146,7 @@ export const statusCommand = defineCommand({
             dataDir,
             initialized: true,
             ...(meta?.vaultId ? { vaultId: meta.vaultId } : {}),
-            ...(meta?.identity.did ? { deviceDid: meta.identity.did } : {}),
+            ...(meta?.did ? { deviceDid: meta.did } : {}),
             posture: stats.posture,
             encryptionAtRest: stats.encryptionAtRest,
             itemCount: stats.itemCount,

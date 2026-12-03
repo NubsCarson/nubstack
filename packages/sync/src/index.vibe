@@ -6,11 +6,23 @@ export {
   decodeDidKeyEd25519,
   didKeyFromEd25519Raw,
   generateDeviceIdentity,
+  hasPqcDeviceKeys,
+  hasPqcPublicKeys,
+  isSealedDeviceIdentity,
+  sealDeviceIdentity,
+  sealDeviceIdentityNode,
   signDidBytes,
+  signMlDsa65Bytes,
   toPublicDeviceKey,
+  unsealDeviceIdentity,
+  unsealDeviceIdentityNode,
+  upgradeDeviceIdentityToPqc,
   verifyDidSignature,
+  verifyMlDsa65Signature,
   type DeviceKeypair,
   type PublicDeviceKey,
+  type SealedDeviceIdentity,
+  type SealedDevicePrivateKeys,
 } from "./identity.vibe"
 
 export {
@@ -33,7 +45,12 @@ export {
   type DeltaOperation,
   type OpenCapsuleOptions,
   type RecipientKeyWrap,
+  type RecipientKeyWrapV1,
+  type RecipientKeyWrapV2,
+  type SealCapsuleOptions,
   type SealedCapsuleEnvelope,
+  type SealedCapsuleEnvelopeV1,
+  type SealedCapsuleEnvelopeV2,
 } from "./capsule.vibe"
 
 export {
