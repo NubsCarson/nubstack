@@ -48,7 +48,7 @@
       ],
       "Story: Protect credentials and enforce three vault security postures / Secret credentials and master keys never cross into public state, logs, or responses": [
         "26eabbd972b3",
-        "2a0da9765d24"
+        "1cefa4839af8"
       ],
       "## Story: Manage capability grant lifecycle with immediate revocation and expiration": [
         "44b38cb8503f"
@@ -56,7 +56,7 @@
       "Story: Manage capability grant lifecycle with immediate revocation and expiration / Grants transition monotonically to Active and terminate permanently when revoked or expired": [
         "ed0d29cfa8ca",
         "8705c3ac9a7e",
-        "eefb842be91a"
+        "35e08b9ea541"
       ],
       "## Story: Authorize every vault query and append an audit record": [
         "428f11739260"
@@ -64,7 +64,7 @@
       "Story: Authorize every vault query and append an audit record / Authorized queries filter strictly by grant and posture and always append an audit record": [
         "230d58fceaff",
         "bc2bde6f42fd",
-        "e80874e4420f"
+        "10394b932ee4"
       ]
     },
     "spec/projection/index.md": {
@@ -76,7 +76,7 @@
       ],
       "Story: Draft PII-scrubbed projection capsules without exposing raw vault items / Only scrubbed capsules without raw messages, third-party handles, or secrets can be drafted": [
         "6b971c2ec0ad",
-        "a151a2217d5b"
+        "9c7bd98d368e"
       ],
       "## Story: Require exact hash human approval before single external dispatch": [
         "3d5b6a10273f"
@@ -84,7 +84,7 @@
       "Story: Require exact hash human approval before single external dispatch / Editing a draft invalidates prior approval and only an exact approved hash can dispatch once": [
         "a68ce2a8c917",
         "501459a63a07",
-        "4efad825626d"
+        "4cdf7d0ea07b"
       ]
     },
     "spec/dispatch/index.md": {
@@ -96,7 +96,7 @@
       ],
       "Story: Register runners and caller grants while keeping credentials airgapped / Runners, caller grants, and secret credentials stay isolated and uniquely indexed": [
         "800179b94ea5",
-        "983831545c1f"
+        "5fb037154481"
       ],
       "## Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims": [
         "bfd8c6c7e77a"
@@ -104,7 +104,7 @@
       "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims / Posture and grant rules gate queuing and claiming with strict idempotency and monotonic claim generations": [
         "793d3ffe0614",
         "9cd88928b52f",
-        "e908d97c5c5f"
+        "8267590a38e4"
       ]
     },
     "spec/sync/index.md": {
@@ -145,7 +145,7 @@
       "Story: Align vault spaces, postures, and platform targets across core subsystems / Restricted spaces and Paranoid posture map strictly across Vault, Policy, and Dispatch": [
         "40c90fffefbb",
         "cdf0d9457278",
-        "f362c1582569"
+        "50e55d6eb92f"
       ]
     },
     "spec/index.md": {

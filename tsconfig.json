@@ -9,7 +9,8 @@
   "include": [
     "src",
     "test",
-    "gen/*.ts"
+    "gen/*.ts",
+    "gen/*.vibe"
   ],
   "exclude": [
     "node_modules",

@@ -18,7 +18,7 @@ type DispatchStatus = PendingApproval | Queued | Claimed | Running | Completed |
 type DispatchAuditKind = AuditEnqueued | AuditApproved | AuditClaimed | AuditStarted | AuditCompleted | AuditFailed | AuditCancelled
 
 type SecretDispatchCredential = str
-type SecretDispatchKeyring = List[SecretDispatchCredential]
+type SecretDispatchKeyring = { credentials: List[SecretDispatchCredential] }
 
 type Runner = {
   runnerId: str,
@@ -73,7 +73,7 @@ type DispatchState = {
 pure val initial: DispatchState = {
   posture: DispatchCompartments,
   credentialIds: Set(),
-  secretCredentials: List(),
+  secretCredentials: { credentials: List() },
   runnerIds: Set(),
   runners: List(),
   grantIds: Set(),
@@ -156,7 +156,7 @@ pure def storeDispatchCredential(s: DispatchState, credId: str, secretToken: Sec
   {
     ...s,
     credentialIds: s.credentialIds.union(Set(credId)),
-    secretCredentials: s.secretCredentials.append(secretToken)
+    secretCredentials: { credentials: s.secretCredentials.credentials.append(secretToken) }
   }
 
 pure def canRegisterRunner(

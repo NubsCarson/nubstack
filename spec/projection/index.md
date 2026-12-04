@@ -14,7 +14,7 @@ Raw vault payloads held as `SecretRawItem` never enter any `ProjectionCapsule` o
 type CapsuleKind = MatchProfile | Availability | RedLines
 type CapsuleStatus = Drafted | Approved | Dispatched | Revoked
 type SecretRawItem = str
-type SecretRawBuffer = List[SecretRawItem]
+type SecretRawBuffer = { items: List[SecretRawItem] }
 
 type ScrubAttestation = {
   containsRawMessages: bool,
@@ -49,7 +49,7 @@ type ProjectionState = {
 }
 
 pure val initial: ProjectionState = {
-  rawInputs: List(),
+  rawInputs: { items: List() },
   capsuleIds: Set(),
   capsules: List(),
   dispatchedReceipts: List()
@@ -87,7 +87,7 @@ pure def findCapsule(capsules: List[ProjectionCapsule], capsuleId: str): Project
   capsules.select(c => c.capsuleId == capsuleId).nthOr(0, emptyCapsule)
 
 pure def bufferRawItem(s: ProjectionState, rawItem: SecretRawItem): ProjectionState =
-  { ...s, rawInputs: s.rawInputs.append(rawItem) }
+  { ...s, rawInputs: { items: s.rawInputs.items.append(rawItem) } }
 
 pure def canDraftCapsule(
   s: ProjectionState,
