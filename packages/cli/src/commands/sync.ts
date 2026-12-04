@@ -68,7 +68,7 @@ export async function runSyncPass(
     createSyncNode({
       vaultId: meta.vaultId,
       identity: meta.identity,
-      machine: store.syncMachine,
+      machine: store.syncMachine as unknown as Parameters<typeof createSyncNode>[0]["machine"],
       knownPeers: meta.knownPeers,
     }),
   );
@@ -197,7 +197,7 @@ export const syncCommand = defineCommand({
         createSyncNode({
           vaultId: meta.vaultId,
           identity: meta.identity,
-          machine: store.syncMachine,
+          machine: store.syncMachine as unknown as Parameters<typeof createSyncNode>[0]["machine"],
           knownPeers: meta.knownPeers,
         }),
       );

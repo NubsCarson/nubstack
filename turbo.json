@@ -93,6 +93,9 @@
         "@nubstack/sync#build",
         "@nubstack/sync#typecheck",
         "@nubstack/sync#test",
+        "@nubstack/sync-tinycloud#build",
+        "@nubstack/sync-tinycloud#typecheck",
+        "@nubstack/sync-tinycloud#test",
         "@nubstack/mcp#build",
         "@nubstack/mcp#typecheck",
         "@nubstack/mcp#test",
@@ -119,6 +122,8 @@
         "@nubstack/connectors#typecheck",
         "@nubstack/sync#build",
         "@nubstack/sync#typecheck",
+        "@nubstack/sync-tinycloud#build",
+        "@nubstack/sync-tinycloud#typecheck",
         "@nubstack/mcp#build",
         "@nubstack/mcp#typecheck",
         "@elizaos/plugin-nubstack#build",
@@ -192,6 +197,14 @@
         "$TURBO_ROOT$/apps/*/package.json",
         "$TURBO_ROOT$/packages/*/package.json"
       ],
+      "outputs": [".cache/test-result-*.json"]
+    },
+    "@nubstack/sync-tinycloud#typecheck": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@nubstack/sync-tinycloud#test": {
+      "dependsOn": ["build", "//#gen", "^build"],
       "outputs": [".cache/test-result-*.json"]
     }
   }

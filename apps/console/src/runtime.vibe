@@ -274,11 +274,14 @@ export effect function switchVaultPosture(nextPosture: Policy.VaultPosture) {
   const dispatchMachine = try Dispatch.Machine
   const currentPolicy = try policyMachine.get()
   if (nextPosture === "Paranoid" && (!currentPolicy.encryptionAtRest || currentPolicy.masterKeyId === "")) {
-    try sendIfEnabled(policyMachine, Policy.enabled, {
+    const mkEvent = Policy.parseEvent({
       type: "configureMasterKey",
       keyId: "mk-local-enclave",
       secretKey: sha256Hex(`local-enclave:${NUBSTACK_VERSION}`),
     })
+    if (mkEvent !== undefined) {
+      try sendIfEnabled(policyMachine, Policy.enabled, mkEvent)
+    }
   }
   try sendIfEnabled(policyMachine, Policy.enabled, { type: "setPosture", nextPosture })
   try sendIfEnabled(dispatchMachine, Dispatch.enabled, {
@@ -417,10 +420,11 @@ export effect function storeIsolatedCredential(credIdRaw: string, providerRaw: s
   const policyMachine = try Policy.Machine
   const metaStore = try ConsoleMetaStore
   const current = try policyMachine.get()
-  if (!Policy.enabled(current, { type: "storeCredential", credId, secretToken })) {
+  const storeEvent = Policy.parseEvent({ type: "storeCredential", credId, secretToken })
+  if (storeEvent === undefined || !Policy.enabled(current, storeEvent)) {
     return try readSnapshot()
   }
-  try sendIfEnabled(policyMachine, Policy.enabled, { type: "storeCredential", credId, secretToken })
+  try sendIfEnabled(policyMachine, Policy.enabled, storeEvent)
   try SubscriptionRef.update(metaStore.ref, (m) => ({
     ...m,
     credentials: {
@@ -448,8 +452,9 @@ export effect function configureLocalMasterKey(keyIdRaw: string, secretKey: stri
   }
   const policyMachine = try Policy.Machine
   const current = try policyMachine.get()
-  if (Policy.enabled(current, { type: "configureMasterKey", keyId, secretKey })) {
-    try sendIfEnabled(policyMachine, Policy.enabled, { type: "configureMasterKey", keyId, secretKey })
+  const mkEvent = Policy.parseEvent({ type: "configureMasterKey", keyId, secretKey })
+  if (mkEvent !== undefined && Policy.enabled(current, mkEvent)) {
+    try sendIfEnabled(policyMachine, Policy.enabled, mkEvent)
     try appendConsoleAudit(
       "policy",
       `Rotated at-rest encryption master key to ${keyId}`,

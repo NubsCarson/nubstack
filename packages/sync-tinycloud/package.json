@@ -1,0 +1,74 @@
+{
+  "name": "@nubstack/sync-tinycloud",
+  "version": "0.1.2",
+  "description": "Optional MIT-licensed TinyCloud KV adapter and CLI implementing Nub Stack's TinyCloudBlobClient seam for true client-side E2EE capsule sync (zero EGPL runtime dependencies in CLI mode).",
+  "license": "MIT",
+  "author": "Nub Stack Contributors",
+  "type": "module",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/NubsCarson/nubstack.git",
+    "directory": "packages/sync-tinycloud"
+  },
+  "homepage": "https://github.com/NubsCarson/nubstack#readme",
+  "bugs": {
+    "url": "https://github.com/NubsCarson/nubstack/issues"
+  },
+  "keywords": [
+    "nubstack",
+    "tinycloud",
+    "sync",
+    "e2ee",
+    "encryption",
+    "kv",
+    "crdt",
+    "local-first",
+    "did-key",
+    "ed25519",
+    "x25519",
+    "aes-gcm"
+  ],
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "nubstack-sync-tinycloud": "./dist/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    }
+  },
+  "files": [
+    "dist",
+    "LICENSE"
+  ],
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "node --input-type=module -e \"import fs from 'node:fs'; fs.rmSync('dist', { recursive: true, force: true });\" && tsc -p tsconfig.build.json && node --input-type=module -e \"import fs from 'node:fs'; if (fs.existsSync('dist/cli.js')) fs.chmodSync('dist/cli.js', 0o755);\"",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "peerDependencies": {
+    "@tinycloud/node-sdk": ">=3.18.0 <4.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@tinycloud/node-sdk": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@nubstack/sync": "workspace:*",
+    "@types/node": "catalog:",
+    "effect": "catalog:",
+    "typescript": "catalog:",
+    "vibestack": "https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz",
+    "vitest": "catalog:"
+  }
+}

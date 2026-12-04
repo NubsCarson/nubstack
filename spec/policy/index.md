@@ -18,8 +18,7 @@ type GrantStatus = GrantPending | GrantApproved | GrantActive | GrantRevoked | G
 
 type SecretCredential = str
 type SecretMasterKey = str
-type SecretCredentials = List[SecretCredential]
-type SecretKeyring = { masterKey: SecretMasterKey, credentials: SecretCredentials }
+type SecretKeyring = { masterKey: SecretMasterKey, credentials: List[SecretCredential] }
 
 type AccessGrant = {
   grantId: str,
@@ -151,7 +150,7 @@ pure def configureMasterKey(s: PolicyState, keyId: str, secretKey: SecretMasterK
     ...s,
     encryptionAtRest: true,
     masterKeyId: keyId,
-    keyring: { ...s.keyring, masterKey: secretKey }
+    keyring: { masterKey: secretKey, credentials: s.keyring.credentials }
   }
 
 pure def canStoreCredential(s: PolicyState, credId: str): bool =
@@ -161,7 +160,7 @@ pure def storeCredential(s: PolicyState, credId: str, secretToken: SecretCredent
   {
     ...s,
     credentialIds: s.credentialIds.union(Set(credId)),
-    keyring: { ...s.keyring, credentials: s.keyring.credentials.append(secretToken) }
+    keyring: { masterKey: s.keyring.masterKey, credentials: s.keyring.credentials.append(secretToken) }
   }
 
 pure def canSetPosture(s: PolicyState, nextPosture: VaultPosture): bool =

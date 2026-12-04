@@ -1,7 +1,7 @@
 lockfileVersion: '9.0'
 
 settings:
-  autoInstallPeers: true
+  autoInstallPeers: false
   excludeLinksFromLockfile: false
 
 catalogs:
@@ -150,6 +150,9 @@ catalogs:
 
 overrides:
   '@effect/platform-node-shared': 4.1.1
+  '@effect/platform-bun': 4.1.1
+  '@effect/sql-d1': 4.1.1
+  unenv: 2.0.0-rc.24
 
 importers:
 
@@ -176,6 +179,9 @@ importers:
       '@vitest/browser-playwright':
         specifier: 'catalog:'
         version: 5.1.0(playwright@1.65.0)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.1
       eslint:
         specifier: 'catalog:'
         version: 10.16.0(jiti@2.7.0)
@@ -184,7 +190,7 @@ importers:
         version: 4.11.0(eslint@10.16.0(jiti@2.7.0))(tailwindcss@4.3.5)(typescript@6.0.3)
       eslint-plugin-boundaries:
         specifier: 'catalog:'
-        version: 7.4.5(@typescript-eslint/parser@8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3))(eslint@10.16.0(jiti@2.7.0))
+        version: 7.4.5(eslint@10.16.0(jiti@2.7.0))
       eslint-plugin-react-hooks:
         specifier: 'catalog:'
         version: 7.1.1(eslint@10.16.0(jiti@2.7.0))
@@ -209,12 +215,15 @@ importers:
       vibelang:
         specifier: 'catalog:'
         version: 0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3)
+      vibelang-runtime:
+        specifier: 'catalog:'
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
       vibelang-vite:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -247,7 +256,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       vibelang-runtime:
         specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
     devDependencies:
       '@antithesishq/bombadil':
         specifier: 'catalog:'
@@ -292,8 +301,8 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -329,8 +338,8 @@ importers:
         specifier: 'catalog:'
         version: 6.0.3
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
@@ -345,11 +354,11 @@ importers:
         version: 4.1.1
       vibelang-runtime:
         specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
     devDependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
+        version: 4.1.1(effect@4.1.1)
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
@@ -366,8 +375,8 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -382,11 +391,11 @@ importers:
         version: 4.1.1
       vibelang-runtime:
         specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
     devDependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
+        version: 4.1.1(effect@4.1.1)
       '@effect/vitest':
         specifier: 'catalog:'
         version: 4.1.1(effect@4.1.1)(vitest@5.1.0)
@@ -403,8 +412,8 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -427,8 +436,8 @@ importers:
         specifier: 'catalog:'
         version: 8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3)
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
 
   packages/eliza-bridge:
     dependencies:
@@ -443,7 +452,7 @@ importers:
         version: 4.1.1
       vibelang-runtime:
         specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
@@ -461,8 +470,8 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -474,10 +483,10 @@ importers:
     dependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
+        version: 4.1.1(effect@4.1.1)
       '@modelcontextprotocol/sdk':
         specifier: 'catalog:'
-        version: 1.32.2(zod@4.6.7)
+        version: 1.32.2
       '@nubstack/core':
         specifier: workspace:*
         version: link:../core
@@ -492,7 +501,7 @@ importers:
         version: 4.1.1
       vibelang-runtime:
         specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
@@ -510,8 +519,8 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -523,7 +532,7 @@ importers:
     dependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
+        version: 4.1.1(effect@4.1.1)
       '@nubstack/core':
         specifier: workspace:*
         version: link:../core
@@ -532,7 +541,7 @@ importers:
         version: 4.1.1
       vibelang-runtime:
         specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
@@ -550,8 +559,8 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -563,7 +572,7 @@ importers:
     dependencies:
       '@effect/platform-node':
         specifier: 'catalog:'
-        version: 4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
+        version: 4.1.1(effect@4.1.1)
       '@nubstack/core':
         specifier: workspace:*
         version: link:../core
@@ -572,7 +581,7 @@ importers:
         version: 4.1.1
       vibelang-runtime:
         specifier: 'catalog:'
-        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1)
+        version: 0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1)
     devDependencies:
       '@effect/vitest':
         specifier: 'catalog:'
@@ -590,11 +599,32 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
+      vitest:
+        specifier: 'catalog:'
+        version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
+
+  packages/sync-tinycloud:
+    devDependencies:
+      '@nubstack/sync':
+        specifier: workspace:*
+        version: link:../sync
+      '@types/node':
+        specifier: 'catalog:'
+        version: 26.6.11
+      effect:
+        specifier: 'catalog:'
+        version: 4.1.1
+      typescript:
+        specifier: 'catalog:'
+        version: 6.0.3
+      vibestack:
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vitest:
         specifier: 'catalog:'
         version: 5.1.0(@opentelemetry/api@1.10.0)(@types/node@26.6.11)(@vitest/browser-playwright@5.1.0)(@vitest/ui@5.1.0)(happy-dom@21.0.4)(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))
@@ -675,8 +705,8 @@ importers:
         specifier: 'catalog:'
         version: 0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3)
       vibestack:
-        specifier: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz
-        version: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
+        specifier: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz
+        version: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7)
       vite:
         specifier: 'catalog:'
         version: 8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)
@@ -1454,7 +1484,6 @@ packages:
     engines: {node: '>=18'}
     peerDependencies:
       '@cfworker/json-schema': ^4.1.1
-      zod: ^3.25 || ^4.0
     peerDependenciesMeta:
       '@cfworker/json-schema':
         optional: true
@@ -1970,42 +1999,6 @@ packages:
     peerDependenciesMeta:
       '@types/react':
         optional: true
-
-  '@redis/bloom@6.4.0':
-    resolution: {integrity: sha512-haBv1OKeJoKxoAxwKEHPDKdoZaLIuWAKNr4VFRF2C3Rjjn7Ese5fijEW6295rMBIyddZfuIOcvH1aZ/yKzy8vQ==}
-    engines: {node: '>= 20.0.0'}
-    peerDependencies:
-      '@redis/client': ^6.4.0
-
-  '@redis/client@6.4.0':
-    resolution: {integrity: sha512-XEFSX0W1BUVFwtWC41vk5P/U5CqvacBWypFbmYHdF1gJeIYWWmEzsM2R5mPb+65SdODFQk7xuuMPFP6s1t9nhw==}
-    engines: {node: '>= 20.0.0'}
-    peerDependencies:
-      '@node-rs/xxhash': ^1.1.0
-      '@opentelemetry/api': '>=1 <2'
-    peerDependenciesMeta:
-      '@node-rs/xxhash':
-        optional: true
-      '@opentelemetry/api':
-        optional: true
-
-  '@redis/json@6.4.0':
-    resolution: {integrity: sha512-Dtxn3c2u5H5r3MA6kMrFI6iSOo4BIwibwkep94BMBD5ba1Eik1UYIwInX9lZ10RdUT4+BD7ZS9lAoORBvXUEYg==}
-    engines: {node: '>= 20.0.0'}
-    peerDependencies:
-      '@redis/client': ^6.4.0
-
-  '@redis/search@6.4.0':
-    resolution: {integrity: sha512-B4L2OD5BMwbOYewQ9KGJfukLUkRQz1gc91TEOxz76KLeJsLbHB0XXa7sKMNoB3JURPWvhuY0PE04fHQVYZPZKg==}
-    engines: {node: '>= 20.0.0'}
-    peerDependencies:
-      '@redis/client': ^6.4.0
-
-  '@redis/time-series@6.4.0':
-    resolution: {integrity: sha512-5QpeIlX/r0h0//JfJ8h4/Il9i0SGHhnOkdcocOhFDp0pb8VgVCEkxeCkUx8IR3g3rlq+uiPIf4NCueveHS9Vbw==}
-    engines: {node: '>= 20.0.0'}
-    peerDependencies:
-      '@redis/client': ^6.4.0
 
   '@rolldown/binding-android-arm-eabi@1.2.19':
     resolution: {integrity: sha512-e+Ebe0WT+9tbXmNKPIiC8YrWAHYwug3m6i4p3rZGGulfZri1jtI4HslT+OZnFf/OIHowWF71DTlHwXBP2SiA7A==}
@@ -4067,10 +4060,6 @@ packages:
     resolution: {integrity: sha512-6tDA8g98We0zd0GvVeMT9arEOnTw9qM03L9cJXaCjrip1OO764RDBLBfrB4cwzNGDj5OA5ioymC9GkizgWJDUg==}
     engines: {node: '>=8'}
 
-  redis@6.4.0:
-    resolution: {integrity: sha512-8Xk9zRovBNDzIO3xRi036QFgijIZKeIPjQJ5VhgxV8nxkxDP5GlE5se71G1I4TnUTojbCtmfKzXpioxlDhHJvg==}
-    engines: {node: '>= 20.0.0'}
-
   require-directory@2.1.1:
     resolution: {integrity: sha512-fGxEI7+wsG9xrvdjsrlmL22OMTTiHRwAMroiEeMgq8gzoLC/PQr7RsRDSTLUg/bZAZtF+TVIkHc6/4RIKrui+Q==}
     engines: {node: '>=0.10.0'}
@@ -4500,9 +4489,9 @@ packages:
       typescript:
         optional: true
 
-  vibestack@https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz:
-    resolution: {tarball: https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz}
-    version: 0.2.1
+  vibestack@https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz:
+    resolution: {tarball: https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz}
+    version: 0.3.4
     engines: {node: '>=26'}
     hasBin: true
     peerDependencies:
@@ -5208,11 +5197,10 @@ snapshots:
       - bufferutil
       - utf-8-validate
 
-  '@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0))':
+  '@effect/platform-node@4.1.1(effect@4.1.1)':
     dependencies:
       '@effect/platform-node-shared': 4.1.1(effect@4.1.1)
       effect: 4.1.1
-      redis: 6.4.0(@opentelemetry/api@1.10.0)
       undici: 8.14.0
     transitivePeerDependencies:
       - bufferutil
@@ -5598,7 +5586,7 @@ snapshots:
 
   '@keyv/serialize@1.1.1': {}
 
-  '@modelcontextprotocol/sdk@1.32.2(zod@4.6.7)':
+  '@modelcontextprotocol/sdk@1.32.2':
     dependencies:
       '@hono/node-server': 2.1.11(hono@4.13.23)
       ajv: 8.20.0
@@ -6010,26 +5998,6 @@ snapshots:
       react: 19.3.1
     optionalDependencies:
       '@types/react': 19.3.3
-
-  '@redis/bloom@6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))':
-    dependencies:
-      '@redis/client': 6.4.0(@opentelemetry/api@1.10.0)
-
-  '@redis/client@6.4.0(@opentelemetry/api@1.10.0)':
-    optionalDependencies:
-      '@opentelemetry/api': 1.10.0
-
-  '@redis/json@6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))':
-    dependencies:
-      '@redis/client': 6.4.0(@opentelemetry/api@1.10.0)
-
-  '@redis/search@6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))':
-    dependencies:
-      '@redis/client': 6.4.0(@opentelemetry/api@1.10.0)
-
-  '@redis/time-series@6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))':
-    dependencies:
-      '@redis/client': 6.4.0(@opentelemetry/api@1.10.0)
 
   '@rolldown/binding-android-arm-eabi@1.2.19':
     optional: true
@@ -7183,11 +7151,10 @@ snapshots:
     transitivePeerDependencies:
       - supports-color
 
-  eslint-module-utils@2.14.0(@typescript-eslint/parser@8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3))(eslint-import-resolver-node@0.3.9)(eslint@10.16.0(jiti@2.7.0)):
+  eslint-module-utils@2.14.0(eslint-import-resolver-node@0.3.9)(eslint@10.16.0(jiti@2.7.0)):
     dependencies:
       debug: 3.2.7
     optionalDependencies:
-      '@typescript-eslint/parser': 8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3)
       eslint: 10.16.0(jiti@2.7.0)
       eslint-import-resolver-node: 0.3.9
     transitivePeerDependencies:
@@ -7210,7 +7177,7 @@ snapshots:
       - '@eslint/css'
       - typescript
 
-  eslint-plugin-boundaries@7.4.5(@typescript-eslint/parser@8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3))(eslint@10.16.0(jiti@2.7.0)):
+  eslint-plugin-boundaries@7.4.5(eslint@10.16.0(jiti@2.7.0)):
     dependencies:
       '@boundaries/config': 1.0.3
       '@boundaries/elements': 3.3.4
@@ -7218,7 +7185,7 @@ snapshots:
       chalk: 4.1.2
       eslint: 10.16.0(jiti@2.7.0)
       eslint-import-resolver-node: 0.3.9
-      eslint-module-utils: 2.14.0(@typescript-eslint/parser@8.74.0(eslint@10.16.0(jiti@2.7.0))(typescript@6.0.3))(eslint-import-resolver-node@0.3.9)(eslint@10.16.0(jiti@2.7.0))
+      eslint-module-utils: 2.14.0(eslint-import-resolver-node@0.3.9)(eslint@10.16.0(jiti@2.7.0))
     transitivePeerDependencies:
       - '@typescript-eslint/parser'
       - eslint-import-resolver-typescript
@@ -8221,17 +8188,6 @@ snapshots:
       indent-string: 4.0.0
       strip-indent: 3.0.0
 
-  redis@6.4.0(@opentelemetry/api@1.10.0):
-    dependencies:
-      '@redis/bloom': 6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))
-      '@redis/client': 6.4.0(@opentelemetry/api@1.10.0)
-      '@redis/json': 6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))
-      '@redis/search': 6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))
-      '@redis/time-series': 6.4.0(@redis/client@6.4.0(@opentelemetry/api@1.10.0))
-    transitivePeerDependencies:
-      - '@node-rs/xxhash'
-      - '@opentelemetry/api'
-
   require-directory@2.1.1: {}
 
   require-from-string@2.0.2: {}
@@ -8631,11 +8587,11 @@ snapshots:
   vibelang-linux-x64@0.0.13:
     optional: true
 
-  vibelang-runtime@0.0.13(@effect/platform-node@4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0)))(effect@4.1.1):
+  vibelang-runtime@0.0.13(@effect/platform-node@4.1.1(effect@4.1.1))(effect@4.1.1):
     dependencies:
       effect: 4.1.1
     optionalDependencies:
-      '@effect/platform-node': 4.1.1(effect@4.1.1)(redis@6.4.0(@opentelemetry/api@1.10.0))
+      '@effect/platform-node': 4.1.1(effect@4.1.1)
 
   vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)):
     dependencies:
@@ -8658,7 +8614,7 @@ snapshots:
       vibelang-linux-arm64: 0.0.13
       vibelang-linux-x64: 0.0.13
 
-  vibestack@https://github.com/lalalune/vibestack/releases/download/v0.2.1/vibestack-0.2.1.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7):
+  vibestack@https://github.com/lalalune/vibestack/releases/download/v0.3.4/vibestack-0.3.4.tgz(@effect/vitest@4.1.1(effect@4.1.1)(vitest@5.1.0))(@vitest/browser-playwright@5.1.0)(effect@4.1.1)(vibelang-vite@0.0.13(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0)))(vibelang@0.0.13(@babel/core@7.29.16)(effect@4.1.1)(typescript@6.0.3))(vite@8.3.5(@types/node@26.6.11)(esbuild@0.28.2)(jiti@2.7.0))(vitest@5.1.0)(zod@4.6.7):
     dependencies:
       '@antithesishq/bombadil': 0.7.10
       '@informalsystems/quint': 0.33.1

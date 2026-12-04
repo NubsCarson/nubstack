@@ -213,7 +213,7 @@ Sync across Mac, Linux, Windows, Raspberry Pi, VPS, and Phone with zero plaintex
   - `HttpBlindRelayTransport` + `startBlindRelayServer` (self-hosted LAN / Tailscale / VPS blind relay)
   - `S3BlindTransport` (zero-dependency AWS SigV4 for S3 / Cloudflare R2 / MinIO)
   - `BlossomTransport` (Nostr Blossom BUD-01/02 content-addressed relays)
-  - `TinyCloudSyncAdapter` (optional plugin seam with zero EGPL dependency)
+  - `TinyCloudSyncAdapter` (`packages/sync-tinycloud` / `@nubstack/sync-tinycloud` — optional MIT adapter & `nubstack-sync-tinycloud` CLI with zero EGPL runtime dependencies)
 
 ```sh
 pnpm cli sync identity --json
@@ -251,7 +251,7 @@ See the full architecture and phased plan in **[ROADMAP.md](ROADMAP.md)**:
 - **Phase 2.0 — One-Daemon Autopilot & OS Installer (Shipped!):** `nubstack serve --relay --watch` runs live local ingestion, automatic E2EE HLC delta sync, and runner ticks in one process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)), plus `nubstack daemon install / uninstall / status` for macOS LaunchAgent & Linux `systemd --user` (`NoNewPrivileges=yes`, `UMask=0077`).
 - **Phase 2.1 — Zero-API Universal Agent Capture (Shipped!):** Audited `vault_ingest_items` MCP tool lets desktop agents with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index apps you're already signed into (Gmail, Discord DMs, Slack, X, Notes) with zero API keys or manual exports. VPS nodes stay focused on server-native CLI sessions, repos, blind E2EE relay, and always-on HTTPS `/mcp` (headless API pollers deferred in [Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
 - **Phase 2.2 — Frictionless Distribution & Offline Intelligence (Shipped!):** Standalone [`@nubstack/cli`](https://www.npmjs.com/package/@nubstack/cli) published on npm (`npx @nubstack/cli`, `pnpm pack:npm`, `.github/workflows/release.yml`) + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`) + hardened Docker relay/VPS setup.
-- **Phase 2.3 — Zero-Config Remote HTTPS & Full Blob Mesh:** `nubstack tunnel` 1-command HTTPS wrapper for ChatGPT/Claude Mobile MCP, full E2EE photo/file blob replication, optional `@nubstack/sync-tinycloud` plugin, and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
+- **Phase 2.3 — Zero-Config Remote HTTPS & Full Blob Mesh:** `nubstack tunnel` 1-command HTTPS wrapper for ChatGPT/Claude Mobile MCP, full E2EE photo/file blob replication, optional `@nubstack/sync-tinycloud` adapter & CLI (`packages/sync-tinycloud`, MIT with zero EGPL in core — shipped in workspace), and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
 - **Phase 2.4 — Native Mobile Companion (iOS/Android):** Encrypted Camera Roll backup (Immich-style), 1-tap Share Sheet from any app, voice-memo Whisper transcription, Face ID `Paranoid` / Kill Switch approvals, and offline pocket search.
 - **v3 — Universal Cross-Platform Personal Data Fabric ([ROADMAP.md](ROADMAP.md#v3-architecture--universal-personal-data-fabric-clean-cross-platform-plugin-first)):** Moving beyond Mac-specific and computer-use hacks to a clean, sandboxed **Connector Plugin SDK** (`nubstack plugin add`), **Browser Companion Extension** (cross-platform history, bookmarks, web AI chats), protocol-native connectors (**Slack, WhatsApp, Signal, Matrix/Beeper, IMAP/JMAP, CalDAV/CardDAV, Notion, Linear, GitHub**, opt-in computer/terminal/meeting history, health/photos), first-class **Mobile Companion**, and per-device **CRDT + Blob Sync Profiles** across every OS.
 
@@ -295,6 +295,7 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 | `packages/storage` | `@nubstack/storage` | Node 26 `node:sqlite` concurrent WAL/FTS5/vectors (OpenAI + Ollama), SHA-256 blobs, AES-256-GCM secret vault, Markdown mirror |
 | `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors with $O(1)$-RAM streaming JSONL, monotonic cursors & OKF manifests |
 | `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + E2EE HLC capsules + HTTP/S3/Blossom/TinyCloud transports |
+| `packages/sync-tinycloud` | `@nubstack/sync-tinycloud` | Optional MIT TinyCloud KV adapter & `nubstack-sync-tinycloud` CLI implementing `TinyCloudBlobClient` (zero EGPL runtime deps; optional `@tinycloud/node-sdk` peer) |
 | `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP MCP server, 14 Ajv-validated tools, local runner daemon |
 | `packages/cli` | `@nubstack/cli` | 16 typed CLI subcommands (`npx @nubstack/cli <cmd> --json`), OS daemon installer, npm bundler & live Console FTS5 API |
 | `packages/eliza-bridge` | `@elizaos/plugin-nubstack` | Thin ElizaOS v4 Memory/File provider & Actions bridge |
