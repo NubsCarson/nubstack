@@ -161,7 +161,10 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
       const paranoidRejected = policy.send({ type: "setPosture", nextPosture: "Paranoid" }) catch () => undefined
       try Effect.try(() => assert.strictEqual(paranoidRejected, undefined))
 
-      try policy.send({ type: "configureMasterKey", keyId: "mk-1", secretKey: "wrapped-master-key" })
+      const mkEvent = Policy.parseEvent({ type: "configureMasterKey", keyId: "mk-1", secretKey: "wrapped-master-key" })
+      if (mkEvent !== undefined) {
+        try policy.send(mkEvent)
+      }
       try syncPolicyAndDispatchPosture("Paranoid")
 
       const paranoidUnconfirmed = try tryPromise(() => fullPair.client.callTool({
@@ -479,7 +482,10 @@ describe('Nub Stack MCP server journeys (spec/policy/index.md, "Story: Authorize
       const projection = try Projection.Machine
       const dispatch = try Dispatch.Machine
 
-      try policy.send({ type: "configureMasterKey", keyId: "mk-dispatch", secretKey: "wrapped-secret" })
+      const mkDispatchEvent = Policy.parseEvent({ type: "configureMasterKey", keyId: "mk-dispatch", secretKey: "wrapped-secret" })
+      if (mkDispatchEvent !== undefined) {
+        try policy.send(mkDispatchEvent)
+      }
       try syncPolicyAndDispatchPosture("Paranoid")
 
       try policy.send({

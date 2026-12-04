@@ -756,11 +756,14 @@ function buildSecretAuditOps(
         })
       }
       const sealedCommitment = `sealed:${sha256Hex(`${keyId}:${nextKey}`)}`
-      try machines.policyMachine.send({
+      const configureEvent = Policy.parseEvent({
         type: "configureMasterKey",
         keyId,
         secretKey: sealedCommitment,
       })
+      if (configureEvent !== undefined) {
+        try machines.policyMachine.send(configureEvent)
+      }
       keySlot.masterKeyHex = nextKey
       try appendAudit({
         category: "policy",
@@ -791,11 +794,14 @@ function buildSecretAuditOps(
       )
       const policy = try machines.policyMachine.get()
       if (!policy.credentialIds.includes(input.credId)) {
-        try machines.policyMachine.send({
+        const storeEvent = Policy.parseEvent({
           type: "storeCredential",
           credId: input.credId,
           secretToken: `sealed:${sha256Hex(`${input.credId}:${box.tagHex}`)}`,
         })
+        if (storeEvent !== undefined) {
+          try machines.policyMachine.send(storeEvent)
+        }
       }
       const now = Date.now()
       const existing = try sqliteReadSecret(handle, input.credId)

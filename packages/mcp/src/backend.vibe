@@ -1308,10 +1308,10 @@ export effect function executeMcpToolAsCallResult(
 export effect function syncPolicyAndDispatchPosture(nextPosture: Policy.VaultPosture) {
   const policy = try Policy.Machine
   const dispatch = try Dispatch.Machine
-  const policyState = try policy.send({ type: "setPosture", nextPosture })
+  const policyState: Policy.PolicyState = try policy.send({ type: "setPosture", nextPosture })
   const targetDispatchPosture = CoreSpec.dispatchPostureOf(nextPosture)
   const currentDispatch = try dispatch.get()
-  const dispatchState = currentDispatch.posture === targetDispatchPosture
+  const dispatchState: Dispatch.DispatchState = currentDispatch.posture === targetDispatchPosture
     ? currentDispatch
     : try dispatch.send({ type: "setDispatchPosture", nextPosture: targetDispatchPosture })
   return { policyState, dispatchState }
