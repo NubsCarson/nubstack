@@ -11,6 +11,7 @@ import {
   tryParseJsonValue,
   type HttpResponseSpec,
   type InMemoryMcpPair,
+  type NodeTlsServerOptions,
   type RawHttpRequest,
   type RawPreBodyHandler,
   type RunningHttpServer,
@@ -45,6 +46,7 @@ export interface HttpMcpServerOptions {
   readonly skillFilePath?: string
   readonly rawHandler?: RawPreBodyHandler
   readonly extraHandler?: (request: RawHttpRequest) => Promise<HttpResponseSpec | undefined>
+  readonly tls?: NodeTlsServerOptions
 }
 
 export effect function buildScopedSdkServer(ctx: McpCallContext) {
@@ -80,10 +82,11 @@ export effect function startHttpMcpServer(
 
   const host = options?.host ?? "127.0.0.1"
   const port = options?.port ?? 0
+  const scheme = options?.tls ? "https" : "http"
   let resolvedIssuer = options?.issuer ?? ""
 
   const running = try tryPromise(() => startNodeHttpServer(host, port, async (request: RawHttpRequest): Promise<HttpResponseSpec> => {
-    const activeIssuer = resolvedIssuer !== "" ? resolvedIssuer : `http://${request.headers.host ?? `${host}:${String(port)}`}`
+    const activeIssuer = resolvedIssuer !== "" ? resolvedIssuer : `${scheme}://${request.headers.host ?? `${host}:${String(port)}`}`
 
     if (request.pathname === "/health" && request.method === "GET") {
       const policyState = await runPromise(Effect.provide(effect { return try (try Policy.Machine).get() }, runtimeLayer))
@@ -155,7 +158,7 @@ export effect function startHttpMcpServer(
     }
 
     return jsonResponse(404, { error: "not_found", pathname: request.pathname })
-  }, options?.rawHandler))
+  }, options?.rawHandler, options?.tls))
 
   if (resolvedIssuer === "") {
     resolvedIssuer = running.url

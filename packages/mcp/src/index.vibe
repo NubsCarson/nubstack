@@ -107,6 +107,7 @@ export {
   writeUtf8Atomic,
   type HttpResponseSpec,
   type InMemoryMcpPair,
+  type NodeTlsServerOptions,
   type RawHttpRequest,
   type RawPreBodyHandler,
   type RunningHttpServer,

@@ -1,14 +1,21 @@
-// spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"
+// spec/vault/index.md, "Story: Store content-addressed blobs without duplication"; spec/vault/index.md, "Story: Resolve people and merge duplicate identities without cycles or orphans"; spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"
 import { assert, describe, it } from "@effect/vitest"
 import { Vault, scrubSecrets } from "@nubstack/core"
 import {
   ALL_CONNECTOR_MANIFESTS,
   COCOA_EPOCH_MS,
   CursorRegressionError,
+  LIVE_POLLER_MANIFESTS,
+  LivePollerReadOnlyViolation,
+  LivePollerSecretError,
+  LivePollerTransportError,
   OutboundCapabilityForbidden,
   assertReadOnlyCapabilities,
+  assertReadOnlyHttpRequest,
+  assertReadOnlyImapCommand,
   cocoaDateToUnixMs,
   createDefaultConnectorRegistry,
+  createNodeReadOnlyImapTransport,
   describeAllConnectors,
   extractTextFromAttributedBody,
   ingestAntigravity,
@@ -20,13 +27,26 @@ import {
   ingestImessage,
   ingestLocalFiles,
   ingestTelegram,
+  msToDiscordSnowflake,
   normalizeHandle,
   parseEmlMessage,
+  parseImapFetchLiteralMessages,
+  parseImapUidSearchResponse,
+  pollDiscordHistory,
+  pollGmailReadOnly,
+  pollImapReadOnly,
+  pollTelegramUpdates,
   validateAndApplyBatch,
+  type ImapFetchedMessage,
+  type ReadOnlyHttpRequest,
+  type ReadOnlyHttpTransport,
+  type ReadOnlyImapTransport,
+  type SecretVaultReader,
 } from "../src/index.vibe"
 
 module node {
   import * as fs from "node:fs"
+  import * as net from "node:net"
   import * as os from "node:os"
   import * as path from "node:path"
   import { DatabaseSync } from "node:sqlite"
@@ -161,6 +181,88 @@ module node {
       db.close()
     }
   }
+
+  /** @throws {never} */
+  export function encodeBase64UrlNode(raw: string): string {
+    return Buffer.from(raw, "utf8").toString("base64url")
+  }
+
+  /** @throws {Error} */
+  export async function startMockReadOnlyImapServer(
+    messages: readonly { readonly uid: number; readonly internalDate: string; readonly rawRfc822: string }[],
+  ): Promise<{
+    readonly port: number
+    readonly receivedCommands: readonly string[]
+    readonly close: () => Promise<void>
+  }> {
+    const receivedCommands: string[] = []
+    const server = net.createServer((socket) => {
+      socket.write("* OK Mock Read-Only IMAP4rev1 Server Ready\r\n")
+      let buf = ""
+      socket.on("data", (chunk: Buffer | string) => {
+        buf += typeof chunk === "string" ? chunk : chunk.toString("utf8")
+        for (;;) {
+          const nl = buf.indexOf("\n")
+          if (nl === -1) break
+          const line = buf.slice(0, nl).replace(/\r$/, "")
+          buf = buf.slice(nl + 1)
+          if (line.trim().length === 0) continue
+          receivedCommands.push(line)
+          const spaceIdx = line.indexOf(" ")
+          const tag = spaceIdx > 0 ? line.slice(0, spaceIdx) : "A0"
+          const rest = spaceIdx > 0 ? line.slice(spaceIdx + 1).trim() : ""
+          const upper = rest.toUpperCase()
+          if (upper.startsWith("LOGIN ") || upper.startsWith("AUTHENTICATE ")) {
+            socket.write(`${tag} OK Authenticated\r\n`)
+          } else if (upper.startsWith("EXAMINE ")) {
+            socket.write(`* ${String(messages.length)} EXISTS\r\n${tag} OK [READ-ONLY] EXAMINE completed\r\n`)
+          } else if (upper.startsWith("UID SEARCH UID ")) {
+            const rangePart = rest.slice("UID SEARCH UID ".length).trim()
+            const minUid = Number.parseInt(rangePart.split(":")[0] ?? "1", 10)
+            const matching = messages.filter((m) => m.uid >= minUid).map((m) => String(m.uid))
+            socket.write(`* SEARCH${matching.length > 0 ? ` ${matching.join(" ")}` : ""}\r\n${tag} OK UID SEARCH completed\r\n`)
+          } else if (upper.startsWith("UID FETCH ")) {
+            const uidToken = rest.slice("UID FETCH ".length).split(/\s+/)[0] ?? ""
+            const wanted = new Set(uidToken.split(",").map((n) => Number.parseInt(n, 10)))
+            let seq = 0
+            for (const msg of messages) {
+              seq += 1
+              if (!wanted.has(msg.uid)) continue
+              const octets = Buffer.byteLength(msg.rawRfc822, "utf8")
+              socket.write(
+                `* ${String(seq)} FETCH (UID ${String(msg.uid)} INTERNALDATE "${msg.internalDate}" BODY[] {${String(octets)}}\r\n`,
+              )
+              socket.write(msg.rawRfc822, "utf8")
+              socket.write(")\r\n")
+            }
+            socket.write(`${tag} OK UID FETCH completed\r\n`)
+          } else if (upper === "LOGOUT") {
+            socket.write(`* BYE Mock IMAP logging out\r\n${tag} OK LOGOUT completed\r\n`)
+            socket.end()
+          } else {
+            socket.write(`${tag} BAD Unsupported command\r\n`)
+          }
+        }
+      })
+    })
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject)
+      server.listen(0, "127.0.0.1", () => {
+        server.off("error", reject)
+        resolve()
+      })
+    })
+    const addr = server.address()
+    const port = typeof addr === "object" && addr !== null ? addr.port : 0
+    return {
+      port,
+      receivedCommands,
+      close: () =>
+        new Promise<void>((resolve) => {
+          server.close(() => resolve())
+        }),
+    }
+  }
 }
 
 import {
@@ -171,7 +273,13 @@ import {
   setFileTimestamp,
   createImessageFixtureDb,
   appendImessageSelfRow,
+  encodeBase64UrlNode,
+  startMockReadOnlyImapServer,
 } from node
+
+error MockSecretMissing {
+  readonly credId: string
+}
 
 describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', () => {
   it.effect(
@@ -1073,6 +1181,680 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
             "Use &lt;script&gt; and <code> & &quot;ok&quot;",
           )
         })
+      },
+  )
+
+  it.effect(
+    'enforces strictly read-only HTTP and IMAP allowlists for live comms pollers (spec/vault/index.md, "Connector ingestion is strictly read-only, monotonic, and idempotent")',
+    () =>
+      effect {
+        const badMethod = try exit(
+          assertReadOnlyHttpRequest("discord", {
+            method: "POST" as "GET",
+            url: "https://discord.com/api/v10/channels/12345/messages",
+            headers: {},
+          }),
+        )
+        const badHttpScheme = try exit(
+          assertReadOnlyHttpRequest("discord", {
+            method: "GET",
+            url: "http://discord.com/api/v10/channels/12345/messages",
+            headers: {},
+          }),
+        )
+        const badTelegramSend = try exit(
+          assertReadOnlyHttpRequest("telegram", {
+            method: "GET",
+            url: "https://api.telegram.org/bot123:abc/sendMessage?chat_id=1&text=hi",
+            headers: {},
+          }),
+        )
+        const badGmailSend = try exit(
+          assertReadOnlyHttpRequest("gmail", {
+            method: "GET",
+            url: "https://gmail.googleapis.com/gmail/v1/users/me/messages/send",
+            headers: {},
+          }),
+        )
+        const badGmailModify = try exit(
+          assertReadOnlyHttpRequest("gmail", {
+            method: "GET",
+            url: "https://gmail.googleapis.com/gmail/v1/users/me/messages/msg1/modify",
+            headers: {},
+          }),
+        )
+        const badImapSelect = try exit(assertReadOnlyImapCommand('A001 SELECT "INBOX"'))
+        const badImapStore = try exit(assertReadOnlyImapCommand("A002 UID STORE 1 +FLAGS (\\Seen)"))
+        const badImapAppend = try exit(assertReadOnlyImapCommand('A003 APPEND "INBOX" {5}'))
+        const badImapExpunge = try exit(assertReadOnlyImapCommand("A004 EXPUNGE"))
+        const badImapNonPeek = try exit(assertReadOnlyImapCommand("A005 UID FETCH 1 (UID BODY[])"))
+
+        try assertReadOnlyHttpRequest("discord", {
+          method: "GET",
+          url: "https://discord.com/api/v10/channels/12345/messages?limit=50",
+          headers: {},
+        })
+        try assertReadOnlyHttpRequest("telegram", {
+          method: "GET",
+          url: "https://api.telegram.org/bot123:abc/getUpdates?timeout=0",
+          headers: {},
+        })
+        try assertReadOnlyHttpRequest("gmail", {
+          method: "GET",
+          url: "https://gmail.googleapis.com/gmail/v1/users/me/messages/msg1?format=raw",
+          headers: {},
+        })
+        try assertReadOnlyImapCommand('A001 EXAMINE "INBOX"')
+        try assertReadOnlyImapCommand("A002 UID SEARCH UID 1:*")
+        try assertReadOnlyImapCommand("A003 UID FETCH 1,2 (UID INTERNALDATE BODY.PEEK[])")
+
+        try Effect.try(() => {
+          assert.strictEqual(LIVE_POLLER_MANIFESTS.length, 4)
+          for (const manifest of LIVE_POLLER_MANIFESTS) {
+            assert.strictEqual(manifest.readOnly, true)
+            assert.strictEqual(manifest.knowledge.format, "okf/1")
+            for (const cap of manifest.capabilities) {
+              assert.strictEqual(Vault.connectorCapabilityAllowed(cap), true)
+            }
+          }
+          for (const blocked of [
+            badMethod,
+            badHttpScheme,
+            badTelegramSend,
+            badGmailSend,
+            badGmailModify,
+            badImapSelect,
+            badImapStore,
+            badImapAppend,
+            badImapExpunge,
+            badImapNonPeek,
+          ]) {
+            assert.strictEqual(Exit.isFailure(blocked), true)
+            if (Exit.isFailure(blocked)) {
+              const err = Cause.findErrorOption(blocked.cause)
+              assert.strictEqual(Option.isSome(err), true)
+              if (Option.isSome(err)) {
+                assert.ok(err.value instanceof LivePollerReadOnlyViolation)
+              }
+            }
+          }
+        })
+      },
+  )
+
+  it.effect(
+    'polls Discord API history strictly read-only with SecretVault credentials, pagination, secret scrubbing, and monotonic resume (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures")',
+    () =>
+      effect {
+        const secrets = new Map<string, string>([
+          ["cred:discord-readonly", "discord-secret-bot-token-999"],
+        ])
+        const secretVault: SecretVaultReader = {
+          effect readSecret(credId: string) {
+            const val = secrets.get(credId)
+            if (val === undefined) {
+              throw new MockSecretMissing({ credId })
+            }
+            return val
+          },
+        }
+
+        const sf1 = msToDiscordSnowflake(1764600000000)
+        const sf2 = msToDiscordSnowflake(1764600010000)
+        const sf3 = msToDiscordSnowflake(1764600020000)
+        const sf4 = msToDiscordSnowflake(1764600030000)
+
+        const requests: ReadOnlyHttpRequest[] = []
+        let includeFourth = false
+        const transport: ReadOnlyHttpTransport = {
+          request: async (req) => {
+            requests.push(req)
+            const parsedUrl = new URL(req.url)
+            const after = parsedUrl.searchParams.get("after")
+            if (after === null) {
+              return {
+                status: 200,
+                body: JSON.stringify([
+                  {
+                    id: sf2,
+                    channel_id: "998877665544332211",
+                    content: "Second message with leaked key sk-ant-livepollersecret1234567890",
+                    timestamp: "2026-12-01T14:40:10.000Z",
+                    author: { id: "u2", username: "nubs", global_name: "Nubs" },
+                  },
+                  {
+                    id: sf1,
+                    channel_id: "998877665544332211",
+                    content: "First Discord live message from Shaw",
+                    timestamp: "2026-12-01T14:40:00.000Z",
+                    author: { id: "u1", username: "shaw_dev", global_name: "Shaw" },
+                  },
+                ]),
+              }
+            }
+            if (after === sf2) {
+              return {
+                status: 200,
+                body: JSON.stringify([
+                  {
+                    id: sf3,
+                    channel_id: "998877665544332211",
+                    content: "Third paginated Discord message",
+                    timestamp: "2026-12-01T14:40:20.000Z",
+                    author: { id: "u1", username: "shaw_dev", global_name: "Shaw" },
+                  },
+                ]),
+              }
+            }
+            if (includeFourth) {
+              return {
+                status: 200,
+                body: JSON.stringify([
+                  {
+                    id: sf4,
+                    channel_id: "998877665544332211",
+                    content: "Fourth live Discord follow-up",
+                    timestamp: "2026-12-01T14:40:30.000Z",
+                    author: { id: "u1", username: "shaw_dev", global_name: "Shaw" },
+                  },
+                ]),
+              }
+            }
+            return { status: 200, body: JSON.stringify([]) }
+          },
+        }
+
+        const skipped = try pollDiscordHistory({
+          secretVault,
+          credId: "cred:discord-readonly",
+          channels: [],
+          transport,
+        })
+        const missingCred = try exit(
+          pollDiscordHistory({
+            secretVault,
+            credId: "cred:missing",
+            channels: [{ channelId: "998877665544332211" }],
+            transport,
+          }),
+        )
+
+        const batch1 = try pollDiscordHistory(
+          {
+            secretVault,
+            credId: "cred:discord-readonly",
+            channels: [{ channelId: "998877665544332211", channelName: "architecture", guildName: "NubStack" }],
+            maxMessagesPerChannel: 2,
+            selfHandles: ["nubs"],
+            transport,
+          },
+          { cursor: 0 },
+        )
+        const batch2 = try pollDiscordHistory(
+          {
+            secretVault,
+            credId: "cred:discord-readonly",
+            channels: [{ channelId: "998877665544332211", channelName: "architecture", guildName: "NubStack" }],
+            maxMessagesPerChannel: 2,
+            selfHandles: ["nubs"],
+            transport,
+          },
+          { cursor: batch1.nextCursor },
+        )
+        includeFourth = true
+        const batch3 = try pollDiscordHistory(
+          {
+            secretVault,
+            credId: "cred:discord-readonly",
+            channels: [{ channelId: "998877665544332211", channelName: "architecture", guildName: "NubStack" }],
+            maxMessagesPerChannel: 2,
+            selfHandles: ["nubs"],
+            transport,
+          },
+          { cursor: batch2.nextCursor },
+        )
+
+        const failingTransport: ReadOnlyHttpTransport = {
+          request: async () => ({
+            status: 401,
+            body: "Unauthorized for token discord-secret-bot-token-999",
+          }),
+        }
+        const leakedFailure = try exit(
+          pollDiscordHistory({
+            secretVault,
+            credId: "cred:discord-readonly",
+            channels: [{ channelId: "998877665544332211" }],
+            transport: failingTransport,
+          }),
+        )
+
+        const vault1 = try validateAndApplyBatch(Vault.initial, batch1)
+        const vault2 = try validateAndApplyBatch(vault1, batch2)
+        const vault3 = try validateAndApplyBatch(vault2, batch3)
+
+        try Effect.try(() => {
+          assert.strictEqual(skipped.skipped, true)
+          assert.strictEqual(Exit.isFailure(missingCred), true)
+          if (Exit.isFailure(missingCred)) {
+            const err = Cause.findErrorOption(missingCred.cause)
+            assert.strictEqual(Option.isSome(err), true)
+            if (Option.isSome(err)) {
+              assert.ok(err.value instanceof LivePollerSecretError)
+            }
+          }
+          assert.strictEqual(batch1.items.length, 3)
+          assert.strictEqual(batch1.items[0]?.body, "First Discord live message from Shaw")
+          assert.strictEqual(batch1.items[1]?.isFromMe, true)
+          assert.strictEqual(batch1.items[1]?.body.includes("sk-ant-livepollersecret"), false)
+          assert.strictEqual(batch1.items[1]?.redactionCount, 1)
+          assert.strictEqual(batch1.items[2]?.body, "Third paginated Discord message")
+          assert.strictEqual(batch2.items.length, 0)
+          assert.strictEqual(batch2.nextCursor, batch1.nextCursor)
+          assert.strictEqual(batch3.items.length, 1)
+          assert.strictEqual(batch3.items[0]?.body, "Fourth live Discord follow-up")
+          assert.ok(batch3.nextCursor > batch1.nextCursor)
+          assert.strictEqual(requests.every((r) => r.method === "GET"), true)
+          assert.strictEqual(
+            requests.every((r) => r.headers["authorization"] === "Bot discord-secret-bot-token-999"),
+            true,
+          )
+          assert.strictEqual(Vault.inv(vault3), true)
+          assert.strictEqual(Vault.alwaysIngestionIsReadOnly(vault3), true)
+          assert.strictEqual(vault3.items.length, 4)
+          assert.strictEqual(Exit.isFailure(leakedFailure), true)
+          if (Exit.isFailure(leakedFailure)) {
+            const err = Cause.findErrorOption(leakedFailure.cause)
+            assert.strictEqual(Option.isSome(err), true)
+            if (Option.isSome(err)) {
+              assert.ok(err.value instanceof LivePollerTransportError)
+              assert.strictEqual(err.value.detail.includes("discord-secret-bot-token-999"), false)
+              assert.strictEqual(err.value.detail.includes("[REDACTED_SECRET]"), true)
+            }
+          }
+        })
+      },
+  )
+
+  it.effect(
+    'polls Telegram Bot API getUpdates strictly read-only with SecretVault token, offset cursoring, and secret redaction (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures")',
+    () =>
+      effect {
+        const botToken = "777000:AAFakeTelegramReadOnlyTokenSecret"
+        const secretVault: SecretVaultReader = {
+          effect readSecret(credId: string) {
+            if (credId === "cred:telegram-bot") return JSON.stringify({ botToken })
+            throw new MockSecretMissing({ credId })
+          },
+        }
+        const requests: ReadOnlyHttpRequest[] = []
+        const transport: ReadOnlyHttpTransport = {
+          request: async (req) => {
+            requests.push(req)
+            const parsedUrl = new URL(req.url)
+            const offset = Number(parsedUrl.searchParams.get("offset") ?? "0")
+            const allUpdates = [
+              {
+                update_id: 501,
+                message: {
+                  message_id: 11,
+                  date: 1764601000,
+                  chat: { id: 8001, title: "Core Team" },
+                  from: { id: 42, username: "shawbot", first_name: "Shaw" },
+                  text: "Telegram live update with token ghp_1234567890abcdefghij1234567890",
+                },
+              },
+              {
+                update_id: 502,
+                message: {
+                  message_id: 12,
+                  date: 1764601010,
+                  chat: { id: 8001, title: "Core Team" },
+                  from: { id: 42, username: "shawbot", first_name: "Shaw" },
+                },
+              },
+              {
+                update_id: 503,
+                channel_post: {
+                  message_id: 13,
+                  date: 1764601020,
+                  chat: { id: 8002, username: "nubstack_news", title: "Nubstack Announcements" },
+                  caption: "Released hybrid PQ Envelope v2",
+                },
+              },
+            ].filter((u) => u.update_id >= offset)
+            return {
+              status: 200,
+              body: JSON.stringify({ ok: true, result: allUpdates }),
+            }
+          },
+        }
+
+        const batch1 = try pollTelegramUpdates(
+          {
+            secretVault,
+            credId: "cred:telegram-bot",
+            allowedUpdates: ["message", "channel_post"],
+            transport,
+          },
+          { cursor: 0 },
+        )
+        const batch2 = try pollTelegramUpdates(
+          {
+            secretVault,
+            credId: "cred:telegram-bot",
+            allowedUpdates: ["message", "channel_post"],
+            transport,
+          },
+          { cursor: batch1.nextCursor },
+        )
+
+        const errTransport: ReadOnlyHttpTransport = {
+          request: async () => ({
+            status: 200,
+            body: JSON.stringify({
+              ok: false,
+              description: `Unauthorized for /bot${botToken}/getUpdates`,
+            }),
+          }),
+        }
+        const errExit = try exit(
+          pollTelegramUpdates({
+            secretVault,
+            credId: "cred:telegram-bot",
+            transport: errTransport,
+          }),
+        )
+
+        const vault1 = try validateAndApplyBatch(Vault.initial, batch1)
+        const vault2 = try validateAndApplyBatch(vault1, batch2)
+
+        try Effect.try(() => {
+          assert.strictEqual(batch1.items.length, 2)
+          assert.strictEqual(batch1.nextCursor, 503)
+          assert.strictEqual(batch1.items[0]?.body.includes("ghp_1234567890"), false)
+          assert.strictEqual(batch1.items[0]?.redactionCount, 1)
+          assert.strictEqual(batch1.items[1]?.body, "Released hybrid PQ Envelope v2")
+          assert.strictEqual(batch2.items.length, 0)
+          assert.strictEqual(batch2.nextCursor, 503)
+          assert.strictEqual(requests.length, 2)
+          assert.strictEqual(requests[0]?.method, "GET")
+          assert.strictEqual(new URL(requests[1]?.url ?? "").searchParams.get("offset"), "504")
+          assert.strictEqual(Vault.inv(vault2), true)
+          assert.strictEqual(Vault.alwaysIngestionIsReadOnly(vault2), true)
+          assert.strictEqual(Exit.isFailure(errExit), true)
+          if (Exit.isFailure(errExit)) {
+            const err = Cause.findErrorOption(errExit.cause)
+            assert.strictEqual(Option.isSome(err), true)
+            if (Option.isSome(err)) {
+              assert.ok(err.value instanceof LivePollerTransportError)
+              assert.strictEqual(err.value.detail.includes(botToken), false)
+              assert.strictEqual(err.value.detail.includes("[REDACTED_SECRET]"), true)
+            }
+          }
+        })
+      },
+  )
+
+  it.effect(
+    'polls Gmail REST API and IMAP (mock + loopback RFC-3501 wire protocol) strictly read-only using SecretVault credentials (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures")',
+    () =>
+      effect {
+        const secretVault: SecretVaultReader = {
+          effect readSecret(credId: string) {
+            if (credId === "cred:gmail-ro") {
+              return JSON.stringify({ accessToken: "ya29.gmail-readonly-secret-token" })
+            }
+            if (credId === "cred:imap-ro") {
+              return JSON.stringify({ username: "nubs@example.com", password: "imap-app-password-secret" })
+            }
+            throw new MockSecretMissing({ credId })
+          },
+        }
+
+        const gmailRawEml = [
+          "From: =?UTF-8?B?UmVuw6k=?= <rene@example.com>",
+          "To: nubs@example.com",
+          "Subject: Gmail Read-Only Poller Check",
+          "Message-ID: <gmail-ro-1@example.com>",
+          "Date: Tue, 01 Dec 2026 15:00:00 +0000",
+          "Content-Type: text/plain; charset=utf-8",
+          "",
+          "Hello from Gmail API with secret api_key=supersecretgmailkey123456",
+        ].join("\r\n")
+
+        const gmailRequests: ReadOnlyHttpRequest[] = []
+        const gmailTransport: ReadOnlyHttpTransport = {
+          request: async (req) => {
+            gmailRequests.push(req)
+            const u = new URL(req.url)
+            if (u.pathname === "/gmail/v1/users/me/messages") {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  messages: [
+                    { id: "gm1", threadId: "th-100" },
+                    { id: "gm2", threadId: "th-101" },
+                  ],
+                }),
+              }
+            }
+            if (u.pathname === "/gmail/v1/users/me/messages/gm1") {
+              return {
+                status: 200,
+                body: JSON.stringify({
+                  id: "gm1",
+                  threadId: "th-100",
+                  internalDate: "1764601200000",
+                  raw: encodeBase64UrlNode(gmailRawEml),
+                }),
+              }
+            }
+            return {
+              status: 200,
+              body: JSON.stringify({
+                id: "gm2",
+                threadId: "th-101",
+                internalDate: "1764601260000",
+                snippet: "Fallback Gmail snippet from Shaw",
+                payload: {
+                  headers: [
+                    { name: "From", value: "Shaw <shaw@eliza.ai>" },
+                    { name: "To", value: "nubs@example.com" },
+                    { name: "Subject", value: "Fallback Payload Message" },
+                    { name: "Date", value: "Tue, 01 Dec 2026 15:01:00 +0000" },
+                  ],
+                },
+              }),
+            }
+          },
+        }
+
+        const gmailBatch1 = try pollGmailReadOnly(
+          {
+            secretVault,
+            credId: "cred:gmail-ro",
+            query: "in:inbox",
+            labelIds: ["INBOX"],
+            transport: gmailTransport,
+          },
+          { cursor: 0 },
+        )
+        const gmailBatch2 = try pollGmailReadOnly(
+          {
+            secretVault,
+            credId: "cred:gmail-ro",
+            query: "in:inbox",
+            transport: gmailTransport,
+          },
+          { cursor: gmailBatch1.nextCursor },
+        )
+
+        const mockImapTransport: ReadOnlyImapTransport = {
+          fetchSinceUid: async (req): Promise<readonly ImapFetchedMessage[]> => {
+            if (req.minUid > 102) return []
+            return [
+              {
+                uid: 101,
+                internalDate: "01-Dec-2026 16:00:00 +0000",
+                rawRfc822: [
+                  "From: Alice <alice@example.com>",
+                  "To: nubs@example.com",
+                  "Subject: IMAP Mock Check",
+                  "Message-ID: <imap-mock-101@example.com>",
+                  "Date: Tue, 01 Dec 2026 16:00:00 +0000",
+                  "",
+                  "Strictly read-only IMAP body (with parens) and sk-proj-imapsecret1234567890abcdef",
+                ].join("\r\n"),
+              },
+              {
+                uid: 102,
+                internalDate: "01-Dec-2026 16:05:00 +0000",
+                rawRfc822: [
+                  "From: nubs@example.com",
+                  "To: alice@example.com",
+                  "Subject: Re: IMAP Mock Check",
+                  "Message-ID: <imap-mock-102@example.com>",
+                  "In-Reply-To: <imap-mock-101@example.com>",
+                  "Date: Tue, 01 Dec 2026 16:05:00 +0000",
+                  "",
+                  "Confirmed self-authored reply via IMAP.",
+                ].join("\r\n"),
+              },
+            ]
+          },
+        }
+
+        const insecureImapRejected = try exit(
+          pollImapReadOnly({
+            secretVault,
+            credId: "cred:imap-ro",
+            host: "imap.example.com",
+            tls: false,
+            transport: mockImapTransport,
+          }),
+        )
+
+        const imapMockBatch1 = try pollImapReadOnly(
+          {
+            secretVault,
+            credId: "cred:imap-ro",
+            host: "imap.example.com",
+            tls: true,
+            selfAddresses: ["nubs@example.com"],
+            transport: mockImapTransport,
+          },
+          { cursor: 0 },
+        )
+        const imapMockBatch2 = try pollImapReadOnly(
+          {
+            secretVault,
+            credId: "cred:imap-ro",
+            host: "imap.example.com",
+            tls: true,
+            selfAddresses: ["nubs@example.com"],
+            transport: mockImapTransport,
+          },
+          { cursor: imapMockBatch1.nextCursor },
+        )
+
+        const wireServer = try tryPromise(() =>
+          startMockReadOnlyImapServer([
+            {
+              uid: 201,
+              internalDate: "01-Dec-2026 17:00:00 +0000",
+              rawRfc822: [
+                "From: Wire Peer <wire@example.com>",
+                "To: nubs@example.com",
+                "Subject: Loopback IMAP Wire Protocol 🚀",
+                "Message-ID: <imap-wire-201@example.com>",
+                "Date: Tue, 01 Dec 2026 17:00:00 +0000",
+                "Content-Type: text/plain; charset=utf-8",
+                "",
+                "Wire RFC-3501 literal body with café & (parens)!",
+              ].join("\r\n"),
+            },
+          ]),
+        )
+
+        try ensuring(
+          effect {
+            const wireBatch1 = try pollImapReadOnly(
+              {
+                secretVault,
+                credId: "cred:imap-ro",
+                host: "127.0.0.1",
+                port: wireServer.port,
+                tls: false,
+                mailbox: "INBOX",
+                transport: createNodeReadOnlyImapTransport(),
+              },
+              { cursor: 0 },
+            )
+            const wireBatch2 = try pollImapReadOnly(
+              {
+                secretVault,
+                credId: "cred:imap-ro",
+                host: "127.0.0.1",
+                port: wireServer.port,
+                tls: false,
+                mailbox: "INBOX",
+                transport: createNodeReadOnlyImapTransport(),
+              },
+              { cursor: wireBatch1.nextCursor },
+            )
+
+            for (const cmd of wireServer.receivedCommands) {
+              try assertReadOnlyImapCommand(cmd)
+            }
+
+            const v1 = try validateAndApplyBatch(Vault.initial, gmailBatch1)
+            const v2 = try validateAndApplyBatch(v1, imapMockBatch1)
+            const v3 = try validateAndApplyBatch(v2, wireBatch1)
+
+            try Effect.try(() => {
+              assert.strictEqual(gmailBatch1.items.length, 2)
+              assert.strictEqual(gmailBatch1.items[0]?.body.includes("supersecretgmailkey"), false)
+              assert.strictEqual(gmailBatch1.items[0]?.redactionCount, 1)
+              assert.strictEqual(gmailBatch1.items[1]?.body, "Fallback Gmail snippet from Shaw")
+              assert.strictEqual(gmailBatch2.items.length, 0)
+              assert.strictEqual(gmailRequests.every((r) => r.method === "GET"), true)
+
+              assert.strictEqual(Exit.isFailure(insecureImapRejected), true)
+              assert.strictEqual(imapMockBatch1.items.length, 2)
+              assert.strictEqual(imapMockBatch1.nextCursor, 102)
+              assert.strictEqual(imapMockBatch1.items[0]?.body.includes("sk-proj-imapsecret"), false)
+              assert.strictEqual(imapMockBatch1.items[0]?.redactionCount, 1)
+              assert.strictEqual(imapMockBatch1.items[1]?.isFromMe, true)
+              assert.strictEqual(imapMockBatch2.items.length, 0)
+
+              assert.strictEqual(wireBatch1.items.length, 1)
+              assert.strictEqual(wireBatch1.nextCursor, 201)
+              assert.strictEqual(wireBatch1.items[0]?.body, "Wire RFC-3501 literal body with café & (parens)!")
+              assert.strictEqual(wireBatch2.items.length, 0)
+              assert.strictEqual(
+                wireServer.receivedCommands.some((c) => c.includes('EXAMINE "INBOX"')),
+                true,
+              )
+              assert.strictEqual(
+                wireServer.receivedCommands.some((c) => c.includes("BODY.PEEK[]")),
+                true,
+              )
+              assert.deepStrictEqual(parseImapUidSearchResponse(["* SEARCH 10 25 10", "* SEARCH 30"]), [10, 25, 30])
+              assert.strictEqual(
+                parseImapFetchLiteralMessages(
+                  '* 1 FETCH (UID 7 INTERNALDATE "01-Dec-2026 00:00:00 +0000" BODY[] {5}\r\nhello)\r\n',
+                ).length,
+                1,
+              )
+
+              assert.strictEqual(Vault.inv(v3), true)
+              assert.strictEqual(Vault.alwaysIngestionIsReadOnly(v3), true)
+              assert.strictEqual(v3.items.length, 5)
+            })
+          },
+          promise(() => wireServer.close()),
+        )
       },
   )
 })

@@ -1,6 +1,27 @@
 export { commands } from "./commands/index.ts";
 export { createLiveConsoleApiHandler, type LiveConsoleSnapshot } from "./console-api.ts";
 export {
+  buildOpenSslSanConfig,
+  buildTlsInstructions,
+  collectDefaultLanSans,
+  detectTailscaleDomain,
+  enforceTlsFilePermissions,
+  generateSelfSignedLanCert,
+  inspectTlsCertificate,
+  isValidDnsSan,
+  isValidIpSan,
+  loadTlsKeypair,
+  provisionTailscaleCert,
+  resolveTlsPaths,
+  type ExecCommandFn,
+  type GenerateSelfSignedCertOptions,
+  type ProvisionTailscaleCertOptions,
+  type TlsCertificateInfo,
+  type TlsKeypair,
+  type TlsPaths,
+  type TlsSanList,
+} from "./tls-helper.ts";
+export {
   defineCommand,
   runCli,
   type CliContext,

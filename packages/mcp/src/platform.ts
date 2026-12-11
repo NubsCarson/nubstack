@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
+import https from "node:https";
 import path from "node:path";
 import { promisify } from "node:util";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
@@ -283,17 +284,24 @@ export type RawPreBodyHandler = (
   pathname: string,
 ) => boolean | Promise<boolean>;
 
+export interface NodeTlsServerOptions {
+  readonly certPem: string;
+  readonly keyPem: string;
+}
+
 export async function startNodeHttpServer(
   host: string,
   port: number,
   handler: (request: RawHttpRequest) => Promise<HttpResponseSpec>,
   rawPreBodyHandler?: RawPreBodyHandler,
+  tls?: NodeTlsServerOptions,
 ): Promise<RunningHttpServer> {
-  const server = http.createServer((req, res) => {
+  const scheme = tls ? "https" : "http";
+  const onRequest = (req: IncomingMessage, res: ServerResponse): void => {
     void (async () => {
       try {
         const rawUrl = req.url ?? "/";
-        const parsedUrl = new URL(rawUrl, `http://${req.headers.host ?? `${host}:${String(port)}`}`);
+        const parsedUrl = new URL(rawUrl, `${scheme}://${req.headers.host ?? `${host}:${String(port)}`}`);
         if (rawPreBodyHandler) {
           const handled = await rawPreBodyHandler(req, res, parsedUrl.pathname);
           if (handled || res.writableEnded) {
@@ -337,7 +345,11 @@ export async function startNodeHttpServer(
         }
       }
     })();
-  });
+  };
+
+  const server = tls
+    ? https.createServer({ cert: tls.certPem, key: tls.keyPem, minVersion: "TLSv1.2" }, onRequest)
+    : http.createServer(onRequest);
 
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
@@ -354,7 +366,7 @@ export async function startNodeHttpServer(
   return {
     host: displayHost,
     port: actualPort,
-    url: `http://${displayHost}:${String(actualPort)}`,
+    url: `${scheme}://${displayHost}:${String(actualPort)}`,
     close: async () => {
       await new Promise<void>((resolve, reject) => {
         server.close((err) => {

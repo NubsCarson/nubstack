@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import https from "node:https";
 import path from "node:path";
 import {
   createCommandRunnerExecutor,
@@ -15,6 +16,12 @@ import { Effect, Fiber } from "effect";
 import { createLiveConsoleApiHandler } from "../console-api.ts";
 import { defineCommand } from "../runner.ts";
 import {
+  generateSelfSignedLanCert,
+  loadTlsKeypair,
+  resolveTlsPaths,
+  type TlsKeypair,
+} from "../tls-helper.ts";
+import {
   ensureNodeIdentity,
   resolveDataDir,
   splitCsv,
@@ -23,6 +30,44 @@ import {
 } from "../vault-context.ts";
 import { expandIngestSources, runIngestPass } from "./ingest.ts";
 import { parseTrustedRootDids, RELAY_REQUIRED_CAPABILITY, runSyncPass } from "./sync.ts";
+
+async function smokeGet(
+  url: string,
+  headers?: Readonly<Record<string, string>>,
+  caPem?: string,
+): Promise<{ readonly ok: boolean; readonly status: number; readonly text: string }> {
+  if (caPem === undefined) {
+    const res = await fetch(url, headers ? { headers } : undefined);
+    return { ok: res.ok, status: res.status, text: await res.text() };
+  }
+  return new Promise((resolve, reject) => {
+    const req = https.request(
+      url,
+      {
+        method: "GET",
+        headers: headers ? { ...headers } : undefined,
+        ca: caPem,
+        rejectUnauthorized: true,
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+        });
+        res.on("end", () => {
+          const status = res.statusCode ?? 0;
+          resolve({
+            ok: status >= 200 && status < 300,
+            status,
+            text: Buffer.concat(chunks).toString("utf8"),
+          });
+        });
+      },
+    );
+    req.on("error", reject);
+    req.end();
+  });
+}
 
 function contentTypeForPath(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
@@ -158,13 +203,17 @@ function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest)
 
 export const serveCommand = defineCommand({
   name: "serve",
-  summary: "Start the nubstack local daemon (OAuth 2.1 Streamable HTTP /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
-  usage: "nubstack serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--trusted-roots <csv>] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
+  summary: "Start the nubstack local daemon (OAuth 2.1 Streamable HTTP/HTTPS /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
+  usage: "nubstack serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--tls] [--tls-cert <path>] [--tls-key <path>] [--tls-self-signed] [--relay] [--trusted-roots <csv>] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--console-dir <dir>] [--smoke] [--json]",
   flags: {
     "data-dir": { kind: "string", short: "d", description: "Vault data directory" },
     host: { kind: "string", description: "Bind address (default 127.0.0.1)" },
-    port: { kind: "string", short: "p", description: "HTTP port (default 4180; 0 for ephemeral)" },
+    port: { kind: "string", short: "p", description: "HTTP/HTTPS port (default 4180; 0 for ephemeral)" },
     issuer: { kind: "string", description: "Public OAuth issuer URL (e.g. Tailscale/Cloudflare Tunnel URL)" },
+    tls: { kind: "boolean", description: "Serve HTTPS using TLS cert/key from <data-dir>/tls/ or --tls-cert/--tls-key" },
+    "tls-cert": { kind: "string", description: "Path to PEM TLS certificate (implies --tls)" },
+    "tls-key": { kind: "string", description: "Path to PEM TLS private key with 0600 permissions (implies --tls)" },
+    "tls-self-signed": { kind: "boolean", description: "Auto-generate a local self-signed SAN cert in <data-dir>/tls/ if missing (implies --tls)" },
     relay: { kind: "boolean", description: "Also mount a blind E2EE capsule relay on /capsules/*" },
     "trusted-roots": { kind: "string", description: "CSV of trusted root device DIDs required for UCAN auth on --relay" },
     watch: { kind: "boolean", description: "Enable background autopilot scheduler (auto-ingest, auto-sync, and/or runner ticks)" },
@@ -190,6 +239,28 @@ export const serveCommand = defineCommand({
     const parsedRoots = parseTrustedRootDids(flags["trusted-roots"]);
     if (!parsedRoots.ok) {
       return { ok: false, exitCode: 2, message: parsedRoots.message };
+    }
+    const tlsEnabled = Boolean(flags.tls || flags["tls-cert"] || flags["tls-key"] || flags["tls-self-signed"]);
+    let tlsKeypair: TlsKeypair | undefined;
+    if (tlsEnabled) {
+      const tlsPaths = resolveTlsPaths(dataDir, flags["tls-cert"], flags["tls-key"]);
+      if (flags["tls-self-signed"] && (!fs.existsSync(tlsPaths.certPath) || !fs.existsSync(tlsPaths.keyPath))) {
+        generateSelfSignedLanCert({
+          dataDir,
+          certPath: tlsPaths.certPath,
+          keyPath: tlsPaths.keyPath,
+          force: true,
+        });
+      }
+      try {
+        tlsKeypair = loadTlsKeypair(tlsPaths.certPath, tlsPaths.keyPath);
+      } catch (error: unknown) {
+        return {
+          ok: false,
+          exitCode: 2,
+          message: error instanceof Error ? error.message : String(error),
+        };
+      }
     }
     const blindRelay = flags.relay
       ? createBlindRelayHandler({
@@ -280,6 +351,7 @@ export const serveCommand = defineCommand({
             host,
             port: Number.isNaN(port) ? 4180 : port,
             ...(issuer ? { issuer } : {}),
+            ...(tlsKeypair ? { tls: { certPem: tlsKeypair.certPem, keyPem: tlsKeypair.keyPem } } : {}),
             skillFilePath,
             ...(blindRelay
               ? {
@@ -306,19 +378,24 @@ export const serveCommand = defineCommand({
 
       if (flags.smoke) {
         const autopilotTick = watchEnabled ? await runAutopilotTick() : undefined;
-        const healthRes = await fetch(`${running.url}/health`);
-        const skillRes = await fetch(`${running.url}/SKILL.md`);
-        const oauthRes = await fetch(`${running.url}/.well-known/oauth-authorization-server`);
-        const snapshotRes = await fetch(`${running.url}/api/console/snapshot`, {
-          headers: { accept: "application/json" },
-        });
-        const healthJson = (await healthRes.json()) as Record<string, unknown>;
-        const snapshotJson = snapshotRes.ok ? ((await snapshotRes.json()) as Record<string, unknown>) : {};
+        const smokeCa = tlsKeypair?.certPem;
+        const healthRes = await smokeGet(`${running.url}/health`, undefined, smokeCa);
+        const skillRes = await smokeGet(`${running.url}/SKILL.md`, undefined, smokeCa);
+        const oauthRes = await smokeGet(`${running.url}/.well-known/oauth-authorization-server`, undefined, smokeCa);
+        const snapshotRes = await smokeGet(
+          `${running.url}/api/console/snapshot`,
+          { accept: "application/json" },
+          smokeCa,
+        );
+        const healthJson = (JSON.parse(healthRes.text) as Record<string, unknown>);
+        const snapshotJson = snapshotRes.ok ? (JSON.parse(snapshotRes.text) as Record<string, unknown>) : {};
         await running.close();
         const consoleSnapshotLive = snapshotRes.ok && snapshotJson.mode === "live";
         const smokeData = {
           url: running.url,
           port: running.port,
+          tlsEnabled,
+          ...(tlsKeypair ? { tlsCertPath: tlsKeypair.certPath, tlsKeyMode: tlsKeypair.keyModeOctal } : {}),
           health: healthJson,
           skillServed: skillRes.ok,
           oauthDiscoveryServed: oauthRes.ok,
@@ -345,6 +422,12 @@ export const serveCommand = defineCommand({
       }
 
       ctx.io.writeOut(`nubstack server listening on ${running.url}\n`);
+      if (tlsKeypair) {
+        ctx.io.writeOut(`  TLS cert:      ${tlsKeypair.certPath} (key mode ${tlsKeypair.keyModeOctal})\n`);
+        for (const warning of tlsKeypair.warnings) {
+          ctx.io.writeOut(`  TLS warning:   ${warning}\n`);
+        }
+      }
       ctx.io.writeOut(`  Local Console: ${running.url}/console\n`);
       ctx.io.writeOut(`  MCP endpoint:  ${running.url}/mcp (OAuth 2.1 PKCE S256)\n`);
       ctx.io.writeOut(`  Console API:   ${running.url}/api/console/snapshot\n`);

@@ -15,6 +15,7 @@ import { searchCommand } from "./search.ts";
 import { serveCommand } from "./serve.ts";
 import { statusCommand } from "./status.ts";
 import { syncCommand } from "./sync.ts";
+import { tlsCommand } from "./tls.ts";
 
 export const commands: readonly RegisteredCommand[] = [
   initCommand,
@@ -33,4 +34,5 @@ export const commands: readonly RegisteredCommand[] = [
   syncCommand,
   auditCommand,
   daemonCommand,
+  tlsCommand,
 ];

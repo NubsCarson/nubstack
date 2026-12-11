@@ -54,7 +54,7 @@ Read https://nubstack.dev/SKILL.md and follow it.
 ## Why nubstack?
 
 - **Agents ARE the frontend:** Store files, Markdown notes, iMessages (incoming + your own `is_from_me = 1` sent messages), Discord, Telegram, Email, and coding sessions from Antigravity, Codex, and Claude Code in one local Node 26 SQLite vault — then query, pin, and act on it from any local or mobile agent over **MCP (`stdio` + OAuth 2.1 PKCE S256 Streamable HTTP)**.
-- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, built on [Vibestack](https://vibestack.fun) & [VibeLang](https://vibelang.sh) (Effect 4), React + Tailwind v4 + shadcn/ui.
+- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, built on [Vibestack `v0.4.3`](https://vibestack.fun) & [VibeLang](https://vibelang.sh) (Effect 4), React + Tailwind v4 + shadcn/ui.
 - **Built for real multi-GB personal archives:** Streams multi-gigabyte JSONL rollout logs (`1.2 GB+` Codex files, thousands of Claude Code sessions) in $O(1)$ RAM via 256 KB chunked scanning and single-transaction SQLite WAL batching — **47,100+ items indexed in ~3.8 seconds** with zero daemon downtime.
 - **Hidden High-Trust Local Security Airgap (`/console`):** Served strictly by your live local/VPS SQLite node (zero mock data on the public landing site) — enter credentials locally without pasting them into chat, flip the 3-Posture Security Dial, run live SQLite FTS5 search, approve/revoke OAuth grants with a 1-click Kill Switch, drop SHA-256 files, approve cross-device tasks, and review scrubbed Network capsules.
 - **Mathematically proved security boundaries:** Every core invariant across storage, policy, projection, cross-device dispatch, and E2EE sync is modeled in Quint and **313/313 proved in Dafny 4.11** (zero `sorry`, zero trusted skips).
@@ -184,9 +184,19 @@ All 8 connectors enforce monotonic cursors, SHA-256 blob deduplication, secret r
 | `codex` | `~/.codex/sessions/**/*.jsonl` | Streams multi-GB CLI & Desktop rollout logs with telemetry skip |
 | `claude-code` | `~/.claude/projects/**/*.jsonl` | Cross-platform Mac + Linux VPS streaming JSONL |
 | `imessage` | `~/Library/Messages/chat.db` (macOS, `{ readOnly: true }`) | Indexes **both incoming AND `is_from_me = 1` self-authored messages** with Apple Cocoa epoch conversion |
-| `discord` | Discord JSON exports / bot history snapshots | 64-bit snowflake cursors + `discord` identity claims |
-| `telegram` | Telegram Desktop JSON exports / Bot API `getUpdates` snapshots | `update_id` cursors + `telegram` identity claims |
-| `email` | RFC-5322 `.eml`, `.mbox`, and IMAP/Gmail JSON snapshots | Threading + `email` identity claims |
+| `discord` / `discord-live` | Discord JSON exports + strictly read-only Discord REST API v10 channel history poller | 64-bit snowflake cursors, `discord` identity claims, GET-only SecretVault credentials |
+| `telegram` / `telegram-live` | Telegram Desktop JSON exports + strictly read-only Bot API `getUpdates` poller | Monotonic `update_id` cursors (`offset = cursor + 1`), `telegram` claims, SecretVault token |
+| `email` / `gmail-live` / `imap-live` | RFC-5322 `.eml`, `.mbox`, snapshots + strictly read-only Gmail REST API & IMAP (`EXAMINE` + `BODY.PEEK[]`) pollers | RFC threading, `email` claims, zero send/mutate capability, SecretVault credentials |
+
+**Live Read-Only Pollers (`--cred-id` from AES-256-GCM SecretVault):**
+All 4 live pollers (`discord-live`, `telegram-live`, `gmail-live`, `imap-live`) read credentials strictly from Nubstack's local AES-256-GCM `SecretVault` (never plaintext CLI tokens), enforce strict GET-only HTTP / read-only IMAP (`EXAMINE` + `UID FETCH BODY.PEEK[]`, never setting `\Seen`), redact secrets from all error messages, and maintain monotonic zero-duplicate cursors.
+
+```sh
+nubstack ingest --source discord-live --cred-id cred:discord-ro --channels 123456789012345678 --json
+nubstack ingest --source telegram-live --cred-id cred:telegram-ro --json
+nubstack ingest --source gmail-live --cred-id cred:gmail-ro --gmail-query "in:inbox" --json
+nubstack ingest --source imap-live --cred-id cred:imap-ro --imap-host imap.fastmail.com --mailbox INBOX --json
+```
 
 ---
 
@@ -204,22 +214,42 @@ pnpm cli file mirror --json
 
 ---
 
-## MIT E2EE Multi-Relay Sync (`@nubstack/sync`)
+## MIT E2EE Hybrid Post-Quantum Multi-Relay Sync (`@nubstack/sync`)
 
 Sync across Mac, Linux, Windows, Raspberry Pi, VPS, and Phone with zero plaintext ever touching a relay:
-- **Local `did:key` identity** (Ed25519 + X25519) and offline-verifiable, attenuated **UCAN** delegations.
-- **Immutable SHA-256 E2EE HLC Delta Capsules** (`X25519` ephemeral ECDH + HKDF-SHA256 + `AES-256-GCM`, Ed25519-signed).
+- **Local `did:key` identity + Hybrid Post-Quantum Keys:** Ed25519 + X25519 alongside **ML-KEM-768** + **ML-DSA-65** (`Envelope v2`), with AES-256-GCM sealed `node.json` identities at rest and offline-verifiable, attenuated **UCAN** delegations.
+- **Immutable SHA-256 E2EE HLC Delta Capsules:** **Envelope v2** hybrid post-quantum key encapsulation (`X25519` + `ML-KEM-768` + HKDF-SHA256 + `AES-256-GCM`, dual-signed with `Ed25519` + `ML-DSA-65`), backward-compatible with **Envelope v1** peers.
 - **100% MIT Pluggable Transports:**
   - `HttpBlindRelayTransport` + `startBlindRelayServer` (self-hosted LAN / Tailscale / VPS blind relay)
   - `S3BlindTransport` (zero-dependency AWS SigV4 for S3 / Cloudflare R2 / MinIO)
   - `BlossomTransport` (Nostr Blossom BUD-01/02 content-addressed relays)
-  - `TinyCloudSyncAdapter` (`packages/sync-tinycloud` / `@nubstack/sync-tinycloud` — optional MIT adapter & `nubstack-sync-tinycloud` CLI with zero EGPL runtime dependencies)
+  - `TinyCloudSyncAdapter` (`packages/sync-tinycloud` / `@nubstack/sync-tinycloud` — optional MIT adapter & `nubstack-sync-tinycloud` CLI implementing `TinyCloudBlobClient` with zero EGPL runtime dependencies)
 
 ```sh
-pnpm cli sync identity --json
-pnpm cli sync authorize-device --public-key '<peer-public-key-json>' --json
-pnpm cli sync seal --note-key checkpoint --note-value "Mac synced" --json
-pnpm cli sync sync-once --relay http://127.0.0.1:4190 --json
+nubstack sync identity --json
+nubstack sync authorize-device --public-key '<peer-public-key-json>' --json
+nubstack sync seal --note-key checkpoint --note-value "Mac synced" --json
+nubstack sync sync-once --relay http://127.0.0.1:4190 --json
+```
+
+---
+
+## MIT LAN HTTPS / TLS Helper (`nubstack tls` & `serve --tls`)
+
+Serve your local `/mcp`, `/console`, and blind relay over TLS with zero EGPL dependencies — using either a **Tailscale MagicDNS certificate** or a **local self-signed ECDSA P-256 SAN certificate** (automatic `0600` private key permissions):
+
+```sh
+# Generate a local LAN SAN cert (localhost, 127.0.0.1, ::1, local hostname + LAN IPv4s):
+nubstack tls self-signed --hosts nas.local --json
+
+# Or provision a CA-trusted Tailscale MagicDNS certificate:
+nubstack tls tailscale --json
+
+# Inspect certificate SANs, expiration, and 0600 private key permissions:
+nubstack tls status --json
+
+# Serve HTTPS /mcp + Live Console API (or auto-provision with --tls-self-signed):
+nubstack serve --tls --port 4180 --relay --watch
 ```
 
 ---
@@ -249,9 +279,9 @@ NUBSTACK_ISSUER=https://vault.example.com docker compose --profile node up -d
 
 See the full architecture and phased plan in **[ROADMAP.md](ROADMAP.md)**:
 - **Phase 2.0 — One-Daemon Autopilot & OS Installer (Shipped!):** `nubstack serve --relay --watch` runs live local ingestion, automatic E2EE HLC delta sync, and runner ticks in one process ([Issue #1](https://github.com/NubsCarson/nubstack/issues/1)), plus `nubstack daemon install / uninstall / status` for macOS LaunchAgent & Linux `systemd --user` (`NoNewPrivileges=yes`, `UMask=0077`).
-- **Phase 2.1 — Zero-API Universal Agent Capture (Shipped!):** Audited `vault_ingest_items` MCP tool lets desktop agents with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index apps you're already signed into (Gmail, Discord DMs, Slack, X, Notes) with zero API keys or manual exports. VPS nodes stay focused on server-native CLI sessions, repos, blind E2EE relay, and always-on HTTPS `/mcp` (headless API pollers deferred in [Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
+- **Phase 2.1 — Universal Agent Capture & Read-Only Live Pollers (Shipped!):** Audited `vault_ingest_items` MCP tool lets desktop agents with computer-use ([`amontlabs/lcu`](https://github.com/amontlabs/lcu)) or browser-use (`chrome-devtools`) index signed-in apps with zero API keys, **plus** strictly read-only live pollers (`discord-live`, `telegram-live`, `gmail-live`, `imap-live`) backed by Nubstack's AES-256-GCM `SecretVault` for headless VPS/Pi nodes ([Issue #2](https://github.com/NubsCarson/nubstack/issues/2)).
 - **Phase 2.2 — Frictionless Distribution & Offline Intelligence (Shipped!):** Standalone [`@nubstack/cli`](https://www.npmjs.com/package/@nubstack/cli) published on npm (`npx @nubstack/cli`, `pnpm pack:npm`, `.github/workflows/release.yml`) + zero-key local Ollama embeddings (`OLLAMA_HOST` / `EMBEDDING_PROVIDER=ollama`) + hardened Docker relay/VPS setup.
-- **Phase 2.3 — Zero-Config Remote HTTPS & Full Blob Mesh:** `nubstack tunnel` 1-command HTTPS wrapper for ChatGPT/Claude Mobile MCP, full E2EE photo/file blob replication, optional `@nubstack/sync-tinycloud` adapter & CLI (`packages/sync-tinycloud`, MIT with zero EGPL in core — shipped in workspace), and live The Network webhook ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
+- **Phase 2.3 — Zero-Config LAN/Remote HTTPS, PQ Envelope v2 & TinyCloud Adapter (Shipped in Workspace!):** Zero-EGPL MIT LAN HTTPS helper (`nubstack tls <status|self-signed|tailscale>` & `serve --tls` with `0600` keys), hybrid post-quantum Envelope v2 sync (`ML-KEM-768` + `ML-DSA-65`) with AES-256-GCM sealed `node.json` identities, and optional `@nubstack/sync-tinycloud` adapter & CLI (`packages/sync-tinycloud`, MIT with zero EGPL in core) ([Issue #3](https://github.com/NubsCarson/nubstack/issues/3)).
 - **Phase 2.4 — Native Mobile Companion (iOS/Android):** Encrypted Camera Roll backup (Immich-style), 1-tap Share Sheet from any app, voice-memo Whisper transcription, Face ID `Paranoid` / Kill Switch approvals, and offline pocket search.
 - **v3 — Universal Cross-Platform Personal Data Fabric ([ROADMAP.md](ROADMAP.md#v3-architecture--universal-personal-data-fabric-clean-cross-platform-plugin-first)):** Moving beyond Mac-specific and computer-use hacks to a clean, sandboxed **Connector Plugin SDK** (`nubstack plugin add`), **Browser Companion Extension** (cross-platform history, bookmarks, web AI chats), protocol-native connectors (**Slack, WhatsApp, Signal, Matrix/Beeper, IMAP/JMAP, CalDAV/CardDAV, Notion, Linear, GitHub**, opt-in computer/terminal/meeting history, health/photos), first-class **Mobile Companion**, and per-device **CRDT + Blob Sync Profiles** across every OS.
 
@@ -265,10 +295,11 @@ Every CLI subcommand supports `--json` and `--help`:
 pnpm cli --help
 pnpm cli init [--data-dir <dir>] [--posture <OpenVault|Compartments|Paranoid>] [--json]
 pnpm cli status [--package <name|path>] [--data-dir <dir>] [--json]
-pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--smoke] [--json]
+pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--tls] [--tls-cert <path>] [--tls-key <path>] [--tls-self-signed] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--smoke] [--json]
 pnpm cli daemon <install|uninstall|status> [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--sync-relay <url>] [--runner <id>] [--dry-run] [--json]
+pnpm cli tls <status|self-signed|tailscale> [--data-dir <dir>] [--hosts <csv>] [--ips <csv>] [--days <n>] [--domain <fqdn>] [--cert <path>] [--key <path>] [--force] [--json]
 pnpm cli mcp [--data-dir <dir>] [--grant <id>] [--actor <name>] [--human-confirmed] [--describe] [--json]
-pnpm cli ingest --source <files|antigravity|codex|claude-code|imessage|discord|telegram|email|all> [--path <path>] [--json]
+pnpm cli ingest --source <files|antigravity|codex|claude-code|imessage|discord|telegram|email|discord-live|telegram-live|gmail-live|imap-live|all> [--path <path>] [--cred-id <id>] [--channels <csv>] [--imap-host <host>] [--json]
 pnpm cli search <query> [--space <csv>] [--source <csv>] [--kind <csv>] [--person <id>] [--grant <id>] [--human-confirmed] [--json]
 pnpm cli person <list|add|link|merge|timeline> [--id <id>] [--name <name>] [--namespace <ns>] [--handle <h>] [--from <id>] [--to <id>] [--json]
 pnpm cli file <put|get|list|mirror|pin> [--path <file>] [--sha256 <hash>] [--title <t>] [--decision <d>] [--json]
@@ -293,11 +324,11 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 | `spec/` | Formal Specs | Quint + Dafny specs (313/313 proved) for `vault`, `policy`, `projection`, `dispatch`, `sync`, `core`, `console` |
 | `packages/core` | `@nubstack/core` | Generated Effect 4 / [VibeLang](https://vibelang.sh) state machines, shared pure helpers & guards |
 | `packages/storage` | `@nubstack/storage` | Node 26 `node:sqlite` concurrent WAL/FTS5/vectors (OpenAI + Ollama), SHA-256 blobs, AES-256-GCM secret vault, Markdown mirror |
-| `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors with $O(1)$-RAM streaming JSONL, monotonic cursors & OKF manifests |
-| `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + E2EE HLC capsules + HTTP/S3/Blossom/TinyCloud transports |
+| `packages/connectors` | `@nubstack/connectors` | 8 strictly read-only source connectors + 4 SecretVault-backed live read-only pollers (`discord-live`, `telegram-live`, `gmail-live`, `imap-live`) with $O(1)$-RAM streaming JSONL, monotonic cursors & OKF manifests |
+| `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + Envelope v1/v2 hybrid PQ (`ML-KEM-768` + `ML-DSA-65`) HLC capsules + sealed `node.json` identities + HTTP/S3/Blossom/TinyCloud transports |
 | `packages/sync-tinycloud` | `@nubstack/sync-tinycloud` | Optional MIT TinyCloud KV adapter & `nubstack-sync-tinycloud` CLI implementing `TinyCloudBlobClient` (zero EGPL runtime deps; optional `@tinycloud/node-sdk` peer) |
-| `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP MCP server, 14 Ajv-validated tools, local runner daemon |
-| `packages/cli` | `@nubstack/cli` | 16 typed CLI subcommands (`npx @nubstack/cli <cmd> --json`), OS daemon installer, npm bundler & live Console FTS5 API |
+| `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP/HTTPS MCP server, 14 Ajv-validated tools, local runner daemon |
+| `packages/cli` | `@nubstack/cli` | 17 typed CLI subcommands (`npx @nubstack/cli <cmd> --json`), MIT LAN TLS helper (`tls` / `serve --tls`), OS daemon installer, npm bundler & live Console FTS5 API |
 | `packages/eliza-bridge` | `@elizaos/plugin-nubstack` | Thin ElizaOS v4 Memory/File provider & Actions bridge |
 | `apps/console` | `@nubstack/console` | Clean `nubstack.dev` skill launcher + hidden live `/console` Security Airgap, FTS5 Search, File Drop, People Graph, Dispatch & Projection UI |
 | `skills/nubstack/SKILL.md` | Agent Skill | Canonical zero-touch skill served at `/SKILL.md` and `/.well-known/agent-skills/nubstack/SKILL.md` |

@@ -1,7 +1,7 @@
 // spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/projection/index.md, "Story: Require exact hash human approval before single external dispatch"; spec/dispatch/index.md, "Story: Enforce posture-gated enqueue, idempotent dispatch, and single-execution claims"; spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays"
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -10,7 +10,17 @@ import { openVaultStore } from "@nubstack/storage";
 import { createBlindRelayHandler, generateDeviceIdentity, issueUcan, startBlindRelayServer } from "@nubstack/sync";
 import { Effect } from "effect";
 import { describe, expect, test } from "vitest";
-import { commands, createLiveConsoleApiHandler, defineCommand, runCli, type CliIo, type LiveConsoleSnapshot } from "../src/index.ts";
+import {
+  buildOpenSslSanConfig,
+  commands,
+  createLiveConsoleApiHandler,
+  defineCommand,
+  generateSelfSignedLanCert,
+  provisionTailscaleCert,
+  runCli,
+  type CliIo,
+  type LiveConsoleSnapshot,
+} from "../src/index.ts";
 
 const templateRoot = path.resolve(import.meta.dirname, "../../..");
 const mainPath = path.resolve(import.meta.dirname, "../src/main.ts");
@@ -64,7 +74,7 @@ async function runJson(argv: readonly string[]): Promise<{ readonly code: number
 }
 
 describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', () => {
-  test('lists all 16 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
+  test('lists all 17 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
     const human = createRecorder();
     expect(await runCli({ argv: ["--help"], commands, rootDir: templateRoot, cwd: templateRoot, io: human.io })).toBe(0);
     expect(human.out()).toContain("Usage: nubstack <command> [options]");
@@ -72,6 +82,7 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
     expect(human.out()).toContain("init");
     expect(human.out()).toContain("dispatch");
     expect(human.out()).toContain("daemon");
+    expect(human.out()).toContain("tls");
 
     const structured = await runJson(["help"]);
     expect(structured.code).toBe(0);
@@ -94,6 +105,7 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       "sync",
       "audit",
       "daemon",
+      "tls",
     ]);
 
     const single = await runJson(["status", "--help"]);
@@ -958,6 +970,369 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
         }
       }
     } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('provisions local self-signed SAN and Tailscale TLS certs with 0600 keys and serves HTTPS via serve --tls --smoke (spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/sync/index.md, "Story: Stage, seal, and replicate encrypted HLC capsules over blind relays")', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-tls-test-"));
+    const vaultDir = path.join(tmpRoot, "vault");
+    try {
+      expect((await runJson(["init", "--data-dir", vaultDir, "--posture", "Compartments"])).code).toBe(0);
+
+      const initialStatus = await runJson(["tls", "status", "--data-dir", vaultDir]);
+      expect(initialStatus.code).toBe(0);
+      expect((initialStatus.json.data as { readonly certExists: boolean }).certExists).toBe(false);
+
+      const missingTlsServe = await runJson(["serve", "--tls", "--port", "0", "--smoke", "--data-dir", vaultDir]);
+      expect(missingTlsServe.code).toBe(2);
+      expect(missingTlsServe.json.ok).toBe(false);
+
+      expect(() =>
+        buildOpenSslSanConfig({
+          commonName: "bad\nhost",
+          dnsNames: ["localhost"],
+          ipAddresses: ["127.0.0.1"],
+        }),
+      ).toThrow();
+
+      const badDays = await runJson(["tls", "self-signed", "--days", "9999", "--data-dir", vaultDir]);
+      expect(badDays.code).toBe(2);
+
+      const genRes = await runJson([
+        "tls",
+        "self-signed",
+        "--hosts",
+        "nas.local,mac-studio.lan",
+        "--ips",
+        "10.0.0.5",
+        "--days",
+        "90",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(genRes.code).toBe(0);
+      const genData = genRes.json.data as {
+        readonly certPath: string;
+        readonly keyPath: string;
+        readonly keyModeOctal: string;
+        readonly keyPermissionsSecure: boolean;
+        readonly subjectAltName: string;
+        readonly selfSigned: boolean;
+        readonly instructions: readonly string[];
+      };
+      expect(fs.existsSync(genData.certPath)).toBe(true);
+      expect(fs.existsSync(genData.keyPath)).toBe(true);
+      expect(fs.statSync(genData.keyPath).mode & 0o777).toBe(0o600);
+      expect(genData.keyModeOctal).toBe("0600");
+      expect(genData.keyPermissionsSecure).toBe(true);
+      expect(genData.selfSigned).toBe(true);
+      expect(genData.subjectAltName).toContain("DNS:localhost");
+      expect(genData.subjectAltName).toContain("DNS:nas.local");
+      expect(genData.subjectAltName).toContain("IP Address:127.0.0.1");
+      expect(genData.subjectAltName).toContain("IP Address:10.0.0.5");
+      expect(genData.instructions.length).toBeGreaterThanOrEqual(3);
+
+      const refuseOverwrite = await runJson(["tls", "self-signed", "--data-dir", vaultDir]);
+      expect(refuseOverwrite.code).toBe(1);
+
+      fs.chmodSync(genData.keyPath, 0o644);
+      const insecureStatus = await runJson(["tls", "status", "--data-dir", vaultDir]);
+      expect(insecureStatus.code).toBe(0);
+      expect((insecureStatus.json.data as { readonly keyPermissionsSecure: boolean }).keyPermissionsSecure).toBe(false);
+      expect((insecureStatus.json.data as { readonly warnings: readonly string[] }).warnings.length).toBeGreaterThanOrEqual(1);
+
+      const forceOverwrite = await runJson(["tls", "self-signed", "--force", "--data-dir", vaultDir]);
+      expect(forceOverwrite.code).toBe(0);
+      expect(fs.statSync(genData.keyPath).mode & 0o777).toBe(0o600);
+
+      const httpsSmoke = await runJson(["serve", "--tls", "--port", "0", "--smoke", "--data-dir", vaultDir]);
+      expect(httpsSmoke.code).toBe(0);
+      const smokeData = httpsSmoke.json.data as {
+        readonly url: string;
+        readonly tlsEnabled: boolean;
+        readonly skillServed: boolean;
+        readonly oauthDiscoveryServed: boolean;
+        readonly consoleSnapshotLive: boolean;
+      };
+      expect(smokeData.url.startsWith("https://127.0.0.1:")).toBe(true);
+      expect(smokeData.tlsEnabled).toBe(true);
+      expect(smokeData.skillServed).toBe(true);
+      expect(smokeData.oauthDiscoveryServed).toBe(true);
+      expect(smokeData.consoleSnapshotLive).toBe(true);
+
+      const autoTlsVault = path.join(tmpRoot, "vault-auto-tls");
+      expect((await runJson(["init", "--data-dir", autoTlsVault])).code).toBe(0);
+      const autoTlsSmoke = await runJson(["serve", "--tls-self-signed", "--port", "0", "--smoke", "--data-dir", autoTlsVault]);
+      expect(autoTlsSmoke.code).toBe(0);
+      expect(String((autoTlsSmoke.json.data as { readonly url: string }).url).startsWith("https://")).toBe(true);
+      expect(fs.statSync(path.join(autoTlsVault, "tls/server.key")).mode & 0o777).toBe(0o600);
+
+      const tsVault = path.join(tmpRoot, "vault-tailscale");
+      const tsCalls: Array<{ readonly bin: string; readonly args: readonly string[] }> = [];
+      const tsResult = provisionTailscaleCert({
+        dataDir: tsVault,
+        execCmd: (bin, args) => {
+          tsCalls.push({ bin, args });
+          if (args[0] === "status") {
+            return JSON.stringify({ Self: { DNSName: "mac-studio.tail1234.ts.net." } });
+          }
+          const certOut = args[args.indexOf("--cert-file") + 1] ?? "";
+          const keyOut = args[args.indexOf("--key-file") + 1] ?? "";
+          generateSelfSignedLanCert({
+            dataDir: path.join(tmpRoot, "ts-gen"),
+            certPath: certOut,
+            keyPath: keyOut,
+            hosts: ["mac-studio.tail1234.ts.net"],
+            force: true,
+          });
+          fs.chmodSync(keyOut, 0o644);
+          return "";
+        },
+      });
+      expect(tsResult.domain).toBe("mac-studio.tail1234.ts.net");
+      expect(tsResult.keyPermissionsSecure).toBe(true);
+      expect(fs.statSync(tsResult.keyPath).mode & 0o777).toBe(0o600);
+      expect(tsCalls.map((c) => c.args[0])).toEqual(["status", "cert"]);
+
+      const missingTsBin = await runJson([
+        "tls",
+        "tailscale",
+        "--tailscale-bin",
+        "/nonexistent/tailscale-binary",
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(missingTsBin.code).toBe(1);
+      expect(String(missingTsBin.json.error)).toContain("nubstack tls self-signed");
+    } finally {
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('runs SecretVault-backed live read-only Discord, Telegram, and Gmail pollers via CLI ingest with zero duplicates and FTS5 indexing (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors"; spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures")', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-live-pollers-cli-"));
+    const vaultDir = path.join(tmpRoot, "vault");
+    const observedRequests: Array<{ readonly method: string; readonly url: string; readonly auth: string }> = [];
+
+    const mockApi = http.createServer((req: IncomingMessage, res: ServerResponse) => {
+      const method = (req.method ?? "GET").toUpperCase();
+      const rawUrl = req.url ?? "/";
+      observedRequests.push({
+        method,
+        url: rawUrl,
+        auth: String(req.headers.authorization ?? ""),
+      });
+      const parsed = new URL(rawUrl, "http://127.0.0.1");
+      if (parsed.pathname === "/api/v10/channels/555666777888999000/messages") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify([
+            {
+              id: "1445000000000000001",
+              channel_id: "555666777888999000",
+              content: "Discord live SecretVault test message about quantum-safe sync",
+              timestamp: "2026-12-01T18:00:00.000Z",
+              author: { id: "u1", username: "shaw", global_name: "Shaw" },
+            },
+          ]),
+        );
+        return;
+      }
+      if (parsed.pathname === "/bot999:AES_GCM_TG_SECRET/getUpdates") {
+        const offset = Number(parsed.searchParams.get("offset") ?? "0");
+        const updates = [
+          {
+            update_id: 901,
+            message: {
+              message_id: 41,
+              date: 1764612000,
+              chat: { id: 700, title: "Ops" },
+              from: { id: 7, username: "alice", first_name: "Alice" },
+              text: "Telegram live SecretVault check for LAN HTTPS",
+            },
+          },
+        ].filter((u) => u.update_id >= offset);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true, result: updates }));
+        return;
+      }
+      if (parsed.pathname === "/gmail/v1/users/me/messages") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ messages: [{ id: "gmail-cli-1", threadId: "th-cli-1" }] }));
+        return;
+      }
+      if (parsed.pathname === "/gmail/v1/users/me/messages/gmail-cli-1") {
+        const eml = [
+          "From: Bob <bob@example.com>",
+          "To: nubs@example.com",
+          "Subject: Gmail Live SecretVault Email",
+          "Message-ID: <gmail-cli-1@example.com>",
+          "Date: Tue, 01 Dec 2026 18:10:00 +0000",
+          "",
+          "Gmail live SecretVault encrypted credential test body.",
+        ].join("\r\n");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            id: "gmail-cli-1",
+            threadId: "th-cli-1",
+            internalDate: "1764612600000",
+            raw: Buffer.from(eml, "utf8").toString("base64url"),
+          }),
+        );
+        return;
+      }
+      res.writeHead(404, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: "not_found" }));
+    });
+
+    await new Promise<void>((resolve, reject) => {
+      mockApi.once("error", reject);
+      mockApi.listen(0, "127.0.0.1", () => {
+        mockApi.off("error", reject);
+        resolve();
+      });
+    });
+
+    try {
+      const addr = mockApi.address();
+      const port = typeof addr === "object" && addr !== null ? addr.port : 0;
+      const baseUrl = `http://127.0.0.1:${String(port)}`;
+
+      expect((await runJson(["init", "--data-dir", vaultDir, "--posture", "Compartments"])).code).toBe(0);
+      expect((await runJson(["posture", "configure-key", "--key-id", "mk-live-comms", "--data-dir", vaultDir])).code).toBe(0);
+
+      const masterKeyHex = fs.readFileSync(path.join(vaultDir, ".master.key"), "utf8").trim();
+      const store = await Effect.runPromise(openVaultStore({ dataDir: vaultDir, masterKeyHex }));
+      try {
+        await Effect.runPromise(
+          store.storeSecret({
+            credId: "cred:discord-ro",
+            label: "Discord Read-Only Bot",
+            secretValue: "AES_GCM_DISCORD_SECRET",
+          }),
+        );
+        await Effect.runPromise(
+          store.storeSecret({
+            credId: "cred:telegram-ro",
+            label: "Telegram Read-Only Bot",
+            secretValue: "999:AES_GCM_TG_SECRET",
+          }),
+        );
+        await Effect.runPromise(
+          store.storeSecret({
+            credId: "cred:gmail-ro",
+            label: "Gmail Read-Only OAuth",
+            secretValue: JSON.stringify({ accessToken: "AES_GCM_GMAIL_TOKEN" }),
+          }),
+        );
+      } finally {
+        await Effect.runPromise(store.close());
+      }
+
+      const missingCredRes = await runJson(["ingest", "--source", "discord-live", "--data-dir", vaultDir]);
+      expect(missingCredRes.code).toBe(2);
+
+      const discordRun1 = await runJson([
+        "ingest",
+        "--source",
+        "discord-live",
+        "--cred-id",
+        "cred:discord-ro",
+        "--channels",
+        "555666777888999000",
+        "--api-base-url",
+        baseUrl,
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(discordRun1.code).toBe(0);
+      expect((discordRun1.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(1);
+
+      const discordRun2 = await runJson([
+        "ingest",
+        "--source",
+        "discord-live",
+        "--cred-id",
+        "cred:discord-ro",
+        "--channels",
+        "555666777888999000",
+        "--api-base-url",
+        baseUrl,
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(discordRun2.code).toBe(0);
+      expect((discordRun2.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(0);
+
+      const tgRun1 = await runJson([
+        "ingest",
+        "--source",
+        "telegram-live",
+        "--cred-id",
+        "cred:telegram-ro",
+        "--api-base-url",
+        baseUrl,
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(tgRun1.code).toBe(0);
+      expect((tgRun1.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(1);
+
+      const tgRun2 = await runJson([
+        "ingest",
+        "--source",
+        "telegram-live",
+        "--cred-id",
+        "cred:telegram-ro",
+        "--api-base-url",
+        baseUrl,
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(tgRun2.code).toBe(0);
+      expect((tgRun2.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(0);
+
+      const gmailRun1 = await runJson([
+        "ingest",
+        "--source",
+        "gmail-live",
+        "--cred-id",
+        "cred:gmail-ro",
+        "--api-base-url",
+        baseUrl,
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(gmailRun1.code).toBe(0);
+      expect((gmailRun1.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(1);
+
+      const gmailRun2 = await runJson([
+        "ingest",
+        "--source",
+        "gmail-live",
+        "--cred-id",
+        "cred:gmail-ro",
+        "--api-base-url",
+        baseUrl,
+        "--data-dir",
+        vaultDir,
+      ]);
+      expect(gmailRun2.code).toBe(0);
+      expect((gmailRun2.json.data as { readonly totalItemsIngested: number }).totalItemsIngested).toBe(0);
+
+      expect(observedRequests.every((r) => r.method === "GET")).toBe(true);
+      expect(observedRequests.some((r) => r.auth === "Bot AES_GCM_DISCORD_SECRET")).toBe(true);
+      expect(observedRequests.some((r) => r.auth === "Bearer AES_GCM_GMAIL_TOKEN")).toBe(true);
+
+      const ftsSearch = await runJson(["search", "SecretVault", "--data-dir", vaultDir]);
+      expect(ftsSearch.code).toBe(0);
+      expect((ftsSearch.json.data as { readonly totalReturned: number }).totalReturned).toBe(3);
+    } finally {
+      await new Promise<void>((resolve) => {
+        mockApi.close(() => resolve());
+      });
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });
