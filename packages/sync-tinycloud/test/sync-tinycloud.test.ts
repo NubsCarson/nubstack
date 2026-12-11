@@ -1527,10 +1527,33 @@ describe('@nubstack/sync integration over TinyCloud CLI and structural SDK adapt
       expect(macSnapshot.identities.length).toBe(1);
       expect(macSnapshot.notes[0]?.value).toBe("v2-from-vps");
 
-      const openedByStandalone = openDeltaCapsule(vpsId, cap1.envelope, {
+      expect(cap1.envelope.version).toBe(2);
+
+      const syncV1Envelope = await Effect.runPromise(
+        sealSyncDeltaCapsule(
+          macId,
+          [toSyncPublicDeviceKey(vpsId)],
+          {
+            vaultId: "vault:tinycloud-cli-mesh",
+            authorDid: macId.did,
+            hlc: { wallTime: 1_700_100_008_000, logical: 1 },
+            operations: [{ op: "note", key: "interop-v1", value: "sync-to-standalone" }],
+          },
+          { version: 1 },
+        ),
+      );
+      if (syncV1Envelope.version !== 1) {
+        throw new Error(`Expected Envelope v1 for classical wire interop, got v${String(syncV1Envelope.version)}`);
+      }
+      const openedByStandalone = openDeltaCapsule(vpsId, syncV1Envelope, {
         authorizedDids: [macId.did],
       });
       expect(openedByStandalone.vaultId).toBe("vault:tinycloud-cli-mesh");
+      expect(openedByStandalone.operations[0]).toEqual({
+        op: "note",
+        key: "interop-v1",
+        value: "sync-to-standalone",
+      });
 
       const sealedByStandalone = sealDeltaCapsule(macId, [toPublicDeviceKey(vpsId)], {
         vaultId: "vault:wire-interop",
