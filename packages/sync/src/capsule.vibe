@@ -7,11 +7,16 @@ import {
   type PublicDeviceKey,
   aesGcmOpenNode,
   aesGcmSealNode,
+  hasPqcDeviceKeys,
   randomBytesNode,
   signDidBytes,
+  signMlDsa65Bytes,
   toPublicDeviceKey,
+  unwrapKeyForHybridRecipient,
   unwrapKeyForX25519Recipient,
   verifyDidSignature,
+  verifyMlDsa65Signature,
+  wrapKeyForHybridRecipient,
   wrapKeyForX25519Recipient,
 } from "./identity.vibe"
 
@@ -60,7 +65,7 @@ export interface CapsulePlaintext {
   readonly operations: readonly DeltaOperation[]
 }
 
-export interface RecipientKeyWrap {
+export interface RecipientKeyWrapV1 {
   readonly recipientDid: string
   readonly ephemeralX25519PublicHex: string
   readonly ivHex: string
@@ -68,7 +73,18 @@ export interface RecipientKeyWrap {
   readonly wrappedKeyB64: string
 }
 
-export interface SealedCapsuleEnvelope {
+export interface RecipientKeyWrapV2 {
+  readonly recipientDid: string
+  readonly ephemeralX25519PublicHex: string
+  readonly mlKem768CiphertextB64: string
+  readonly ivHex: string
+  readonly tagHex: string
+  readonly wrappedKeyB64: string
+}
+
+export type RecipientKeyWrap = RecipientKeyWrapV1 | RecipientKeyWrapV2
+
+export interface SealedCapsuleEnvelopeV1 {
   readonly version: 1
   readonly sha256: string
   readonly authorDid: string
@@ -76,13 +92,59 @@ export interface SealedCapsuleEnvelope {
   readonly ivHex: string
   readonly ciphertextTag: string
   readonly ciphertextB64: string
-  readonly recipients: readonly RecipientKeyWrap[]
+  readonly recipients: readonly RecipientKeyWrapV1[]
   readonly signatureB64Url: string
+}
+
+export interface SealedCapsuleEnvelopeV2 {
+  readonly version: 2
+  readonly sha256: string
+  readonly authorDid: string
+  readonly authorMlDsa65PublicKeyB64: string
+  readonly hlc: HlcStamp
+  readonly ivHex: string
+  readonly ciphertextTag: string
+  readonly ciphertextB64: string
+  readonly recipients: readonly RecipientKeyWrapV2[]
+  readonly signatureB64Url: string
+  readonly mlDsa65SignatureB64Url: string
+}
+
+export type SealedCapsuleEnvelope = SealedCapsuleEnvelopeV1 | SealedCapsuleEnvelopeV2
+
+export interface SealCapsuleOptions {
+  readonly version?: 1 | 2
 }
 
 export interface OpenCapsuleOptions {
   readonly authorizedDids?: readonly string[]
+  readonly authorizedPeers?: readonly PublicDeviceKey[]
+  readonly trustedAuthorMlDsa65Keys?: Readonly<Record<string, string>>
+  readonly requirePqc?: boolean
 }
+
+type UnsignedCapsuleEnvelopeV1 = {
+  readonly version: 1
+  readonly authorDid: string
+  readonly hlc: HlcStamp
+  readonly ivHex: string
+  readonly ciphertextTag: string
+  readonly ciphertextB64: string
+  readonly recipients: readonly RecipientKeyWrapV1[]
+}
+
+type UnsignedCapsuleEnvelopeV2 = {
+  readonly version: 2
+  readonly authorDid: string
+  readonly authorMlDsa65PublicKeyB64: string
+  readonly hlc: HlcStamp
+  readonly ivHex: string
+  readonly ciphertextTag: string
+  readonly ciphertextB64: string
+  readonly recipients: readonly RecipientKeyWrapV2[]
+}
+
+type UnsignedCapsuleEnvelope = UnsignedCapsuleEnvelopeV1 | UnsignedCapsuleEnvelopeV2
 
 export function advanceHlc(current: HlcStamp, nowMs: number): HlcStamp {
   const wall = Math.max(1, Math.floor(nowMs))
@@ -92,15 +154,26 @@ export function advanceHlc(current: HlcStamp, nowMs: number): HlcStamp {
   return { wallTime: current.wallTime, logical: current.logical + 1 }
 }
 
-function canonicalEnvelopeDigestInput(envelope: {
-  readonly version: 1
-  readonly authorDid: string
-  readonly hlc: HlcStamp
-  readonly ivHex: string
-  readonly ciphertextTag: string
-  readonly ciphertextB64: string
-  readonly recipients: readonly RecipientKeyWrap[]
-}): string {
+function canonicalEnvelopeDigestInput(envelope: UnsignedCapsuleEnvelope): string {
+  if (envelope.version === 2) {
+    const sortedRecipients = [...envelope.recipients]
+      .sort((a, b) => (a.recipientDid < b.recipientDid ? -1 : a.recipientDid > b.recipientDid ? 1 : 0))
+      .map(
+        (r) =>
+          `${r.recipientDid}:${r.ephemeralX25519PublicHex}:${r.mlKem768CiphertextB64}:${r.ivHex}:${r.tagHex}:${r.wrappedKeyB64}`,
+      )
+      .join("|")
+    return [
+      String(envelope.version),
+      envelope.authorDid,
+      envelope.authorMlDsa65PublicKeyB64,
+      `${envelope.hlc.wallTime}:${envelope.hlc.logical}`,
+      envelope.ivHex,
+      envelope.ciphertextTag,
+      envelope.ciphertextB64,
+      sortedRecipients,
+    ].join("\n")
+  }
   const sortedRecipients = [...envelope.recipients]
     .sort((a, b) => (a.recipientDid < b.recipientDid ? -1 : a.recipientDid > b.recipientDid ? 1 : 0))
     .map((r) => `${r.recipientDid}:${r.ephemeralX25519PublicHex}:${r.ivHex}:${r.tagHex}:${r.wrappedKeyB64}`)
@@ -116,15 +189,7 @@ function canonicalEnvelopeDigestInput(envelope: {
   ].join("\n")
 }
 
-export function computeEnvelopeSha256(envelope: {
-  readonly version: 1
-  readonly authorDid: string
-  readonly hlc: HlcStamp
-  readonly ivHex: string
-  readonly ciphertextTag: string
-  readonly ciphertextB64: string
-  readonly recipients: readonly RecipientKeyWrap[]
-}): string {
+export function computeEnvelopeSha256(envelope: UnsignedCapsuleEnvelope): string {
   return sha256Hex(canonicalEnvelopeDigestInput(envelope))
 }
 
@@ -133,8 +198,9 @@ export effect function parseSealedCapsuleEnvelope(raw: unknown): SealedCapsuleEn
     throw new CapsuleError({ reason: "malformed", detail: "Envelope must be an object" })
   }
   const obj = raw as Record<string, unknown>
-  if (obj["version"] !== 1) {
-    throw new CapsuleError({ reason: "unsupported_version", detail: "Envelope version must be 1" })
+  const version = obj["version"]
+  if (version !== 1 && version !== 2) {
+    throw new CapsuleError({ reason: "unsupported_version", detail: "Envelope version must be 1 or 2" })
   }
   const sha256 = typeof obj["sha256"] === "string" ? obj["sha256"] : ""
   const authorDid = typeof obj["authorDid"] === "string" ? obj["authorDid"] : ""
@@ -158,12 +224,67 @@ export effect function parseSealedCapsuleEnvelope(raw: unknown): SealedCapsuleEn
     throw new CapsuleError({ reason: "malformed", detail: "Missing required sealed capsule fields" })
   }
   const hlcObj = rawHlc as Record<string, unknown>
-  const wallTime = typeof hlcObj["wallTime"] === "number" && Number.isSafeInteger(hlcObj["wallTime"]) ? hlcObj["wallTime"] : 0
-  const logical = typeof hlcObj["logical"] === "number" && Number.isSafeInteger(hlcObj["logical"]) ? hlcObj["logical"] : -1
+  const wallTime =
+    typeof hlcObj["wallTime"] === "number" && Number.isSafeInteger(hlcObj["wallTime"]) ? hlcObj["wallTime"] : 0
+  const logical =
+    typeof hlcObj["logical"] === "number" && Number.isSafeInteger(hlcObj["logical"]) ? hlcObj["logical"] : -1
   if (wallTime <= 0 || logical < 0) {
     throw new CapsuleError({ reason: "malformed", detail: "Invalid HLC stamp in sealed capsule" })
   }
-  const recipients: RecipientKeyWrap[] = []
+
+  if (version === 2) {
+    const authorMlDsa65PublicKeyB64 =
+      typeof obj["authorMlDsa65PublicKeyB64"] === "string" ? obj["authorMlDsa65PublicKeyB64"] : ""
+    const mlDsa65SignatureB64Url =
+      typeof obj["mlDsa65SignatureB64Url"] === "string" ? obj["mlDsa65SignatureB64Url"] : ""
+    if (authorMlDsa65PublicKeyB64 === "" || mlDsa65SignatureB64Url === "") {
+      throw new CapsuleError({
+        reason: "malformed",
+        detail: "Missing required ML-DSA-65 fields in v2 sealed capsule",
+      })
+    }
+    const recipientsV2: RecipientKeyWrapV2[] = []
+    for (const item of rawRecipients) {
+      if (typeof item !== "object" || item === null) {
+        throw new CapsuleError({ reason: "malformed", detail: "Invalid v2 recipient wrap entry" })
+      }
+      const r = item as Record<string, unknown>
+      if (
+        typeof r["recipientDid"] !== "string" ||
+        typeof r["ephemeralX25519PublicHex"] !== "string" ||
+        typeof r["mlKem768CiphertextB64"] !== "string" ||
+        r["mlKem768CiphertextB64"] === "" ||
+        typeof r["ivHex"] !== "string" ||
+        typeof r["tagHex"] !== "string" ||
+        typeof r["wrappedKeyB64"] !== "string"
+      ) {
+        throw new CapsuleError({ reason: "malformed", detail: "Incomplete v2 hybrid recipient key wrap" })
+      }
+      recipientsV2.push({
+        recipientDid: r["recipientDid"],
+        ephemeralX25519PublicHex: r["ephemeralX25519PublicHex"],
+        mlKem768CiphertextB64: r["mlKem768CiphertextB64"],
+        ivHex: r["ivHex"],
+        tagHex: r["tagHex"],
+        wrappedKeyB64: r["wrappedKeyB64"],
+      })
+    }
+    return {
+      version: 2,
+      sha256,
+      authorDid,
+      authorMlDsa65PublicKeyB64,
+      hlc: { wallTime, logical },
+      ivHex,
+      ciphertextTag,
+      ciphertextB64,
+      recipients: recipientsV2,
+      signatureB64Url,
+      mlDsa65SignatureB64Url,
+    }
+  }
+
+  const recipientsV1: RecipientKeyWrapV1[] = []
   for (const item of rawRecipients) {
     if (typeof item !== "object" || item === null) {
       throw new CapsuleError({ reason: "malformed", detail: "Invalid recipient wrap entry" })
@@ -178,7 +299,7 @@ export effect function parseSealedCapsuleEnvelope(raw: unknown): SealedCapsuleEn
     ) {
       throw new CapsuleError({ reason: "malformed", detail: "Incomplete recipient key wrap" })
     }
-    recipients.push({
+    recipientsV1.push({
       recipientDid: r["recipientDid"],
       ephemeralX25519PublicHex: r["ephemeralX25519PublicHex"],
       ivHex: r["ivHex"],
@@ -194,7 +315,7 @@ export effect function parseSealedCapsuleEnvelope(raw: unknown): SealedCapsuleEn
     ivHex,
     ciphertextTag,
     ciphertextB64,
-    recipients,
+    recipients: recipientsV1,
     signatureB64Url,
   }
 }
@@ -203,6 +324,7 @@ export effect function sealDeltaCapsule(
   author: DeviceKeypair,
   recipients: readonly PublicDeviceKey[],
   plaintext: CapsulePlaintext,
+  options?: SealCapsuleOptions,
 ): SealedCapsuleEnvelope!(CryptoError | CapsuleError) {
   if (plaintext.authorDid !== author.did) {
     throw new CapsuleError({
@@ -215,8 +337,26 @@ export effect function sealDeltaCapsule(
   for (const peer of recipients) {
     uniqueRecipients.set(peer.did, peer)
   }
+
+  const authorHasPqc = hasPqcDeviceKeys(author)
+  const allRecipientsHaveMlKem = [...uniqueRecipients.values()].every(
+    (peer) => typeof peer.mlKem768PublicKeyB64 === "string" && peer.mlKem768PublicKeyB64.length > 0,
+  )
+  const targetVersion: 1 | 2 =
+    options?.version !== undefined ? options.version : authorHasPqc && allRecipientsHaveMlKem ? 2 : 1
+
+  if (targetVersion === 2 && (!authorHasPqc || !allRecipientsHaveMlKem)) {
+    throw new CapsuleError({
+      reason: "missing_pqc_keys",
+      detail: "Envelope v2 requires ML-KEM-768 + ML-DSA-65 keys on author and ML-KEM-768 public keys on all recipients",
+    })
+  }
+
   const cek = randomBytesNode(32)
-  const aad = `${author.did}:${plaintext.hlc.wallTime}:${plaintext.hlc.logical}`
+  const aad =
+    targetVersion === 2
+      ? `v2:${author.did}:${plaintext.hlc.wallTime}:${plaintext.hlc.logical}`
+      : `${author.did}:${plaintext.hlc.wallTime}:${plaintext.hlc.logical}`
   const sealed = try Effect.try({
     try: () => aesGcmSealNode(utf8Encode(JSON.stringify(plaintext)), cek, aad),
     catch: (cause) =>
@@ -225,7 +365,45 @@ export effect function sealDeltaCapsule(
         detail: toErrorMessage(cause),
       }),
   })
-  const wrappedRecipients: RecipientKeyWrap[] = []
+
+  if (targetVersion === 2) {
+    const authorMlDsa65PublicKeyB64 = author.mlDsa65PublicKeyB64 ?? ""
+    const wrappedRecipientsV2: RecipientKeyWrapV2[] = []
+    for (const peer of uniqueRecipients.values()) {
+      const peerMlKemPub = peer.mlKem768PublicKeyB64 ?? ""
+      const wrapped = try Effect.try({
+        try: () => wrapKeyForHybridRecipient(cek, peer.x25519PublicKeyHex, peerMlKemPub, peer.did),
+        catch: (cause) =>
+          new CryptoError({
+            operation: "wrapHybridRecipientKey",
+            detail: toErrorMessage(cause),
+          }),
+      })
+      wrappedRecipientsV2.push(wrapped)
+    }
+    const unsignedV2: UnsignedCapsuleEnvelopeV2 = {
+      version: 2,
+      authorDid: author.did,
+      authorMlDsa65PublicKeyB64,
+      hlc: plaintext.hlc,
+      ivHex: sealed.ivHex,
+      ciphertextTag: sealed.tagHex,
+      ciphertextB64: sealed.ciphertextB64,
+      recipients: wrappedRecipientsV2,
+    }
+    const sha256 = computeEnvelopeSha256(unsignedV2)
+    const digestBytes = utf8Encode(sha256)
+    const signatureB64Url = try signDidBytes(author, digestBytes)
+    const mlDsa65SignatureB64Url = try signMlDsa65Bytes(author, digestBytes)
+    return {
+      ...unsignedV2,
+      sha256,
+      signatureB64Url,
+      mlDsa65SignatureB64Url,
+    }
+  }
+
+  const wrappedRecipientsV1: RecipientKeyWrapV1[] = []
   for (const peer of uniqueRecipients.values()) {
     const wrapped = try Effect.try({
       try: () => wrapKeyForX25519Recipient(cek, peer.x25519PublicKeyHex, peer.did),
@@ -235,21 +413,21 @@ export effect function sealDeltaCapsule(
           detail: toErrorMessage(cause),
         }),
     })
-    wrappedRecipients.push(wrapped)
+    wrappedRecipientsV1.push(wrapped)
   }
-  const unsigned = {
-    version: 1 as const,
+  const unsignedV1: UnsignedCapsuleEnvelopeV1 = {
+    version: 1,
     authorDid: author.did,
     hlc: plaintext.hlc,
     ivHex: sealed.ivHex,
     ciphertextTag: sealed.tagHex,
     ciphertextB64: sealed.ciphertextB64,
-    recipients: wrappedRecipients,
+    recipients: wrappedRecipientsV1,
   }
-  const sha256 = computeEnvelopeSha256(unsigned)
+  const sha256 = computeEnvelopeSha256(unsignedV1)
   const signatureB64Url = try signDidBytes(author, utf8Encode(sha256))
   return {
-    ...unsigned,
+    ...unsignedV1,
     sha256,
     signatureB64Url,
   }
@@ -267,47 +445,132 @@ export effect function openDeltaCapsule(
       detail: `Capsule SHA-256 mismatch: expected ${expectedSha}, got ${envelope.sha256}`,
     })
   }
+  if (options?.requirePqc === true && envelope.version !== 2) {
+    throw new CapsuleError({
+      reason: "downgrade_rejected",
+      detail: `Envelope version ${String(envelope.version)} rejected because requirePqc is enabled`,
+    })
+  }
   if (options?.authorizedDids !== undefined && !options.authorizedDids.includes(envelope.authorDid)) {
     throw new CapsuleError({
       reason: "unauthorized_author",
       detail: `Author DID ${envelope.authorDid} is not authorized`,
     })
   }
-  const validSig = try verifyDidSignature(
-    envelope.authorDid,
-    utf8Encode(envelope.sha256),
-    envelope.signatureB64Url,
-  )
-  if (!validSig) {
+
+  const digestBytes = utf8Encode(envelope.sha256)
+  const validEd25519Sig = try verifyDidSignature(envelope.authorDid, digestBytes, envelope.signatureB64Url)
+  if (!validEd25519Sig) {
     throw new CapsuleError({
       reason: "invalid_signature",
       detail: `Ed25519 signature invalid for capsule ${envelope.sha256}`,
     })
   }
-  const wrap = envelope.recipients.find((r) => r.recipientDid === recipient.did)
-  if (wrap === undefined) {
-    throw new CapsuleError({
-      reason: "not_a_recipient",
-      detail: `Device ${recipient.did} is not a recipient of capsule ${envelope.sha256}`,
+
+  let cek: Uint8Array
+  let aad: string
+
+  if (envelope.version === 2) {
+    if (
+      envelope.authorDid === recipient.did &&
+      recipient.mlDsa65PublicKeyB64 !== undefined &&
+      envelope.authorMlDsa65PublicKeyB64 !== recipient.mlDsa65PublicKeyB64
+    ) {
+      throw new CapsuleError({
+        reason: "ml_dsa_key_mismatch",
+        detail: `Capsule ML-DSA-65 public key does not match local identity ${recipient.did}`,
+      })
+    }
+    const pinnedPeer = options?.authorizedPeers?.find((peer) => peer.did === envelope.authorDid)
+    if (
+      pinnedPeer?.mlDsa65PublicKeyB64 !== undefined &&
+      envelope.authorMlDsa65PublicKeyB64 !== pinnedPeer.mlDsa65PublicKeyB64
+    ) {
+      throw new CapsuleError({
+        reason: "ml_dsa_key_mismatch",
+        detail: `Capsule ML-DSA-65 public key does not match pinned peer key for ${envelope.authorDid}`,
+      })
+    }
+    const pinnedKey = options?.trustedAuthorMlDsa65Keys?.[envelope.authorDid]
+    if (pinnedKey !== undefined && envelope.authorMlDsa65PublicKeyB64 !== pinnedKey) {
+      throw new CapsuleError({
+        reason: "ml_dsa_key_mismatch",
+        detail: `Capsule ML-DSA-65 public key does not match trusted key for ${envelope.authorDid}`,
+      })
+    }
+
+    const validMlDsaSig = try verifyMlDsa65Signature(
+      envelope.authorMlDsa65PublicKeyB64,
+      digestBytes,
+      envelope.mlDsa65SignatureB64Url,
+    )
+    if (!validMlDsaSig) {
+      throw new CapsuleError({
+        reason: "invalid_signature",
+        detail: `ML-DSA-65 signature invalid for capsule ${envelope.sha256}`,
+      })
+    }
+
+    const wrapV2 = envelope.recipients.find((r) => r.recipientDid === recipient.did)
+    if (wrapV2 === undefined) {
+      throw new CapsuleError({
+        reason: "not_a_recipient",
+        detail: `Device ${recipient.did} is not a recipient of capsule ${envelope.sha256}`,
+      })
+    }
+    const recipientMlKemPriv = recipient.mlKem768PrivateKeyPem
+    if (recipientMlKemPriv === undefined || recipientMlKemPriv === "") {
+      throw new CapsuleError({
+        reason: "missing_pqc_keys",
+        detail: `Device ${recipient.did} lacks an ML-KEM-768 private key to open v2 capsule ${envelope.sha256}`,
+      })
+    }
+    cek = try Effect.try({
+      try: () =>
+        unwrapKeyForHybridRecipient(
+          recipient.x25519PrivateKeyPem,
+          recipientMlKemPriv,
+          recipient.did,
+          wrapV2.ephemeralX25519PublicHex,
+          wrapV2.mlKem768CiphertextB64,
+          wrapV2.ivHex,
+          wrapV2.tagHex,
+          wrapV2.wrappedKeyB64,
+        ),
+      catch: (cause) =>
+        new CryptoError({
+          operation: "unwrapHybridRecipientKey",
+          detail: toErrorMessage(cause),
+        }),
     })
+    aad = `v2:${envelope.authorDid}:${envelope.hlc.wallTime}:${envelope.hlc.logical}`
+  } else {
+    const wrapV1 = envelope.recipients.find((r) => r.recipientDid === recipient.did)
+    if (wrapV1 === undefined) {
+      throw new CapsuleError({
+        reason: "not_a_recipient",
+        detail: `Device ${recipient.did} is not a recipient of capsule ${envelope.sha256}`,
+      })
+    }
+    cek = try Effect.try({
+      try: () =>
+        unwrapKeyForX25519Recipient(
+          recipient.x25519PrivateKeyPem,
+          recipient.did,
+          wrapV1.ephemeralX25519PublicHex,
+          wrapV1.ivHex,
+          wrapV1.tagHex,
+          wrapV1.wrappedKeyB64,
+        ),
+      catch: (cause) =>
+        new CryptoError({
+          operation: "unwrapRecipientKey",
+          detail: toErrorMessage(cause),
+        }),
+    })
+    aad = `${envelope.authorDid}:${envelope.hlc.wallTime}:${envelope.hlc.logical}`
   }
-  const cek = try Effect.try({
-    try: () =>
-      unwrapKeyForX25519Recipient(
-        recipient.x25519PrivateKeyPem,
-        recipient.did,
-        wrap.ephemeralX25519PublicHex,
-        wrap.ivHex,
-        wrap.tagHex,
-        wrap.wrappedKeyB64,
-      ),
-    catch: (cause) =>
-      new CryptoError({
-        operation: "unwrapRecipientKey",
-        detail: toErrorMessage(cause),
-      }),
-  })
-  const aad = `${envelope.authorDid}:${envelope.hlc.wallTime}:${envelope.hlc.logical}`
+
   const plainBytes = try Effect.try({
     try: () => aesGcmOpenNode(envelope.ciphertextB64, cek, envelope.ivHex, envelope.ciphertextTag, aad),
     catch: (cause) =>
@@ -336,10 +599,7 @@ export effect function openDeltaCapsule(
     throw new CapsuleError({ reason: "corrupt_plaintext", detail: "Decrypted capsule payload missing required fields" })
   }
   const hlc = rawHlc as Record<string, unknown>
-  if (
-    hlc["wallTime"] !== envelope.hlc.wallTime ||
-    hlc["logical"] !== envelope.hlc.logical
-  ) {
+  if (hlc["wallTime"] !== envelope.hlc.wallTime || hlc["logical"] !== envelope.hlc.logical) {
     throw new CapsuleError({
       reason: "corrupt_plaintext",
       detail: "Decrypted payload HLC does not match envelope HLC",

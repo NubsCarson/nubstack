@@ -414,6 +414,31 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       expect(fs.statSync(path.join(paranoidDir, ".master.key")).mode & 0o777).toBe(0o600);
       expect(fs.statSync(path.join(paranoidDir, "node.json")).mode & 0o777).toBe(0o600);
 
+      const rawParanoidNodeJson = fs.readFileSync(path.join(paranoidDir, "node.json"), "utf8");
+      expect(rawParanoidNodeJson).toContain("nubstack-sealed-identity-v1");
+      expect(rawParanoidNodeJson).not.toContain("BEGIN PRIVATE KEY");
+      expect(rawParanoidNodeJson).toContain("mlKem768PublicKeyB64");
+      expect(rawParanoidNodeJson).toContain("mlDsa65PublicKeyB64");
+
+      const paranoidIdentity = await runJson(["sync", "identity", "--data-dir", paranoidDir]);
+      expect(paranoidIdentity.code).toBe(0);
+      const paranoidSeal = await runJson([
+        "sync",
+        "seal",
+        "--data-dir",
+        paranoidDir,
+        "--note-key",
+        "pqc-cli-test",
+        "--note-value",
+        "sealed-identity-v2-capsule",
+      ]);
+      expect(paranoidSeal.code).toBe(0);
+      const paranoidEnvelopes = JSON.parse(
+        fs.readFileSync(path.join(paranoidDir, "sync-envelopes.json"), "utf8"),
+      ) as readonly { readonly version: number; readonly mlDsa65SignatureB64Url?: string }[];
+      expect(paranoidEnvelopes[0]?.version).toBe(2);
+      expect(typeof paranoidEnvelopes[0]?.mlDsa65SignatureB64Url).toBe("string");
+
       const paranoidPut = await runJson(["file", "put", dropFilePath, "--data-dir", paranoidDir, "--space", "Files"]);
       expect(paranoidPut.code).toBe(0);
       const paranoidSha = (paranoidPut.json.data as { readonly blob: { readonly sha256: string; readonly encrypted: boolean } }).blob.sha256;

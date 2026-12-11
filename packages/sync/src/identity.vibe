@@ -12,6 +12,10 @@ export interface DeviceKeypair {
   readonly x25519PublicKeyHex: string
   readonly x25519PrivateKeyPem: string
   readonly x25519PublicKeyPem: string
+  readonly mlKem768PublicKeyB64?: string
+  readonly mlKem768PrivateKeyPem?: string
+  readonly mlDsa65PublicKeyB64?: string
+  readonly mlDsa65PrivateKeyPem?: string
 }
 
 export interface PublicDeviceKey {
@@ -19,16 +23,46 @@ export interface PublicDeviceKey {
   readonly platform: DevicePlatform
   readonly ed25519PublicKeyHex: string
   readonly x25519PublicKeyHex: string
+  readonly mlKem768PublicKeyB64?: string
+  readonly mlDsa65PublicKeyB64?: string
+}
+
+export interface SealedDevicePrivateKeys {
+  readonly format: "nubstack-sealed-identity-v1"
+  readonly algorithm: "aes-256-gcm"
+  readonly kdf: "hkdf-sha256"
+  readonly purpose: "nubstack-device-identity-v1"
+  readonly keyId?: string
+  readonly ivHex: string
+  readonly tagHex: string
+  readonly ciphertextB64: string
+}
+
+export interface SealedDeviceIdentity {
+  readonly did: string
+  readonly platform: DevicePlatform
+  readonly ed25519PublicKeyHex: string
+  readonly ed25519PublicKeyPem: string
+  readonly x25519PublicKeyHex: string
+  readonly x25519PublicKeyPem: string
+  readonly mlKem768PublicKeyB64?: string
+  readonly mlDsa65PublicKeyB64?: string
+  readonly sealedPrivateKeys: SealedDevicePrivateKeys
 }
 
 module node {
   import * as crypto from "node:crypto"
   import { type DevicePlatform } from "../gen/sync.effect.vibe"
-  import { type DeviceKeypair } from "./identity.vibe"
+  import { type DeviceKeypair, type SealedDeviceIdentity } from "./identity.vibe"
 
   const BASE58_ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
   const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex")
   const X25519_SPKI_PREFIX = Buffer.from("302a300506032b656e032100", "hex")
+  const ML_KEM_768_CIPHERTEXT_BYTES = 1088
+  const ML_KEM_768_SHARED_SECRET_BYTES = 32
+  const BASE64URL_RE = /^[A-Za-z0-9_-]+$/
+  const SEALED_IDENTITY_PURPOSE = "nubstack-device-identity-v1"
+  const SEALED_IDENTITY_SALT = "nubstack-storage-v1"
 
   /** @throws {never} */
   export function base58Encode(bytes: Uint8Array): string {
@@ -104,10 +138,27 @@ module node {
     return decoded.slice(2)
   }
 
+  function generatePqcKeyMaterial(): {
+    readonly mlKem768PublicKeyB64: string
+    readonly mlKem768PrivateKeyPem: string
+    readonly mlDsa65PublicKeyB64: string
+    readonly mlDsa65PrivateKeyPem: string
+  } {
+    const mlKem = crypto.generateKeyPairSync("ml-kem-768")
+    const mlDsa = crypto.generateKeyPairSync("ml-dsa-65")
+    return {
+      mlKem768PublicKeyB64: mlKem.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+      mlKem768PrivateKeyPem: mlKem.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+      mlDsa65PublicKeyB64: mlDsa.publicKey.export({ type: "spki", format: "der" }).toString("base64"),
+      mlDsa65PrivateKeyPem: mlDsa.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
+    }
+  }
+
   /** @throws {Error} */
   export function generateKeypairNode(platform: DevicePlatform): DeviceKeypair {
     const ed = crypto.generateKeyPairSync("ed25519")
     const x = crypto.generateKeyPairSync("x25519")
+    const pqc = generatePqcKeyMaterial()
     const edSpkiDer = ed.publicKey.export({ type: "spki", format: "der" })
     const edRaw = new Uint8Array(edSpkiDer.subarray(edSpkiDer.length - 32))
     const xSpkiDer = x.publicKey.export({ type: "spki", format: "der" })
@@ -121,6 +172,30 @@ module node {
       x25519PublicKeyHex: Buffer.from(xRaw).toString("hex"),
       x25519PrivateKeyPem: x.privateKey.export({ type: "pkcs8", format: "pem" }).toString(),
       x25519PublicKeyPem: x.publicKey.export({ type: "spki", format: "pem" }).toString(),
+      mlKem768PublicKeyB64: pqc.mlKem768PublicKeyB64,
+      mlKem768PrivateKeyPem: pqc.mlKem768PrivateKeyPem,
+      mlDsa65PublicKeyB64: pqc.mlDsa65PublicKeyB64,
+      mlDsa65PrivateKeyPem: pqc.mlDsa65PrivateKeyPem,
+    }
+  }
+
+  /** @throws {Error} */
+  export function upgradeKeypairToPqcNode(identity: DeviceKeypair): DeviceKeypair {
+    if (
+      identity.mlKem768PublicKeyB64 !== undefined &&
+      identity.mlKem768PrivateKeyPem !== undefined &&
+      identity.mlDsa65PublicKeyB64 !== undefined &&
+      identity.mlDsa65PrivateKeyPem !== undefined
+    ) {
+      return identity
+    }
+    const pqc = generatePqcKeyMaterial()
+    return {
+      ...identity,
+      mlKem768PublicKeyB64: identity.mlKem768PublicKeyB64 ?? pqc.mlKem768PublicKeyB64,
+      mlKem768PrivateKeyPem: identity.mlKem768PrivateKeyPem ?? pqc.mlKem768PrivateKeyPem,
+      mlDsa65PublicKeyB64: identity.mlDsa65PublicKeyB64 ?? pqc.mlDsa65PublicKeyB64,
+      mlDsa65PrivateKeyPem: identity.mlDsa65PrivateKeyPem ?? pqc.mlDsa65PrivateKeyPem,
     }
   }
 
@@ -132,6 +207,7 @@ module node {
 
   /** @throws {Error} */
   export function verifyDidSignatureNode(did: string, payload: Uint8Array, signatureB64Url: string): boolean {
+    if (!BASE64URL_RE.test(signatureB64Url)) return false
     const rawPub = ed25519RawFromDidKey(did)
     const spkiDer = Buffer.concat([ED25519_SPKI_PREFIX, Buffer.from(rawPub)])
     const pubKey = crypto.createPublicKey({ key: spkiDer, format: "der", type: "spki" })
@@ -139,7 +215,36 @@ module node {
     return crypto.verify(null, payload, pubKey, sig)
   }
 
-  function deriveX25519Kek(privateKey: crypto.KeyObject, peerPublicHex: string, recipientDid: string): Uint8Array {
+  /** @throws {Error} */
+  export function signMlDsa65Node(privateKeyPem: string, payload: Uint8Array): string {
+    const privKey = crypto.createPrivateKey(privateKeyPem)
+    if (privKey.asymmetricKeyType !== "ml-dsa-65") {
+      throw new Error(`Expected ml-dsa-65 private key, got ${String(privKey.asymmetricKeyType)}`)
+    }
+    const sig = crypto.sign(null, payload, privKey)
+    return sig.toString("base64url")
+  }
+
+  /** @throws {Error} */
+  export function verifyMlDsa65SignatureNode(
+    publicKeyB64: string,
+    payload: Uint8Array,
+    signatureB64Url: string,
+  ): boolean {
+    if (!BASE64URL_RE.test(signatureB64Url)) return false
+    const pubKey = crypto.createPublicKey({
+      key: Buffer.from(publicKeyB64, "base64"),
+      format: "der",
+      type: "spki",
+    })
+    if (pubKey.asymmetricKeyType !== "ml-dsa-65") {
+      throw new Error(`Expected ml-dsa-65 public key, got ${String(pubKey.asymmetricKeyType)}`)
+    }
+    const sig = Buffer.from(signatureB64Url, "base64url")
+    return crypto.verify(null, payload, pubKey, sig)
+  }
+
+  function deriveX25519SharedSecret(privateKey: crypto.KeyObject, peerPublicHex: string): Buffer {
     const peerRaw = Buffer.from(peerPublicHex, "hex")
     if (peerRaw.length !== 32) {
       throw new Error("Invalid X25519 public key length (expected 32 bytes)")
@@ -147,8 +252,38 @@ module node {
     const peerSpki = Buffer.concat([X25519_SPKI_PREFIX, peerRaw])
     const peerPub = crypto.createPublicKey({ key: peerSpki, format: "der", type: "spki" })
     const shared = crypto.diffieHellman({ privateKey, publicKey: peerPub })
+    if (shared.length !== 32) {
+      throw new Error("Invalid X25519 shared secret length (expected 32 bytes)")
+    }
+    return shared
+  }
+
+  function deriveX25519Kek(privateKey: crypto.KeyObject, peerPublicHex: string, recipientDid: string): Uint8Array {
+    const shared = deriveX25519SharedSecret(privateKey, peerPublicHex)
     return new Uint8Array(
       crypto.hkdfSync("sha256", shared, Buffer.from("nubstack-sync-wrap-v1", "utf8"), Buffer.from(recipientDid, "utf8"), 32),
+    )
+  }
+
+  function deriveHybridX25519MlKem768Kek(
+    x25519PrivateKey: crypto.KeyObject,
+    peerX25519PublicHex: string,
+    mlKemSharedSecret: Uint8Array,
+    recipientDid: string,
+  ): Uint8Array {
+    if (mlKemSharedSecret.length !== ML_KEM_768_SHARED_SECRET_BYTES) {
+      throw new Error("Invalid ML-KEM-768 shared secret length (expected 32 bytes)")
+    }
+    const ssX25519 = deriveX25519SharedSecret(x25519PrivateKey, peerX25519PublicHex)
+    const combinedIkm = Buffer.concat([ssX25519, Buffer.from(mlKemSharedSecret)])
+    return new Uint8Array(
+      crypto.hkdfSync(
+        "sha256",
+        combinedIkm,
+        Buffer.from("nubstack-sync-wrap-v2", "utf8"),
+        Buffer.from(recipientDid, "utf8"),
+        32,
+      ),
     )
   }
 
@@ -232,6 +367,172 @@ module node {
     return aesGcmOpenNode(wrappedKeyB64, kek, ivHex, tagHex, recipientDid)
   }
 
+  /** @throws {Error} */
+  export function wrapKeyForHybridRecipient(
+    cek: Uint8Array,
+    recipientX25519Hex: string,
+    recipientMlKem768PublicB64: string,
+    recipientDid: string,
+  ): {
+    readonly recipientDid: string
+    readonly ephemeralX25519PublicHex: string
+    readonly mlKem768CiphertextB64: string
+    readonly ivHex: string
+    readonly tagHex: string
+    readonly wrappedKeyB64: string
+  } {
+    const mlKemPub = crypto.createPublicKey({
+      key: Buffer.from(recipientMlKem768PublicB64, "base64"),
+      format: "der",
+      type: "spki",
+    })
+    if (mlKemPub.asymmetricKeyType !== "ml-kem-768") {
+      throw new Error(`Expected ml-kem-768 public key, got ${String(mlKemPub.asymmetricKeyType)}`)
+    }
+    const eph = crypto.generateKeyPairSync("x25519")
+    const ephSpkiDer = eph.publicKey.export({ type: "spki", format: "der" })
+    const ephRaw = new Uint8Array(ephSpkiDer.subarray(ephSpkiDer.length - 32))
+    const { ciphertext, sharedKey } = crypto.encapsulate(mlKemPub)
+    if (ciphertext.length !== ML_KEM_768_CIPHERTEXT_BYTES) {
+      throw new Error(`Unexpected ML-KEM-768 ciphertext length: ${String(ciphertext.length)}`)
+    }
+    const kek = deriveHybridX25519MlKem768Kek(eph.privateKey, recipientX25519Hex, sharedKey, recipientDid)
+    const sealed = aesGcmSealNode(cek, kek, `nubstack-sync-wrap-v2:${recipientDid}`)
+    return {
+      recipientDid,
+      ephemeralX25519PublicHex: Buffer.from(ephRaw).toString("hex"),
+      mlKem768CiphertextB64: ciphertext.toString("base64"),
+      ivHex: sealed.ivHex,
+      tagHex: sealed.tagHex,
+      wrappedKeyB64: sealed.ciphertextB64,
+    }
+  }
+
+  /** @throws {Error} */
+  export function unwrapKeyForHybridRecipient(
+    recipientX25519PrivateKeyPem: string,
+    recipientMlKem768PrivateKeyPem: string,
+    recipientDid: string,
+    ephemeralX25519PublicHex: string,
+    mlKem768CiphertextB64: string,
+    ivHex: string,
+    tagHex: string,
+    wrappedKeyB64: string,
+  ): Uint8Array {
+    const xPriv = crypto.createPrivateKey(recipientX25519PrivateKeyPem)
+    const mlKemPriv = crypto.createPrivateKey(recipientMlKem768PrivateKeyPem)
+    if (mlKemPriv.asymmetricKeyType !== "ml-kem-768") {
+      throw new Error(`Expected ml-kem-768 private key, got ${String(mlKemPriv.asymmetricKeyType)}`)
+    }
+    const ct = Buffer.from(mlKem768CiphertextB64, "base64")
+    if (ct.length !== ML_KEM_768_CIPHERTEXT_BYTES) {
+      throw new Error(`Invalid ML-KEM-768 ciphertext length (expected ${String(ML_KEM_768_CIPHERTEXT_BYTES)} bytes)`)
+    }
+    const ssMlKem768 = crypto.decapsulate(mlKemPriv, ct)
+    const kek = deriveHybridX25519MlKem768Kek(xPriv, ephemeralX25519PublicHex, ssMlKem768, recipientDid)
+    return aesGcmOpenNode(wrappedKeyB64, kek, ivHex, tagHex, `nubstack-sync-wrap-v2:${recipientDid}`)
+  }
+
+  function deriveDeviceIdentitySealKey(masterKeyHex: string): Uint8Array {
+    if (!/^[0-9a-fA-F]{64}$/.test(masterKeyHex)) {
+      throw new Error("Master key must be a 64-character hex string (256 bits)")
+    }
+    const ikm = Buffer.from(masterKeyHex, "hex")
+    return new Uint8Array(
+      crypto.hkdfSync(
+        "sha256",
+        ikm,
+        Buffer.from(SEALED_IDENTITY_SALT, "utf8"),
+        Buffer.from(SEALED_IDENTITY_PURPOSE, "utf8"),
+        32,
+      ),
+    )
+  }
+
+  /** @throws {Error} */
+  export function sealDeviceIdentityNode(
+    identity: DeviceKeypair,
+    masterKeyHex: string,
+    keyId?: string,
+  ): SealedDeviceIdentity {
+    const key = deriveDeviceIdentitySealKey(masterKeyHex)
+    const privatePayload = JSON.stringify({
+      ed25519PrivateKeyPem: identity.ed25519PrivateKeyPem,
+      x25519PrivateKeyPem: identity.x25519PrivateKeyPem,
+      ...(identity.mlKem768PrivateKeyPem !== undefined ? { mlKem768PrivateKeyPem: identity.mlKem768PrivateKeyPem } : {}),
+      ...(identity.mlDsa65PrivateKeyPem !== undefined ? { mlDsa65PrivateKeyPem: identity.mlDsa65PrivateKeyPem } : {}),
+    })
+    const aad = `${SEALED_IDENTITY_PURPOSE}:${identity.did}:${identity.platform}`
+    const box = aesGcmSealNode(Buffer.from(privatePayload, "utf8"), key, aad)
+    return {
+      did: identity.did,
+      platform: identity.platform,
+      ed25519PublicKeyHex: identity.ed25519PublicKeyHex,
+      ed25519PublicKeyPem: identity.ed25519PublicKeyPem,
+      x25519PublicKeyHex: identity.x25519PublicKeyHex,
+      x25519PublicKeyPem: identity.x25519PublicKeyPem,
+      ...(identity.mlKem768PublicKeyB64 !== undefined ? { mlKem768PublicKeyB64: identity.mlKem768PublicKeyB64 } : {}),
+      ...(identity.mlDsa65PublicKeyB64 !== undefined ? { mlDsa65PublicKeyB64: identity.mlDsa65PublicKeyB64 } : {}),
+      sealedPrivateKeys: {
+        format: "nubstack-sealed-identity-v1",
+        algorithm: "aes-256-gcm",
+        kdf: "hkdf-sha256",
+        purpose: SEALED_IDENTITY_PURPOSE,
+        ...(keyId !== undefined && keyId !== "" ? { keyId } : {}),
+        ivHex: box.ivHex,
+        tagHex: box.tagHex,
+        ciphertextB64: box.ciphertextB64,
+      },
+    }
+  }
+
+  /** @throws {Error} */
+  export function unsealDeviceIdentityNode(sealed: SealedDeviceIdentity, masterKeyHex: string): DeviceKeypair {
+    if (
+      sealed.sealedPrivateKeys.format !== "nubstack-sealed-identity-v1" ||
+      sealed.sealedPrivateKeys.algorithm !== "aes-256-gcm" ||
+      sealed.sealedPrivateKeys.kdf !== "hkdf-sha256" ||
+      sealed.sealedPrivateKeys.purpose !== SEALED_IDENTITY_PURPOSE
+    ) {
+      throw new Error("Unsupported sealed device identity format")
+    }
+    const key = deriveDeviceIdentitySealKey(masterKeyHex)
+    const aad = `${SEALED_IDENTITY_PURPOSE}:${sealed.did}:${sealed.platform}`
+    const plain = aesGcmOpenNode(
+      sealed.sealedPrivateKeys.ciphertextB64,
+      key,
+      sealed.sealedPrivateKeys.ivHex,
+      sealed.sealedPrivateKeys.tagHex,
+      aad,
+    )
+    const parsedUnknown = JSON.parse(Buffer.from(plain).toString("utf8")) as unknown
+    if (typeof parsedUnknown !== "object" || parsedUnknown === null || Array.isArray(parsedUnknown)) {
+      throw new Error("Decrypted device private key bundle is malformed")
+    }
+    const bundle = parsedUnknown as Record<string, unknown>
+    const ed25519PrivateKeyPem = bundle["ed25519PrivateKeyPem"]
+    const x25519PrivateKeyPem = bundle["x25519PrivateKeyPem"]
+    if (typeof ed25519PrivateKeyPem !== "string" || typeof x25519PrivateKeyPem !== "string") {
+      throw new Error("Decrypted device private key bundle missing required PEM keys")
+    }
+    const mlKem768PrivateKeyPem = bundle["mlKem768PrivateKeyPem"]
+    const mlDsa65PrivateKeyPem = bundle["mlDsa65PrivateKeyPem"]
+    return {
+      did: sealed.did,
+      platform: sealed.platform,
+      ed25519PublicKeyHex: sealed.ed25519PublicKeyHex,
+      ed25519PrivateKeyPem,
+      ed25519PublicKeyPem: sealed.ed25519PublicKeyPem,
+      x25519PublicKeyHex: sealed.x25519PublicKeyHex,
+      x25519PrivateKeyPem,
+      x25519PublicKeyPem: sealed.x25519PublicKeyPem,
+      ...(sealed.mlKem768PublicKeyB64 !== undefined ? { mlKem768PublicKeyB64: sealed.mlKem768PublicKeyB64 } : {}),
+      ...(typeof mlKem768PrivateKeyPem === "string" ? { mlKem768PrivateKeyPem } : {}),
+      ...(sealed.mlDsa65PublicKeyB64 !== undefined ? { mlDsa65PublicKeyB64: sealed.mlDsa65PublicKeyB64 } : {}),
+      ...(typeof mlDsa65PrivateKeyPem === "string" ? { mlDsa65PrivateKeyPem } : {}),
+    }
+  }
+
   /** @throws {never} */
   export function randomBytesNode(length: number): Uint8Array {
     return new Uint8Array(crypto.randomBytes(length))
@@ -245,9 +546,16 @@ import {
   ed25519RawFromDidKey,
   generateKeypairNode,
   randomBytesNode,
+  sealDeviceIdentityNode,
   signEd25519Node,
+  signMlDsa65Node,
+  unsealDeviceIdentityNode,
+  unwrapKeyForHybridRecipient,
   unwrapKeyForX25519Recipient,
+  upgradeKeypairToPqcNode,
   verifyDidSignatureNode,
+  verifyMlDsa65SignatureNode,
+  wrapKeyForHybridRecipient,
   wrapKeyForX25519Recipient,
 } from node
 
@@ -256,8 +564,56 @@ export {
   aesGcmSealNode,
   didKeyFromEd25519Raw,
   randomBytesNode,
+  sealDeviceIdentityNode,
+  unsealDeviceIdentityNode,
+  unwrapKeyForHybridRecipient,
   unwrapKeyForX25519Recipient,
+  wrapKeyForHybridRecipient,
   wrapKeyForX25519Recipient,
+}
+
+export function hasPqcDeviceKeys(identity: DeviceKeypair): boolean {
+  return (
+    typeof identity.mlKem768PublicKeyB64 === "string" &&
+    identity.mlKem768PublicKeyB64.length > 0 &&
+    typeof identity.mlKem768PrivateKeyPem === "string" &&
+    identity.mlKem768PrivateKeyPem.length > 0 &&
+    typeof identity.mlDsa65PublicKeyB64 === "string" &&
+    identity.mlDsa65PublicKeyB64.length > 0 &&
+    typeof identity.mlDsa65PrivateKeyPem === "string" &&
+    identity.mlDsa65PrivateKeyPem.length > 0
+  )
+}
+
+export function hasPqcPublicKeys(peer: PublicDeviceKey): boolean {
+  return (
+    typeof peer.mlKem768PublicKeyB64 === "string" &&
+    peer.mlKem768PublicKeyB64.length > 0 &&
+    typeof peer.mlDsa65PublicKeyB64 === "string" &&
+    peer.mlDsa65PublicKeyB64.length > 0
+  )
+}
+
+export function isSealedDeviceIdentity(raw: unknown): raw is SealedDeviceIdentity {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return false
+  }
+  const obj = raw as Record<string, unknown>
+  const sealed = obj["sealedPrivateKeys"]
+  if (typeof sealed !== "object" || sealed === null || Array.isArray(sealed)) {
+    return false
+  }
+  const box = sealed as Record<string, unknown>
+  return (
+    typeof obj["did"] === "string" &&
+    typeof obj["platform"] === "string" &&
+    typeof obj["ed25519PublicKeyHex"] === "string" &&
+    typeof obj["x25519PublicKeyHex"] === "string" &&
+    box["format"] === "nubstack-sealed-identity-v1" &&
+    typeof box["ivHex"] === "string" &&
+    typeof box["tagHex"] === "string" &&
+    typeof box["ciphertextB64"] === "string"
+  )
 }
 
 export function toPublicDeviceKey(identity: DeviceKeypair): PublicDeviceKey {
@@ -266,6 +622,8 @@ export function toPublicDeviceKey(identity: DeviceKeypair): PublicDeviceKey {
     platform: identity.platform,
     ed25519PublicKeyHex: identity.ed25519PublicKeyHex,
     x25519PublicKeyHex: identity.x25519PublicKeyHex,
+    ...(identity.mlKem768PublicKeyB64 !== undefined ? { mlKem768PublicKeyB64: identity.mlKem768PublicKeyB64 } : {}),
+    ...(identity.mlDsa65PublicKeyB64 !== undefined ? { mlDsa65PublicKeyB64: identity.mlDsa65PublicKeyB64 } : {}),
   }
 }
 
@@ -275,6 +633,17 @@ export effect function generateDeviceIdentity(platform: DevicePlatform): DeviceK
     catch: (cause) =>
       new CryptoError({
         operation: "generateDeviceIdentity",
+        detail: toErrorMessage(cause),
+      }),
+  })
+}
+
+export effect function upgradeDeviceIdentityToPqc(identity: DeviceKeypair): DeviceKeypair!CryptoError {
+  return try Effect.try({
+    try: () => upgradeKeypairToPqcNode(identity),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "upgradeDeviceIdentityToPqc",
         detail: toErrorMessage(cause),
       }),
   })
@@ -312,6 +681,68 @@ export effect function verifyDidSignature(
     catch: (cause) =>
       new CryptoError({
         operation: "verifyDidSignature",
+        detail: toErrorMessage(cause),
+      }),
+  })
+}
+
+export effect function signMlDsa65Bytes(identity: DeviceKeypair, payload: Uint8Array): string!CryptoError {
+  const privPem = identity.mlDsa65PrivateKeyPem
+  if (privPem === undefined || privPem === "") {
+    throw new CryptoError({
+      operation: "signMlDsa65Bytes",
+      detail: `Device ${identity.did} does not have an ML-DSA-65 private key`,
+    })
+  }
+  return try Effect.try({
+    try: () => signMlDsa65Node(privPem, payload),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "signMlDsa65Bytes",
+        detail: toErrorMessage(cause),
+      }),
+  })
+}
+
+export effect function verifyMlDsa65Signature(
+  publicKeyB64: string,
+  payload: Uint8Array,
+  signatureB64Url: string,
+): boolean!CryptoError {
+  return try Effect.try({
+    try: () => verifyMlDsa65SignatureNode(publicKeyB64, payload, signatureB64Url),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "verifyMlDsa65Signature",
+        detail: toErrorMessage(cause),
+      }),
+  })
+}
+
+export effect function sealDeviceIdentity(
+  identity: DeviceKeypair,
+  masterKeyHex: string,
+  keyId?: string,
+): SealedDeviceIdentity!CryptoError {
+  return try Effect.try({
+    try: () => sealDeviceIdentityNode(identity, masterKeyHex, keyId),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "sealDeviceIdentity",
+        detail: toErrorMessage(cause),
+      }),
+  })
+}
+
+export effect function unsealDeviceIdentity(
+  sealed: SealedDeviceIdentity,
+  masterKeyHex: string,
+): DeviceKeypair!CryptoError {
+  return try Effect.try({
+    try: () => unsealDeviceIdentityNode(sealed, masterKeyHex),
+    catch: (cause) =>
+      new CryptoError({
+        operation: "unsealDeviceIdentity",
         detail: toErrorMessage(cause),
       }),
   })

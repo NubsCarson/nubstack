@@ -287,7 +287,10 @@ export effect function createSyncNode(options: CreateSyncNodeOptions): SyncNode!
     for (const sha of hashes) {
       const env = try transport.getCapsule(sha)
       if (env === undefined) continue
-      const plaintext = try openDeltaCapsule(options.identity, env, { authorizedDids })
+      const plaintext = try openDeltaCapsule(options.identity, env, {
+        authorizedDids,
+        authorizedPeers: [...peers.values()],
+      })
       if (plaintext.vaultId !== options.vaultId) {
         throw new CapsuleError({
           reason: "vault_mismatch",
