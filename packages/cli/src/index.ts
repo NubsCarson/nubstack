@@ -1,5 +1,34 @@
 export { commands } from "./commands/index.ts";
-export { createLiveConsoleApiHandler, type LiveConsoleSnapshot } from "./console-api.ts";
+export {
+  createLiveConsoleApiHandler,
+  type LiveConsoleApiOptions,
+  type LiveConsoleBinding,
+  type LiveConsoleSnapshot,
+} from "./console-api.ts";
+export {
+  buildRemoteSetupCommands,
+  buildRemoteSetupPlan,
+  collectLanIpv4s,
+  defaultExecFileAsync,
+  formatRemoteSetupLines,
+  formatRemoteStatusLines,
+  isLinkLocalIpv4,
+  isLoopbackBindHost,
+  isTailscaleIpv4,
+  parseMacPmsetCustom,
+  parseTailscaleServeStatusJson,
+  parseTailscaleStatusJson,
+  probeMacSleepReadiness,
+  probeRemoteAccess,
+  probeTailscale,
+  proxyTargetMatchesLocalPort,
+  resolveRemoteAccessUrls,
+  type ExecFileAsyncFn,
+  type ExecFileResult,
+  type RemoteProbeOptions,
+  type RemoteSetupPlan,
+  type RemoteSetupStep,
+} from "./remote-probe.ts";
 export {
   buildOpenSslSanConfig,
   buildTlsInstructions,

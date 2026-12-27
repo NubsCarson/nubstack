@@ -1,7 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { tryParseJsonRecord } from "@nubstack/mcp";
+import type { RemoteAccessReadiness } from "@nubstack/core";
 import { Effect } from "effect";
+import { probeRemoteAccess } from "../remote-probe.ts";
 import { defineCommand } from "../runner.ts";
 import { readPublicNodeMetadata, resolveDataDir, withVaultStore } from "../vault-context.ts";
 
@@ -32,6 +34,7 @@ interface WorkspaceStatus {
   readonly specs: readonly string[];
   readonly packages: readonly PackageSummary[];
   readonly vault?: VaultStatusSummary;
+  readonly remote?: RemoteAccessReadiness;
 }
 
 function readJsonRecord(filePath: string): Readonly<Record<string, unknown>> | undefined {
@@ -95,6 +98,11 @@ function formatStatus(status: WorkspaceStatus): readonly string[] {
       `vault: ${status.vault.dataDir} initialized:${String(status.vault.initialized)} posture:${status.vault.posture ?? "-"} items:${String(status.vault.itemCount ?? 0)} blobs:${String(status.vault.blobCount ?? 0)}`,
     );
   }
+  if (status.remote) {
+    lines.push(
+      `remote: ${status.remote.readiness} phoneMcp:${status.remote.urls.recommendedMcpUrl} [${status.remote.urls.tier}] sleep:${status.remote.sleep.status}`,
+    );
+  }
   return lines;
 }
 
@@ -131,10 +139,12 @@ export const statusCommand = defineCommand({
     }
 
     let vault: VaultStatusSummary | undefined;
+    let remote: RemoteAccessReadiness | undefined;
     if (flags["data-dir"] || allPackages.length === 0) {
       const dataDir = resolveDataDir(flags["data-dir"], ctx.cwd);
       const dbExists = fs.existsSync(path.join(dataDir, "nubstack.db"));
       const meta = readPublicNodeMetadata(dataDir);
+      remote = await probeRemoteAccess();
       if (!dbExists) {
         vault = { dataDir, initialized: false };
       } else {
@@ -165,6 +175,7 @@ export const statusCommand = defineCommand({
       specs: listSpecs(ctx.rootDir),
       packages,
       ...(vault !== undefined ? { vault } : {}),
+      ...(remote !== undefined ? { remote } : {}),
     };
     return { ok: true, data, lines: formatStatus(data) };
   },

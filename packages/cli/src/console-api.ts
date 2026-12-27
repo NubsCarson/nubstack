@@ -13,6 +13,7 @@ import {
   readVaultCursor,
   scrubSecrets,
   sha256Hex,
+  type RemoteAccessReadiness,
 } from "@nubstack/core";
 import {
   hashProjectionPayload,
@@ -23,6 +24,7 @@ import {
 } from "@nubstack/mcp";
 import { isValidMasterKeyHex, type ItemRecord, type VaultStoreHandle } from "@nubstack/storage";
 import { Effect } from "effect";
+import { probeRemoteAccess } from "./remote-probe.ts";
 import {
   configureAndPersistMasterKey,
   ensureLocalOwner,
@@ -108,6 +110,19 @@ interface ConsoleMetadata {
   readonly counter: number;
 }
 
+export interface LiveConsoleBinding {
+  readonly host: string;
+  readonly port: number;
+  readonly tlsEnabled: boolean;
+  readonly issuer?: string;
+}
+
+export interface LiveConsoleApiOptions {
+  readonly getBinding?: () => LiveConsoleBinding;
+  readonly probeRemote?: (binding: LiveConsoleBinding) => Promise<RemoteAccessReadiness>;
+  readonly remoteCacheTtlMs?: number;
+}
+
 export interface LiveConsoleSnapshot {
   readonly mode: "live";
   readonly dataDir: string;
@@ -120,6 +135,7 @@ export interface LiveConsoleSnapshot {
     readonly totalAudit: number;
     readonly totalSecrets: number;
   };
+  readonly remoteAccess?: RemoteAccessReadiness;
   readonly policy: Policy.PolicyState;
   readonly vault: Vault.VaultState;
   readonly dispatch: Dispatch.DispatchState;
@@ -192,6 +208,7 @@ async function buildLiveSnapshot(
   backend: StorageBackendHandle,
   dataDir: string,
   session: ConsoleSessionState,
+  remoteAccess?: RemoteAccessReadiness,
 ): Promise<LiveConsoleSnapshot> {
   const [policy, vault, recentItems, dispatch, projection, peopleRows, secretRows, auditRows, vaultStats] = await Promise.all([
     Effect.runPromise(store.policyMachine.get()),
@@ -306,6 +323,7 @@ async function buildLiveSnapshot(
       totalAudit: vaultStats.auditCount,
       totalSecrets: vaultStats.secretCount,
     },
+    ...(remoteAccess !== undefined ? { remoteAccess } : {}),
     policy,
     vault,
     dispatch,
@@ -900,6 +918,7 @@ function isDirectLoopbackConsoleRequest(request: RawHttpRequest): boolean {
 export function createLiveConsoleApiHandler(
   store: VaultStoreHandle,
   dataDir: string,
+  options?: LiveConsoleApiOptions,
 ): (request: RawHttpRequest) => Promise<HttpResponseSpec | undefined> {
   const session: ConsoleSessionState = {
     counter: 0,
@@ -910,6 +929,28 @@ export function createLiveConsoleApiHandler(
   const getBackend = (): Promise<StorageBackendHandle> => {
     cachedBackend ??= Effect.runPromise(makeStorageVaultBackend(store));
     return cachedBackend;
+  };
+  const cacheTtlMs = options?.remoteCacheTtlMs ?? 5_000;
+  let cachedRemote: { readonly key: string; readonly probedAtMs: number; readonly value: RemoteAccessReadiness } | undefined;
+  const resolveBinding = (): LiveConsoleBinding =>
+    options?.getBinding?.() ?? { host: "127.0.0.1", port: 4180, tlsEnabled: false };
+  const readRemoteAccess = async (forceRefresh = false): Promise<RemoteAccessReadiness> => {
+    const binding = resolveBinding();
+    const key = `${binding.host}:${String(binding.port)}:${String(binding.tlsEnabled)}:${binding.issuer ?? ""}`;
+    const nowMs = Date.now();
+    if (!forceRefresh && cachedRemote !== undefined && cachedRemote.key === key && nowMs - cachedRemote.probedAtMs < cacheTtlMs) {
+      return cachedRemote.value;
+    }
+    const fresh = options?.probeRemote
+      ? await options.probeRemote(binding)
+      : await probeRemoteAccess({
+          host: binding.host,
+          port: binding.port,
+          tlsEnabled: binding.tlsEnabled,
+          ...(binding.issuer ? { explicitIssuer: binding.issuer } : {}),
+        });
+    cachedRemote = { key, probedAtMs: nowMs, value: fresh };
+    return fresh;
   };
 
   return async (request: RawHttpRequest): Promise<HttpResponseSpec | undefined> => {
@@ -923,9 +964,14 @@ export function createLiveConsoleApiHandler(
       });
     }
 
+    if (request.pathname === "/api/console/remote" && request.method.toUpperCase() === "GET") {
+      const remoteAccess = await readRemoteAccess(true);
+      return jsonResponse(200, remoteAccess);
+    }
+
     if (request.pathname === "/api/console/snapshot" && request.method.toUpperCase() === "GET") {
-      const backend = await getBackend();
-      const snapshot = await buildLiveSnapshot(store, backend, dataDir, session);
+      const [backend, remoteAccess] = await Promise.all([getBackend(), readRemoteAccess(false)]);
+      const snapshot = await buildLiveSnapshot(store, backend, dataDir, session, remoteAccess);
       return jsonResponse(200, snapshot);
     }
 
@@ -986,14 +1032,21 @@ export function createLiveConsoleApiHandler(
         return jsonResponse(400, { error: "INVALID_ACTION", message: "Missing action field" });
       }
       const backend = await getBackend();
-      const handled =
-        (await handlePolicyAction(store, dataDir, session, req.action, req.payload)) ||
-        (await handleVaultAndGraphAction(store, session, req.action, req.payload)) ||
-        (await handleDispatchAndProjectionAction(store, backend, session, req.action, req.payload));
+      const forceRemoteRefresh = req.action === "refreshRemote";
+      const handled = forceRemoteRefresh
+        ? (() => {
+            session.counter += 1;
+            session.lastNotice = "Refreshed live Tailscale & macOS remote-access probe";
+            return true;
+          })()
+        : (await handlePolicyAction(store, dataDir, session, req.action, req.payload)) ||
+          (await handleVaultAndGraphAction(store, session, req.action, req.payload)) ||
+          (await handleDispatchAndProjectionAction(store, backend, session, req.action, req.payload));
       if (!handled) {
         return jsonResponse(400, { error: "UNKNOWN_ACTION", message: `Unknown console action "${req.action}"` });
       }
-      const snapshot = await buildLiveSnapshot(store, backend, dataDir, session);
+      const remoteAccess = await readRemoteAccess(forceRemoteRefresh);
+      const snapshot = await buildLiveSnapshot(store, backend, dataDir, session, remoteAccess);
       return jsonResponse(200, snapshot);
     }
 

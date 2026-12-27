@@ -10,6 +10,7 @@ import {
   readVaultCursor,
   sha256Hex,
   Vault,
+  type RemoteAccessReadiness,
 } from "@nubstack/core"
 
 export type GrantPresetId = "full-personal" | "dev-only" | "custom"
@@ -99,6 +100,7 @@ export interface ConsoleSnapshot {
     readonly totalAudit: number
     readonly totalSecrets: number
   }
+  readonly remoteAccess?: RemoteAccessReadiness
   readonly policy: Policy.PolicyState
   readonly vault: Vault.VaultState
   readonly dispatch: Dispatch.DispatchState
@@ -177,6 +179,7 @@ export type ConsoleActionRequest =
     }
   | { readonly action: "approveAndDispatch"; readonly payload: { readonly capsuleId: string } }
   | { readonly action: "revokeCapsule"; readonly payload: { readonly capsuleId: string } }
+  | { readonly action: "refreshRemote" }
 
 export const ALL_POLICY_SPACES: readonly Policy.PolicySpace[] = [
   "SpacePersonalComms",
@@ -864,6 +867,8 @@ export effect function dispatchConsoleAction(request: ConsoleActionRequest) {
       return try approveAndDispatchCapsule(request.payload.capsuleId)
     case "revokeCapsule":
       return try revokeProjectionCapsule(request.payload.capsuleId)
+    case "refreshRemote":
+      return try readSnapshot()
   }
 }
 

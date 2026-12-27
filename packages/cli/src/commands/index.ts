@@ -10,6 +10,7 @@ import { mcpCommand } from "./mcp.ts";
 import { personCommand } from "./person.ts";
 import { postureCommand } from "./posture.ts";
 import { projectionCommand } from "./projection.ts";
+import { remoteCommand } from "./remote.ts";
 import { runnerCommand } from "./runner.ts";
 import { searchCommand } from "./search.ts";
 import { serveCommand } from "./serve.ts";
@@ -35,4 +36,5 @@ export const commands: readonly RegisteredCommand[] = [
   auditCommand,
   daemonCommand,
   tlsCommand,
+  remoteCommand,
 ];

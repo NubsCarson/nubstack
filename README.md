@@ -148,6 +148,36 @@ Every security boundary in nubstack is formally modeled in Quint (`spec/*/index.
 
 ---
 
+## Always-On Phone-to-Mac Remote Access (Tailscale + macOS Wake Guard)
+
+Reach your home Mac's nubstack `/mcp` server securely from **ChatGPT iPhone, Claude Mobile, or Alpha Phone** anywhere on cellular or Wi-Fi — with **zero port forwarding**, automatic CA-trusted HTTPS over your private tailnet, and your `/console` Security Airgap strictly locked to loopback (`127.0.0.1`) on your Mac:
+
+```sh
+# 1. Inspect live Tailscale status, MagicDNS HTTPS, macOS sleep guard, and Tailscale-first URL resolution:
+nubstack remote status --json
+
+# 2. Print a read-only, tailored Phone-to-Mac setup plan (never mutates macOS settings or installs packages):
+nubstack remote setup --port 4180
+
+# 3. Run full remote readiness checks (Tailscale, Serve, pmset sleep guard, local vault & daemon health):
+nubstack remote doctor --data-dir ~/.nubstack --json
+```
+
+**Manual 3-Step Mac Setup (read-only guidance from `nubstack remote setup`):**
+
+1. **Install & sign in to Tailscale** on both your Mac (`brew install --cask tailscale` or the App Store app, then `tailscale up`) and your phone, and enable **MagicDNS** + **HTTPS Certificates** in the Tailscale Admin Console.
+2. **Proxy local loopback over Tailscale Serve HTTPS** (tailnet-private, never exposed to the public internet):
+   ```sh
+   tailscale serve --bg https / http://127.0.0.1:4180
+   nubstack serve --port 4180 --issuer https://<your-mac>.<your-tailnet>.ts.net --relay --watch
+   ```
+   *(When `tailscale serve` is active on your port, `nubstack serve` automatically resolves Tailscale MagicDNS HTTPS first — falling back cleanly in order: **Tailscale MagicDNS HTTPS → Tailscale IPv4 → LAN IP → loopback** — and surfaces live Tailscale + macOS sleep-guard readiness in `/console`.)*
+3. **Keep your Mac awake while plugged in** so your phone can reach it 24/7:
+   - Session-only (no `sudo`): `caffeinate -s`
+   - Permanent (System Settings): **System Settings → Battery / Energy → Options → Prevent automatic sleeping on power adapter when the display is off** + **Wake for network access** (or manually run `sudo pmset -c sleep 0 womp 1`), plus `nubstack daemon install --port 4180` for automatic startup on login.
+
+---
+
 ## Phone ChatGPT → Mac Claude Code Cross-Device Dispatch
 
 Dispatch a coding task from your phone (ChatGPT Remote MCP or Alpha Phone ElizaOS) directly to Claude Code or Codex running on your Mac or Linux VPS:
@@ -310,6 +340,7 @@ pnpm cli status [--package <name|path>] [--data-dir <dir>] [--json]
 pnpm cli serve [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--tls] [--tls-cert <path>] [--tls-key <path>] [--tls-self-signed] [--relay] [--watch] [--watch-sources <csv>] [--watch-path <dir>] [--poll-ms <ms>] [--sync-relay <url>] [--runner <id>] [--smoke] [--json]
 pnpm cli daemon <install|uninstall|status> [--data-dir <dir>] [--host <host>] [--port <port>] [--issuer <url>] [--sync-relay <url>] [--runner <id>] [--dry-run] [--json]
 pnpm cli tls <status|self-signed|tailscale> [--data-dir <dir>] [--hosts <csv>] [--ips <csv>] [--days <n>] [--domain <fqdn>] [--cert <path>] [--key <path>] [--force] [--json]
+pnpm cli remote <status|setup|doctor> [--port <n>] [--host <host>] [--data-dir <dir>] [--tls] [--issuer <url>] [--tailscale-bin <path>] [--json]
 pnpm cli mcp [--data-dir <dir>] [--grant <id>] [--actor <name>] [--human-confirmed] [--describe] [--json]
 pnpm cli ingest --source <files|antigravity|codex|claude-code|imessage|discord|telegram|email|discord-live|telegram-live|gmail-live|imap-live|all> [--path <path>] [--cred-id <id>] [--channels <csv>] [--imap-host <host>] [--json]
 pnpm cli search <query> [--space <csv>] [--source <csv>] [--kind <csv>] [--person <id>] [--grant <id>] [--human-confirmed] [--json]
@@ -340,7 +371,7 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 | `packages/sync` | `@nubstack/sync` | MIT `did:key` + UCAN + Envelope v1/v2 hybrid PQ (`ML-KEM-768` + `ML-DSA-65`) HLC capsules + sealed `node.json` identities + HTTP/S3/Blossom/TinyCloud transports |
 | `packages/sync-tinycloud` | `@nubstack/sync-tinycloud` | Optional MIT TinyCloud KV adapter & `nubstack-sync-tinycloud` CLI implementing `TinyCloudBlobClient` (zero EGPL runtime deps; optional `@tinycloud/node-sdk` peer) |
 | `packages/mcp` | `@nubstack/mcp` | Local `stdio` + OAuth 2.1 PKCE S256 Streamable HTTP/HTTPS MCP server, 14 Ajv-validated tools, local runner daemon |
-| `packages/cli` | `@nubstack/cli` | 17 typed CLI subcommands (`npx @nubstack/cli <cmd> --json`), MIT LAN TLS helper (`tls` / `serve --tls`), OS daemon installer, npm bundler & live Console FTS5 API |
+| `packages/cli` | `@nubstack/cli` | 18 typed CLI subcommands (`npx @nubstack/cli <cmd> --json`), Tailscale & macOS always-on remote readiness (`remote`), MIT LAN TLS helper (`tls` / `serve --tls`), OS daemon installer, npm bundler & live Console FTS5 API |
 | `packages/eliza-bridge` | `@elizaos/plugin-nubstack` | Thin ElizaOS v4 Memory/File provider & Actions bridge |
 | `apps/console` | `@nubstack/console` | Clean `nubstack.dev` skill launcher + hidden live `/console` Security Airgap, FTS5 Search, File Drop, People Graph, Dispatch & Projection UI |
 | `skills/nubstack/SKILL.md` | Agent Skill | Canonical zero-touch skill served at `/SKILL.md` and `/.well-known/agent-skills/nubstack/SKILL.md` |

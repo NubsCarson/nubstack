@@ -74,7 +74,7 @@ async function runJson(argv: readonly string[]): Promise<{ readonly code: number
 }
 
 describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', () => {
-  test('lists all 17 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
+  test('lists all 18 registered commands in human and JSON help output (spec/vault/index.md, "Story: Ingest items across read-only connectors with monotonic cursors")', async () => {
     const human = createRecorder();
     expect(await runCli({ argv: ["--help"], commands, rootDir: templateRoot, cwd: templateRoot, io: human.io })).toBe(0);
     expect(human.out()).toContain("Usage: nubstack <command> [options]");
@@ -83,6 +83,7 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
     expect(human.out()).toContain("dispatch");
     expect(human.out()).toContain("daemon");
     expect(human.out()).toContain("tls");
+    expect(human.out()).toContain("remote");
 
     const structured = await runJson(["help"]);
     expect(structured.code).toBe(0);
@@ -106,6 +107,7 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       "audit",
       "daemon",
       "tls",
+      "remote",
     ]);
 
     const single = await runJson(["status", "--help"]);
@@ -1333,6 +1335,197 @@ describe('project CLI (spec/vault/index.md, "Story: Ingest items across read-onl
       await new Promise<void>((resolve) => {
         mockApi.close(() => resolve());
       });
+      fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  test('runs nubstack remote status, setup, and doctor hermetically and exposes live remoteAccess in Console API (spec/policy/index.md, "Story: Protect credentials and enforce three vault security postures"; spec/dispatch/index.md, "Story: Register runners and caller grants while keeping credentials airgapped")', async () => {
+    const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nubstack-remote-cli-"));
+    const vaultDir = path.join(tmpRoot, "vault");
+    try {
+      expect((await runJson(["init", "--data-dir", vaultDir, "--posture", "Compartments"])).code).toBe(0);
+
+      const badPort = await runJson(["remote", "status", "--port", "0"]);
+      expect(badPort.code).toBe(2);
+      const badAction = await runJson(["remote", "bogus"]);
+      expect(badAction.code).toBe(2);
+
+      const statusRes = await runJson([
+        "remote",
+        "status",
+        "--port",
+        "4185",
+        "--tailscale-bin",
+        "/nonexistent/tailscale-binary",
+      ]);
+      expect(statusRes.code).toBe(0);
+      const statusData = statusRes.json.data as {
+        readonly readiness: string;
+        readonly port: number;
+        readonly tailscale: { readonly installed: boolean; readonly backendState: string };
+        readonly urls: { readonly localConsoleUrl: string; readonly recommendedMcpUrl: string };
+      };
+      expect(statusData.readiness).toBe("not-installed");
+      expect(statusData.port).toBe(4185);
+      expect(statusData.tailscale.installed).toBe(false);
+      expect(statusData.tailscale.backendState).toBe("NotInstalled");
+      expect(statusData.urls.localConsoleUrl).toBe("http://127.0.0.1:4185/console");
+      expect(statusData.urls.recommendedMcpUrl.endsWith("/mcp")).toBe(true);
+
+      const setupRes = await runJson([
+        "remote",
+        "setup",
+        "--port",
+        "4185",
+        "--tailscale-bin",
+        "/nonexistent/tailscale-binary",
+      ]);
+      expect(setupRes.code).toBe(0);
+      const setupData = setupRes.json.data as {
+        readonly mutated: boolean;
+        readonly commands: {
+          readonly installTailscale: string;
+          readonly tailscaleServe: string;
+          readonly keepAwakeSession: string;
+          readonly keepAwakeSystem: string;
+        };
+      };
+      expect(setupData.mutated).toBe(false);
+      expect(setupData.commands.installTailscale).toBe("brew install --cask tailscale");
+      expect(setupData.commands.tailscaleServe).toBe("tailscale serve --bg https / http://127.0.0.1:4185");
+      expect(setupData.commands.keepAwakeSession).toBe("caffeinate -s");
+      expect(setupData.commands.keepAwakeSystem).toBe("sudo pmset -c sleep 0 womp 1");
+
+      const doctorRes = await runJson([
+        "remote",
+        "doctor",
+        "--data-dir",
+        vaultDir,
+        "--port",
+        "4185",
+        "--tailscale-bin",
+        "/nonexistent/tailscale-binary",
+      ]);
+      expect(doctorRes.code).toBe(0);
+      const doctorData = doctorRes.json.data as {
+        readonly vaultInitialized: boolean;
+        readonly checks: readonly { readonly id: string; readonly ok: boolean }[];
+      };
+      expect(doctorData.vaultInitialized).toBe(true);
+      expect(doctorData.checks.find((c) => c.id === "local-vault")?.ok).toBe(true);
+      expect(doctorData.checks.find((c) => c.id === "tailscale-installed")?.ok).toBe(false);
+
+      const smokeRes = await runJson(["serve", "--port", "0", "--smoke", "--data-dir", vaultDir]);
+      expect(smokeRes.code).toBe(0);
+      const smokeRemote = (smokeRes.json.data as { readonly remote?: { readonly urls?: { readonly recommendedMcpUrl?: string } } }).remote;
+      expect(smokeRemote?.urls?.recommendedMcpUrl?.endsWith("/mcp")).toBe(true);
+
+      const store = await Effect.runPromise(openVaultStore({ dataDir: vaultDir }));
+      let probeCount = 0;
+      try {
+        const consoleApi = createLiveConsoleApiHandler(store, vaultDir, {
+          getBinding: () => ({ host: "127.0.0.1", port: 4180, tlsEnabled: false }),
+          probeRemote: (binding) => {
+            probeCount += 1;
+            return Promise.resolve({
+              probedAt: `2026-12-27T02:00:0${String(probeCount)}.000Z`,
+              readiness: "ready",
+              port: binding.port,
+              host: binding.host,
+              tlsEnabled: binding.tlsEnabled,
+              phoneReachable: true,
+              tailscale: {
+                installed: true,
+                binary: "tailscale",
+                backendState: "Running",
+                connected: true,
+                dnsName: "mac-studio.tail1234.ts.net",
+                magicDnsEnabled: true,
+                ipv4: "100.101.102.103",
+                httpsCertsEnabled: true,
+                serveActive: true,
+                serveTargetsPort: true,
+                serveHttpsUrl: "https://mac-studio.tail1234.ts.net",
+                serveProxyTarget: "http://127.0.0.1:4180",
+                serveHandlers: ["https://mac-studio.tail1234.ts.net -> http://127.0.0.1:4180"],
+                peerCount: 2,
+                onlinePeerCount: 2,
+              },
+              sleep: {
+                platform: "darwin",
+                supported: true,
+                status: "ready",
+                acSleepMinutes: 0,
+                acWakeOnLan: true,
+                hint: "AC Power sleep is disabled (sleep=0).",
+              },
+              urls: {
+                tier: "tailscale-https",
+                recommendedBaseUrl: "https://mac-studio.tail1234.ts.net",
+                recommendedMcpUrl: "https://mac-studio.tail1234.ts.net/mcp",
+                localConsoleUrl: "http://127.0.0.1:4180/console",
+                candidates: [],
+              },
+              commands: {
+                installTailscale: "brew install --cask tailscale",
+                tailscaleUp: "tailscale up",
+                tailscaleServe: "tailscale serve --bg https / http://127.0.0.1:4180",
+                tailscaleServeReset: "tailscale serve reset",
+                startServer: "nubstack serve --port 4180 --issuer https://mac-studio.tail1234.ts.net --relay --watch",
+                installDaemon: "nubstack daemon install --port 4180 --issuer https://mac-studio.tail1234.ts.net",
+                keepAwakeSession: "caffeinate -s",
+                keepAwakeSystem: "sudo pmset -c sleep 0 womp 1",
+              },
+              diagnostics: [],
+              nextSteps: [],
+            });
+          },
+        });
+        const server = await Effect.runPromise(
+          Effect.provide(
+            startHttpMcpServer({
+              host: "127.0.0.1",
+              port: 0,
+              extraHandler: (req) => consoleApi(req),
+            }),
+            makeVaultStoreMcpLayer(store),
+          ),
+        );
+        try {
+          const snapRes = await fetch(`${server.url}/api/console/snapshot`, {
+            headers: { accept: "application/json" },
+          });
+          expect(snapRes.status).toBe(200);
+          const snap = (await snapRes.json()) as LiveConsoleSnapshot;
+          expect(snap.remoteAccess?.readiness).toBe("ready");
+          expect(snap.remoteAccess?.urls.recommendedMcpUrl).toBe("https://mac-studio.tail1234.ts.net/mcp");
+          expect(probeCount).toBe(1);
+
+          const proxiedRemoteRes = await fetch(`${server.url}/api/console/remote`, {
+            headers: { accept: "application/json", "x-forwarded-for": "100.64.1.5" },
+          });
+          expect(proxiedRemoteRes.status).toBe(403);
+
+          const remoteRes = await fetch(`${server.url}/api/console/remote`, {
+            headers: { accept: "application/json" },
+          });
+          expect(remoteRes.status).toBe(200);
+          expect(probeCount).toBe(2);
+
+          const refreshRes = await fetch(`${server.url}/api/console/action`, {
+            method: "POST",
+            headers: { "content-type": "application/json", "x-nubstack-console": "1" },
+            body: JSON.stringify({ action: "refreshRemote" }),
+          });
+          expect(refreshRes.status).toBe(200);
+          expect(probeCount).toBe(3);
+        } finally {
+          await server.close();
+        }
+      } finally {
+        await Effect.runPromise(store.close());
+      }
+    } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
     }
   });

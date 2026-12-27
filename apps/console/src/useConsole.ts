@@ -92,6 +92,7 @@ function storeFor(runtime: ConsoleRuntime): ConsoleStore {
       state.snapshot.mode === next.snapshot.mode &&
       state.snapshot.dataDir === next.snapshot.dataDir &&
       Object.is(state.snapshot.stats, next.snapshot.stats) &&
+      Object.is(state.snapshot.remoteAccess, next.snapshot.remoteAccess) &&
       Object.is(state.snapshot.policy, next.snapshot.policy) &&
       Object.is(state.snapshot.vault, next.snapshot.vault) &&
       Object.is(state.snapshot.dispatch, next.snapshot.dispatch) &&
@@ -283,6 +284,7 @@ export interface ConsoleActions {
   readonly editCapsule: (capsuleId: string, nextPayloadJson: string) => void;
   readonly approveAndDispatch: (capsuleId: string) => void;
   readonly revokeCapsule: (capsuleId: string) => void;
+  readonly refreshRemote: () => void;
 }
 
 export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
@@ -324,6 +326,7 @@ export function useConsole(runtime: ConsoleRuntime = defaultConsoleRuntime): {
         store.dispatch({ action: "editCapsule", payload: { capsuleId, nextPayloadJson } }),
       approveAndDispatch: (capsuleId) => store.dispatch({ action: "approveAndDispatch", payload: { capsuleId } }),
       revokeCapsule: (capsuleId) => store.dispatch({ action: "revokeCapsule", payload: { capsuleId } }),
+      refreshRemote: () => store.dispatch({ action: "refreshRemote" }),
     }),
     [store],
   );

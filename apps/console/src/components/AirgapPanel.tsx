@@ -3,6 +3,7 @@ import { Alert, Button, Card, CardTitle, Checkbox, Input, Label, cn } from "@rep
 import { useState, type FormEvent } from "react";
 import { ALL_POLICY_SPACES, type ConsoleSnapshot } from "../runtime.vibe";
 import type { ConsoleActions } from "../useConsole.ts";
+import { RemoteAccessCard } from "./RemoteAccessCard.tsx";
 
 export const POSTURE_INDICATOR: Readonly<Record<Policy.VaultPosture, string>> = {
   OpenVault: "bg-warn",
@@ -521,6 +522,7 @@ export function AirgapPanel({ snapshot, actions }: AirgapPanelProps) {
           <AuditLogCard snapshot={snapshot} />
         </div>
         <div className="flex flex-col gap-6 lg:col-span-5">
+          <RemoteAccessCard snapshot={snapshot} actions={actions} />
           <CredentialsVaultCard snapshot={snapshot} actions={actions} />
         </div>
       </div>

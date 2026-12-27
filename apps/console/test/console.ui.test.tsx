@@ -240,6 +240,8 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
     expect(container.textContent).toContain("No Local nubstack Node Connected");
     expect(container.textContent).not.toContain("ElizaOS · iPhone");
     expect(container.textContent).not.toContain("cred-imessage-ro");
+    expect(container.textContent).not.toContain("Tailscale HTTPS Ready");
+    expect(container.textContent).not.toContain("ts.net");
   });
 
   test("renders live local console on /console backed by /api/console/snapshot, /api/console/search, and CSRF-guarded /api/console/action", async () => {
@@ -277,12 +279,65 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
         totalAudit: 14,
         totalSecrets: 1,
       },
+      remoteAccess: {
+        probedAt: "2026-12-27T02:00:00.000Z",
+        readiness: "ready" as const,
+        port: 4180,
+        host: "127.0.0.1",
+        tlsEnabled: false,
+        phoneReachable: true,
+        tailscale: {
+          installed: true,
+          binary: "tailscale",
+          backendState: "Running" as const,
+          connected: true,
+          dnsName: "mac-studio.tail1234.ts.net",
+          magicDnsEnabled: true,
+          ipv4: "100.101.102.103",
+          httpsCertsEnabled: true,
+          serveActive: true,
+          serveTargetsPort: true,
+          serveHttpsUrl: "https://mac-studio.tail1234.ts.net",
+          serveProxyTarget: "http://127.0.0.1:4180",
+          serveHandlers: ["https://mac-studio.tail1234.ts.net -> http://127.0.0.1:4180"],
+          peerCount: 3,
+          onlinePeerCount: 2,
+        },
+        sleep: {
+          platform: "darwin",
+          supported: true,
+          status: "sleep-risk" as const,
+          acSleepMinutes: 10,
+          acWakeOnLan: false,
+          hint: "Mac sleeps after 10 min on AC power, which drops remote phone access. Use `caffeinate -s` or disable automatic sleeping on AC power in System Settings.",
+        },
+        urls: {
+          tier: "tailscale-https" as const,
+          recommendedBaseUrl: "https://mac-studio.tail1234.ts.net",
+          recommendedMcpUrl: "https://mac-studio.tail1234.ts.net/mcp",
+          localConsoleUrl: "http://127.0.0.1:4180/console",
+          candidates: [],
+        },
+        commands: {
+          installTailscale: "brew install --cask tailscale",
+          tailscaleUp: "tailscale up",
+          tailscaleServe: "tailscale serve --bg https / http://127.0.0.1:4180",
+          tailscaleServeReset: "tailscale serve reset",
+          startServer: "nubstack serve --port 4180 --issuer https://mac-studio.tail1234.ts.net --relay --watch",
+          installDaemon: "nubstack daemon install --port 4180 --issuer https://mac-studio.tail1234.ts.net",
+          keepAwakeSession: "caffeinate -s",
+          keepAwakeSystem: "sudo pmset -c sleep 0 womp 1",
+        },
+        diagnostics: [],
+        nextSteps: [],
+      },
     };
     const afterPosture = {
       ...backendRuntime.runSync(switchVaultPosture("Paranoid")),
       mode: "live" as const,
       dataDir: "/tmp/nubstack-live",
       stats: initialLive.stats,
+      remoteAccess: initialLive.remoteAccess,
     };
 
     const ftsMatch: ConsoleSearchResult = {
@@ -338,6 +393,10 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
     expect(container.querySelector('[aria-label="Console connection mode"]')?.textContent).toBe("Live Node");
     expect(container.textContent).toContain("47,116");
     expect(container.textContent).toContain("/tmp/nubstack-live");
+    expect(container.querySelector('[aria-label="Remote access readiness"]')?.textContent).toBe("Tailscale HTTPS Ready");
+    expect(container.textContent).toContain("https://mac-studio.tail1234.ts.net/mcp");
+    expect(container.textContent).toContain("Sleep Risk");
+    expect(container.textContent).toContain("caffeinate -s");
 
     await act(async () => {
       findButton(container, "Paranoid").click();
@@ -351,6 +410,14 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
     expect(actionCall?.csrf).toBe("1");
     expect(actionCall?.body).toContain('"action":"setPosture"');
     expect(container.querySelector('output[aria-label="Active posture"]')?.textContent).toContain("Paranoid");
+
+    await act(async () => {
+      findButton(container, "Refresh Probe").click();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(calls.some((c) => c.url.endsWith("/api/console/action") && c.body.includes('"action":"refreshRemote"'))).toBe(true);
 
     act(() => {
       findButton(container, "Files & Search").click();
@@ -383,5 +450,86 @@ describe("nubstack Public Landing & Hidden Live Console UI", () => {
       findButton(container, "Projection Gate").click();
     });
     expect(container.textContent).toContain("No projection capsules drafted yet");
+  });
+
+  test("renders honest Local Only remote access state when Tailscale is not installed", async () => {
+    const backendRuntime = createConsoleRuntime();
+    const localOnlyLive = {
+      ...backendRuntime.runSync(readSnapshot()),
+      mode: "live" as const,
+      dataDir: "/tmp/nubstack-local",
+      remoteAccess: {
+        probedAt: "2026-12-27T02:05:00.000Z",
+        readiness: "not-installed" as const,
+        port: 4180,
+        host: "127.0.0.1",
+        tlsEnabled: false,
+        phoneReachable: false,
+        tailscale: {
+          installed: false,
+          binary: "tailscale",
+          backendState: "NotInstalled" as const,
+          connected: false,
+          magicDnsEnabled: false,
+          httpsCertsEnabled: false,
+          serveActive: false,
+          serveTargetsPort: false,
+          serveHandlers: [],
+          peerCount: 0,
+          onlinePeerCount: 0,
+          error: "Tailscale CLI not found on PATH",
+        },
+        sleep: {
+          platform: "darwin",
+          supported: true,
+          status: "ready" as const,
+          acSleepMinutes: 0,
+          acWakeOnLan: true,
+          hint: "AC Power sleep is disabled (sleep=0) with Wake for network access enabled.",
+        },
+        urls: {
+          tier: "loopback" as const,
+          recommendedBaseUrl: "http://127.0.0.1:4180",
+          recommendedMcpUrl: "http://127.0.0.1:4180/mcp",
+          localConsoleUrl: "http://127.0.0.1:4180/console",
+          candidates: [],
+        },
+        commands: {
+          installTailscale: "brew install --cask tailscale",
+          tailscaleUp: "tailscale up",
+          tailscaleServe: "tailscale serve --bg https / http://127.0.0.1:4180",
+          tailscaleServeReset: "tailscale serve reset",
+          startServer: "nubstack serve --port 4180 --issuer https://<your-mac>.<your-tailnet>.ts.net --relay --watch",
+          installDaemon: "nubstack daemon install --port 4180 --issuer https://<your-mac>.<your-tailnet>.ts.net",
+          keepAwakeSession: "caffeinate -s",
+          keepAwakeSystem: "sudo pmset -c sleep 0 womp 1",
+        },
+        diagnostics: [],
+        nextSteps: [],
+      },
+    };
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(localOnlyLive), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }),
+    );
+
+    const uiRuntime = createConsoleRuntime();
+    const { container, root } = mountRoot(() => {
+      void uiRuntime.dispose();
+      void backendRuntime.dispose();
+    });
+
+    await act(async () => {
+      root.render(<App runtime={uiRuntime} nodeOrigin="http://127.0.0.1:4180" initialPath="/console" />);
+      await Promise.resolve();
+    });
+
+    expect(container.querySelector('[aria-label="Remote access readiness"]')?.textContent).toBe("Local Only");
+    expect(container.textContent).toContain("http://127.0.0.1:4180/mcp");
+    expect(container.textContent).toContain("Awake on AC");
+    expect(container.textContent).toContain("brew install --cask tailscale");
+    expect(container.textContent).not.toContain("mac-studio.tail1234.ts.net");
   });
 });

@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { probeRemoteAccess } from "../remote-probe.ts";
 import { defineCommand } from "../runner.ts";
 import { resolveDataDir } from "../vault-context.ts";
 
@@ -248,6 +249,14 @@ export const daemonCommand = defineCommand({
         }
       }
 
+      const parsedPort = Number.parseInt(port, 10);
+      const numericPort = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 4180;
+      const remote = await probeRemoteAccess({
+        host,
+        port: numericPort,
+        ...(flags.issuer ? { explicitIssuer: flags.issuer.trim() } : {}),
+      });
+
       return {
         ok: true,
         data: {
@@ -257,6 +266,9 @@ export const daemonCommand = defineCommand({
           servicePath,
           dataDir,
           consoleUrl: `http://${host}:${port}/console`,
+          phoneMcpUrl: remote.urls.recommendedMcpUrl,
+          urlTier: remote.urls.tier,
+          remoteReadiness: remote.readiness,
           programArguments,
           dryRun,
           activated,
@@ -265,9 +277,10 @@ export const daemonCommand = defineCommand({
         },
         lines: [
           `${dryRun ? "Previewed" : "Installed"} nubstack daemon (${platform})`,
-          `  service: ${servicePath}`,
-          `  console: http://${host}:${port}/console`,
-          `  status:  ${activationNote}`,
+          `  service:   ${servicePath}`,
+          `  console:   http://${host}:${port}/console`,
+          `  phone MCP: ${remote.urls.recommendedMcpUrl} [${remote.urls.tier}]`,
+          `  status:    ${activationNote}`,
         ],
       };
     }
@@ -328,6 +341,14 @@ export const daemonCommand = defineCommand({
         healthy = false;
       }
 
+      const parsedPort = Number.parseInt(port, 10);
+      const numericPort = Number.isInteger(parsedPort) && parsedPort > 0 ? parsedPort : 4180;
+      const remote = await probeRemoteAccess({
+        host,
+        port: numericPort,
+        ...(flags.issuer ? { explicitIssuer: flags.issuer.trim() } : {}),
+      });
+
       return {
         ok: true,
         data: {
@@ -338,12 +359,16 @@ export const daemonCommand = defineCommand({
           installed,
           healthy,
           consoleUrl: `http://${host}:${port}/console`,
+          phoneMcpUrl: remote.urls.recommendedMcpUrl,
+          urlTier: remote.urls.tier,
+          remote,
           ...(health !== undefined ? { health } : {}),
         },
         lines: [
           `nubstack daemon (${platform}): installed=${String(installed)} running=${String(healthy)}`,
-          `  service: ${servicePath}`,
-          `  console: http://${host}:${port}/console`,
+          `  service:   ${servicePath}`,
+          `  console:   http://${host}:${port}/console`,
+          `  phone MCP: ${remote.urls.recommendedMcpUrl} [${remote.urls.tier}] (${remote.readiness})`,
         ],
       };
     }

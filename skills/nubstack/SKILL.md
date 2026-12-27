@@ -129,6 +129,21 @@ Endpoints served:
 
 Expose securely over Tailscale Serve or Cloudflare Tunnel with `--issuer https://<your-node-hostname>`.
 
+### Always-On Phone-to-Mac Remote Access (Tailscale + Sleep Guard)
+
+Before pairing a phone (ChatGPT iPhone, Claude Mobile, or Alpha Phone ElizaOS), inspect live Tailscale & macOS sleep-guard readiness (read-only — never mutate macOS system settings or run Homebrew without explicit user confirmation):
+
+```sh
+npx -y @nubstack/cli remote status --port 4180 --json
+npx -y @nubstack/cli remote setup --port 4180 --json
+npx -y @nubstack/cli remote doctor --data-dir ~/.nubstack --json
+```
+
+URL resolution follows **Tailscale MagicDNS HTTPS > Tailscale IPv4 > LAN IP > loopback**:
+- **Phone Remote MCP URL:** `https://<your-mac>.<your-tailnet>.ts.net/mcp` (after the user runs `tailscale serve --bg https / http://127.0.0.1:4180`)
+- **Local Airgap Console:** stays strictly loopback-locked at `http://127.0.0.1:4180/console` (never exposed over Tailscale Serve proxy headers!)
+- **Always-on Mac wake hint:** if `remote status` reports `sleep.status === "sleep-risk"`, share the read-only `caffeinate -s` or System Settings / `sudo pmset -c sleep 0 womp 1` guidance with the user so their Mac stays reachable while plugged in.
+
 ---
 
 ## 4. MCP Tool Reference (14 Strictly Validated Tools)

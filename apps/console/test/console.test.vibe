@@ -25,6 +25,7 @@ it.effect("Starts clean with zero mock data and enforces posture switching, isol
   provide makeConsoleLayer() {
     const start = try readSnapshot()
     try Effect.try(() => assert.strictEqual(start.mode, "disconnected"))
+    try Effect.try(() => assert.strictEqual(start.remoteAccess, undefined))
     try Effect.try(() => assert.strictEqual(start.policy.posture, "Compartments"))
     try Effect.try(() => assert.strictEqual(start.policy.grants.length, 0))
     try Effect.try(() => assert.strictEqual(start.vault.items.length, 0))

@@ -75,7 +75,7 @@ export default function ConsolePage({
               className="overflow-x-auto rounded-lg border border-border bg-background p-3 font-mono text-xs text-foreground"
             >
               <code>{`npx @nubstack/cli serve --relay --watch
-# then open http://127.0.0.1:4180/console`}</code>
+# open http://127.0.0.1:4180/console (or run: npx @nubstack/cli remote setup)`}</code>
             </pre>
             <div className="flex items-center justify-between gap-2">
               <a

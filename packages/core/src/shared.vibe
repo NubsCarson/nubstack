@@ -443,3 +443,110 @@ export function attestProjectionText(text: string): Projection.ScrubAttestation 
     containsSecrets: containsSecretText(text),
   }
 }
+
+export type TailscaleBackendState =
+  | "Running"
+  | "NeedsLogin"
+  | "Stopped"
+  | "Starting"
+  | "NoState"
+  | "NotInstalled"
+  | "Unknown"
+
+export type RemoteAccessReadinessStatus =
+  | "ready"
+  | "needs-serve"
+  | "needs-login"
+  | "not-installed"
+
+export type RemoteAccessUrlTier =
+  | "tailscale-https"
+  | "tailscale-ipv4"
+  | "lan"
+  | "loopback"
+
+export type MacSleepReadinessStatus =
+  | "ready"
+  | "sleep-risk"
+  | "unknown"
+  | "not-applicable"
+
+export interface TailscaleProbeSummary {
+  readonly installed: boolean
+  readonly binary: string
+  readonly backendState: TailscaleBackendState
+  readonly connected: boolean
+  readonly version?: string
+  readonly dnsName?: string
+  readonly magicDnsSuffix?: string
+  readonly magicDnsEnabled: boolean
+  readonly ipv4?: string
+  readonly ipv6?: string
+  readonly httpsCertsEnabled: boolean
+  readonly serveActive: boolean
+  readonly serveTargetsPort: boolean
+  readonly serveHttpsUrl?: string
+  readonly serveProxyTarget?: string
+  readonly serveHandlers: readonly string[]
+  readonly peerCount: number
+  readonly onlinePeerCount: number
+  readonly error?: string
+}
+
+export interface MacSleepReadiness {
+  readonly platform: string
+  readonly supported: boolean
+  readonly status: MacSleepReadinessStatus
+  readonly acSleepMinutes?: number
+  readonly batterySleepMinutes?: number
+  readonly acDisplaySleepMinutes?: number
+  readonly acWakeOnLan?: boolean
+  readonly acTcpKeepAlive?: boolean
+  readonly acPowerNap?: boolean
+  readonly hint: string
+  readonly error?: string
+}
+
+export interface RemoteAccessUrlCandidate {
+  readonly tier: RemoteAccessUrlTier
+  readonly label: string
+  readonly baseUrl: string
+  readonly mcpUrl: string
+  readonly reachableNow: boolean
+  readonly note: string
+}
+
+export interface ResolvedRemoteAccessUrls {
+  readonly tier: RemoteAccessUrlTier
+  readonly recommendedBaseUrl: string
+  readonly recommendedMcpUrl: string
+  readonly localConsoleUrl: string
+  readonly explicitIssuer?: string
+  readonly candidates: readonly RemoteAccessUrlCandidate[]
+}
+
+export interface RemoteSetupCommands {
+  readonly installTailscale: string
+  readonly tailscaleUp: string
+  readonly tailscaleServe: string
+  readonly tailscaleServeReset: string
+  readonly startServer: string
+  readonly installDaemon: string
+  readonly keepAwakeSession: string
+  readonly keepAwakeSystem: string
+}
+
+export interface RemoteAccessReadiness {
+  readonly probedAt: string
+  readonly readiness: RemoteAccessReadinessStatus
+  readonly port: number
+  readonly host: string
+  readonly tlsEnabled: boolean
+  readonly phoneReachable: boolean
+  readonly tailscale: TailscaleProbeSummary
+  readonly sleep: MacSleepReadiness
+  readonly urls: ResolvedRemoteAccessUrls
+  readonly commands: RemoteSetupCommands
+  readonly diagnostics: readonly string[]
+  readonly nextSteps: readonly string[]
+}

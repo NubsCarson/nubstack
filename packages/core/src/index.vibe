@@ -23,6 +23,16 @@ export {
   toErrorMessage,
   utf8Decode,
   utf8Encode,
+  type MacSleepReadiness,
+  type MacSleepReadinessStatus,
+  type RemoteAccessReadiness,
+  type RemoteAccessReadinessStatus,
+  type RemoteAccessUrlCandidate,
+  type RemoteAccessUrlTier,
+  type RemoteSetupCommands,
+  type ResolvedRemoteAccessUrls,
+  type TailscaleBackendState,
+  type TailscaleProbeSummary,
 } from "./shared.vibe"
 
 export const NUBSTACK_VERSION = "0.1.2"

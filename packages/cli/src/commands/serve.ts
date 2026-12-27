@@ -14,7 +14,9 @@ import {
 import { createBlindRelayHandler, type DeltaOperation } from "@nubstack/sync";
 import { Effect, Fiber } from "effect";
 import { createLiveConsoleApiHandler } from "../console-api.ts";
-import { defineCommand } from "../runner.ts";
+import { probeRemoteAccess } from "../remote-probe.ts";
+import { defineCommand, type CliIo } from "../runner.ts";
+import type { RemoteAccessReadiness } from "@nubstack/core";
 import {
   generateSelfSignedLanCert,
   loadTlsKeypair,
@@ -201,6 +203,37 @@ function tryServeStatic(consoleDir: string | undefined, request: RawHttpRequest)
   };
 }
 
+function writeServeBanner(
+  io: CliIo,
+  url: string,
+  port: number,
+  tlsKeypair: TlsKeypair | undefined,
+  remoteAccess: RemoteAccessReadiness,
+  relayEnabled: boolean,
+): void {
+  io.writeOut(`nubstack server listening on ${url}\n`);
+  if (tlsKeypair) {
+    io.writeOut(`  TLS cert:      ${tlsKeypair.certPath} (key mode ${tlsKeypair.keyModeOctal})\n`);
+    for (const warning of tlsKeypair.warnings) {
+      io.writeOut(`  TLS warning:   ${warning}\n`);
+    }
+  }
+  io.writeOut(`  Local Console: ${url}/console (loopback airgap)\n`);
+  io.writeOut(`  MCP endpoint:  ${url}/mcp (OAuth 2.1 PKCE S256)\n`);
+  io.writeOut(`  Phone MCP URL: ${remoteAccess.urls.recommendedMcpUrl} [${remoteAccess.urls.tier}] (${remoteAccess.readiness})\n`);
+  if (!remoteAccess.phoneReachable) {
+    io.writeOut(`  Remote setup:  run \`nubstack remote setup --port ${String(port)}\` for Tailscale HTTPS from anywhere\n`);
+  }
+  if (remoteAccess.sleep.status === "sleep-risk") {
+    io.writeOut(`  Sleep guard:   ${remoteAccess.sleep.hint}\n`);
+  }
+  io.writeOut(`  Console API:   ${url}/api/console/snapshot\n`);
+  io.writeOut(`  Agent skill:   ${url}/SKILL.md\n`);
+  if (relayEnabled) {
+    io.writeOut(`  Blind relay:  ${url}/capsules\n`);
+  }
+}
+
 export const serveCommand = defineCommand({
   name: "serve",
   summary: "Start the nubstack local daemon (OAuth 2.1 Streamable HTTP/HTTPS /mcp, Live Console API, /SKILL.md, optional blind E2EE relay, and --watch autopilot)",
@@ -289,7 +322,32 @@ export const serveCommand = defineCommand({
 
     return withVaultStore(dataDir, async (store) => {
       const layer = makeVaultStoreMcpLayer(store);
-      const consoleApiHandler = createLiveConsoleApiHandler(store, dataDir);
+      let activePort = Number.isNaN(port) ? 4180 : port;
+      let activeIssuer = flags.issuer ?? (process.env.NUBSTACK_ISSUER?.trim() || undefined);
+      const preflightRemote =
+        activePort > 0
+          ? await probeRemoteAccess({
+              port: activePort,
+              host,
+              tlsEnabled,
+              ...(activeIssuer ? { explicitIssuer: activeIssuer } : {}),
+            })
+          : undefined;
+      if (
+        activeIssuer === undefined &&
+        preflightRemote?.tailscale.serveTargetsPort &&
+        preflightRemote.tailscale.serveHttpsUrl !== undefined
+      ) {
+        activeIssuer = preflightRemote.tailscale.serveHttpsUrl;
+      }
+      const consoleApiHandler = createLiveConsoleApiHandler(store, dataDir, {
+        getBinding: () => ({
+          host,
+          port: activePort,
+          tlsEnabled,
+          ...(activeIssuer ? { issuer: activeIssuer } : {}),
+        }),
+      });
       const nodeMeta = watchEnabled ? await ensureNodeIdentity(dataDir) : undefined;
       let tickInFlight = false;
       let lastTickSummary: {
@@ -344,13 +402,12 @@ export const serveCommand = defineCommand({
         }
       };
 
-      const issuer = flags.issuer ?? (process.env.NUBSTACK_ISSUER?.trim() || undefined);
       const running = await Effect.runPromise(
         Effect.provide(
           startHttpMcpServer({
             host,
-            port: Number.isNaN(port) ? 4180 : port,
-            ...(issuer ? { issuer } : {}),
+            port: activePort,
+            ...(activeIssuer ? { issuer: activeIssuer } : {}),
             ...(tlsKeypair ? { tls: { certPem: tlsKeypair.certPem, keyPem: tlsKeypair.keyPem } } : {}),
             skillFilePath,
             ...(blindRelay
@@ -375,6 +432,16 @@ export const serveCommand = defineCommand({
           layer,
         ),
       );
+      activePort = running.port;
+      const remoteAccess =
+        preflightRemote !== undefined && preflightRemote.port === running.port
+          ? preflightRemote
+          : await probeRemoteAccess({
+              port: running.port,
+              host,
+              tlsEnabled,
+              ...(activeIssuer ? { explicitIssuer: activeIssuer } : {}),
+            });
 
       if (flags.smoke) {
         const autopilotTick = watchEnabled ? await runAutopilotTick() : undefined;
@@ -395,6 +462,7 @@ export const serveCommand = defineCommand({
           url: running.url,
           port: running.port,
           tlsEnabled,
+          ...(activeIssuer ? { issuer: activeIssuer } : {}),
           ...(tlsKeypair ? { tlsCertPath: tlsKeypair.certPath, tlsKeyMode: tlsKeypair.keyModeOctal } : {}),
           health: healthJson,
           skillServed: skillRes.ok,
@@ -402,6 +470,7 @@ export const serveCommand = defineCommand({
           consoleSnapshotLive,
           relayEnabled: flags.relay,
           watchEnabled,
+          remote: remoteAccess,
           ...(autopilotTick !== undefined ? { autopilotTick } : {}),
         };
         if (!healthRes.ok || !skillRes.ok || !oauthRes.ok || !consoleSnapshotLive) {
@@ -421,20 +490,7 @@ export const serveCommand = defineCommand({
         };
       }
 
-      ctx.io.writeOut(`nubstack server listening on ${running.url}\n`);
-      if (tlsKeypair) {
-        ctx.io.writeOut(`  TLS cert:      ${tlsKeypair.certPath} (key mode ${tlsKeypair.keyModeOctal})\n`);
-        for (const warning of tlsKeypair.warnings) {
-          ctx.io.writeOut(`  TLS warning:   ${warning}\n`);
-        }
-      }
-      ctx.io.writeOut(`  Local Console: ${running.url}/console\n`);
-      ctx.io.writeOut(`  MCP endpoint:  ${running.url}/mcp (OAuth 2.1 PKCE S256)\n`);
-      ctx.io.writeOut(`  Console API:   ${running.url}/api/console/snapshot\n`);
-      ctx.io.writeOut(`  Agent skill:   ${running.url}/SKILL.md\n`);
-      if (flags.relay) {
-        ctx.io.writeOut(`  Blind relay:  ${running.url}/capsules\n`);
-      }
+      writeServeBanner(ctx.io, running.url, running.port, tlsKeypair, remoteAccess, flags.relay);
       const watchFiber = watchEnabled
         ? (() => {
             ctx.io.writeOut(
