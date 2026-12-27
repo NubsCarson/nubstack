@@ -1,6 +1,6 @@
 import { attestProjectionText, sha256Hex, type Projection } from "@nubstack/core"
 import type { Tool } from "@modelcontextprotocol/sdk/types.js"
-import { compileStrictSchema, type ValidationOutcome } from "./platform.ts"
+import { compileStrictSchema, safeJsonStringify, type ValidationOutcome } from "./platform.ts"
 
 export schema McpToolName =
   | "vault_search"
@@ -332,5 +332,5 @@ export function hashProjectionPayload(
     boundaries: payload.boundaries ? [...payload.boundaries] : [],
     cityRegion: payload.cityRegion ?? "",
   }
-  return sha256Hex(JSON.stringify(canonical))
+  return sha256Hex(safeJsonStringify(canonical))
 }

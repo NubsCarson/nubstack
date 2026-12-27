@@ -179,7 +179,7 @@ it.effect("Cross-device dispatch approval lifecycle and Projection exact-hash ga
       containsThirdPartyHandles: false,
       containsSecrets: false,
     }
-    const cleanPayload = JSON.stringify({ schema: "match.v1", focus: ["local-first"] })
+    const cleanPayload = try Effect.try(() => JSON.stringify({ schema: "match.v1", focus: ["local-first"] }))
     const cleanHash = sha256Hex(cleanPayload)
     try projectionMachine.send({
       type: "draftCapsule",
@@ -198,13 +198,15 @@ it.effect("Cross-device dispatch approval lifecycle and Projection exact-hash ga
       scrub: cleanScrub,
     })
 
+    const dirtyPayload = try Effect.try(() => JSON.stringify({ schema: "match.v1", leaked: "sk-live-secret999999" }))
     const dirtySecretAttempt = try editProjectionCapsule(
       "cap-1",
-      JSON.stringify({ schema: "match.v1", leaked: "sk-live-secret999999" }),
+      dirtyPayload,
     )
     try Effect.try(() => assert.ok(dirtySecretAttempt.metadata.lastNotice.includes("secrets")))
 
-    const edited = try editProjectionCapsule("cap-1", JSON.stringify({ schema: "match.v1", updated: true }))
+    const updatedPayload = try Effect.try(() => JSON.stringify({ schema: "match.v1", updated: true }))
+    const edited = try editProjectionCapsule("cap-1", updatedPayload)
     try Effect.try(() => assert.strictEqual(edited.projection.capsules.find((c) => c.capsuleId === "cap-1")?.status, "Drafted"))
 
     const dispatched = try approveAndDispatchCapsule("cap-1")

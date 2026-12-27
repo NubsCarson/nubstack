@@ -54,7 +54,7 @@ Read https://nubstack.dev/SKILL.md and follow it.
 ## Why nubstack?
 
 - **Agents ARE the frontend:** Store files, Markdown notes, iMessages (incoming + your own `is_from_me = 1` sent messages), Discord, Telegram, Email, and coding sessions from Antigravity, Codex, and Claude Code in one local Node 26 SQLite vault — then query, pin, and act on it from any local or mobile agent over **MCP (`stdio` + OAuth 2.1 PKCE S256 Streamable HTTP)**.
-- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, built on [Vibestack `v0.4.3`](https://vibestack.fun) & [VibeLang](https://vibelang.sh) (Effect 4), React + Tailwind v4 + shadcn/ui.
+- **Zero Docker, zero cloud lock-in, zero proprietary dependencies:** Pure Node 26 (`node:sqlite` concurrent WAL + FTS5 BM25 + `node:crypto`), pnpm workspaces, built on [Vibestack `v0.7.2`](https://github.com/SlopDotCash/vibestack) ([vibestack.fun](https://vibestack.fun)) & [VibeLang](https://vibelang.sh) (Effect 4), React + Tailwind v4 + shadcn/ui.
 - **Built for real multi-GB personal archives:** Streams multi-gigabyte JSONL rollout logs (`1.2 GB+` Codex files, thousands of Claude Code sessions) in $O(1)$ RAM via 256 KB chunked scanning and single-transaction SQLite WAL batching — **47,100+ items indexed in ~3.8 seconds** with zero daemon downtime.
 - **Hidden High-Trust Local Security Airgap (`/console`):** Served strictly by your live local/VPS SQLite node (zero mock data on the public landing site) — enter credentials locally without pasting them into chat, flip the 3-Posture Security Dial, run live SQLite FTS5 search, approve/revoke OAuth grants with a 1-click Kill Switch, drop SHA-256 files, approve cross-device tasks, and review scrubbed Network capsules.
 - **Mathematically proved security boundaries:** Every core invariant across storage, policy, projection, cross-device dispatch, and E2EE sync is modeled in Quint and **313/313 proved in Dafny 4.11** (zero `sorry`, zero trusted skips).
@@ -261,6 +261,18 @@ nubstack serve --tls --port 4180 --relay --watch
 
 ---
 
+## MIT Self-Hosted Core vs Optional Hosted Blind-Relay Tier
+
+nubstack keeps a strict, zero-lock-in boundary between the MIT open-source core and any optional hosted relay convenience tier:
+
+| Boundary | **MIT Self-Hosted Core** *(100% Open Source, Free Forever)* | **Optional Hosted Blind-Relay Tier** *(Zero-Knowledge Storage Only)* |
+| --- | --- | --- |
+| **Scope** | Full local Node 26 SQLite vault, SHA-256 blobs, Markdown mirror, all 8 read-only connectors + 4 live SecretVault pollers, all 14 MCP tools (`stdio` + OAuth 2.1 PKCE HTTP/HTTPS), cross-device dispatch, ElizaOS v4 bridge, Console airgap UI, `nubstack tls`, hybrid PQ Envelope v1/v2 sync, self-hosted `nubstack sync relay` / Docker relay, and S3 / R2 / MinIO / Blossom / TinyCloud transports. | Managed 24/7 blind HTTP ciphertext relay for users who prefer not to operate a VPS or object storage bucket for multi-device sync. |
+| **Data Visibility** | Everything stays on hardware you control (Mac, Linux, Windows, Raspberry Pi, NAS, or your own VPS). | **Ciphertext-only blind storage:** stores opaque, client-sealed E2EE HLC capsules (`Envelope v1/v2`, UCAN root-pinned). Never receives plaintext vaults, encryption keys, OAuth tokens, credentials, or People Graph metadata. |
+| **Lock-In & Portability** | Zero required cloud accounts, zero license keys, zero feature gating, zero telemetry. | Completely optional and hot-swappable — point `--relay` at your own `nubstack sync relay`, Docker container, S3/R2/MinIO, or Nostr Blossom at any time with zero migration friction. |
+
+---
+
 ## Self-Hosting with Docker (VPS, Raspberry Pi & NAS)
 
 Use native `npx @nubstack/cli` on Macs/laptops so local connectors (`chat.db`, coding sessions) and local dispatch runners work with zero Docker overhead. Use the hardened [Dockerfile](Dockerfile) + [docker-compose.yml](docker-compose.yml) (non-root `uid 10001`, read-only rootfs, `cap_drop: ALL`, `no-new-privileges`, loopback-locked `/api/console/*`) on Linux VPSs, Raspberry Pis, Synology/Unraid NASs, Coolify, or Fly.io:
@@ -333,12 +345,13 @@ pnpm cli audit [--kind <all|policy|dispatch|storage>] [--limit <n>] [--json]
 | `apps/console` | `@nubstack/console` | Clean `nubstack.dev` skill launcher + hidden live `/console` Security Airgap, FTS5 Search, File Drop, People Graph, Dispatch & Projection UI |
 | `skills/nubstack/SKILL.md` | Agent Skill | Canonical zero-touch skill served at `/SKILL.md` and `/.well-known/agent-skills/nubstack/SKILL.md` |
 
-Run full verification locally (requires Node 26+, pnpm 10+, and Dafny 4.11 via `pnpm doctor --install-dafny`):
+Run full verification locally (requires Node 26+, pnpm 10+, and Vibestack verification tools via `pnpm exec vibestack doctor --install`):
 
 ```sh
 pnpm build
 pnpm quick
 pnpm check
+pnpm exec vibestack qa run --all --no-cache
 ```
 
 ## License

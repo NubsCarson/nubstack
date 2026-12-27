@@ -424,22 +424,24 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
             const agTranscript = writeFixtureFile(
               tmp,
               "brain/conv-alpha/.system_generated/logs/transcript.jsonl",
-              [
-                JSON.stringify({
-                  step_index: 1,
-                  source: "user",
-                  type: "user_message",
-                  created_at: "2026-11-29T18:00:00.000Z",
-                  content: "Build read-only connectors without leaking AKIAIOSFODNN7EXAMPLE.",
-                }),
-                JSON.stringify({
-                  step_index: 2,
-                  source: "assistant",
-                  type: "response",
-                  created_at: "2026-11-29T18:00:05.000Z",
-                  content: { text: "Drafted VibeLang connector registry and vault guards." },
-                }),
-              ].join("\n") + "\n",
+              try Effect.try(() =>
+                [
+                  JSON.stringify({
+                    step_index: 1,
+                    source: "user",
+                    type: "user_message",
+                    created_at: "2026-11-29T18:00:00.000Z",
+                    content: "Build read-only connectors without leaking AKIAIOSFODNN7EXAMPLE.",
+                  }),
+                  JSON.stringify({
+                    step_index: 2,
+                    source: "assistant",
+                    type: "response",
+                    created_at: "2026-11-29T18:00:05.000Z",
+                    content: { text: "Drafted VibeLang connector registry and vault guards." },
+                  }),
+                ].join("\n") + "\n",
+              ),
             )
             const planFile = writeFixtureFile(
               tmp,
@@ -450,69 +452,75 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
             writeFixtureFile(
               tmp,
               "codex/2026/11/rollout-01.jsonl",
-              [
-                JSON.stringify({
-                  type: "session_meta",
-                  payload: { id: "codex-sess-01", cwd: "/workspace/nubstack" },
-                }),
-                JSON.stringify({
-                  type: "response_item",
-                  timestamp: "2026-11-29T18:10:00.000Z",
-                  payload: {
-                    type: "message",
-                    role: "user",
-                    content: [{ type: "input_text", text: "Verify monotonic cursors in vault." }],
-                  },
-                }),
-                JSON.stringify({
-                  type: "event_msg",
-                  timestamp: "2026-11-29T18:10:04.000Z",
-                  payload: {
-                    type: "agent_message",
-                    message: "All 55 vault Dafny obligations are proved.",
-                  },
-                }),
-              ].join("\n") + "\n",
+              try Effect.try(() =>
+                [
+                  JSON.stringify({
+                    type: "session_meta",
+                    payload: { id: "codex-sess-01", cwd: "/workspace/nubstack" },
+                  }),
+                  JSON.stringify({
+                    type: "response_item",
+                    timestamp: "2026-11-29T18:10:00.000Z",
+                    payload: {
+                      type: "message",
+                      role: "user",
+                      content: [{ type: "input_text", text: "Verify monotonic cursors in vault." }],
+                    },
+                  }),
+                  JSON.stringify({
+                    type: "event_msg",
+                    timestamp: "2026-11-29T18:10:04.000Z",
+                    payload: {
+                      type: "agent_message",
+                      message: "All 55 vault Dafny obligations are proved.",
+                    },
+                  }),
+                ].join("\n") + "\n",
+              ),
             )
             writeFixtureFile(
               tmp,
               "claude/projects/nubstack-vps/sess-42.jsonl",
-              [
-                JSON.stringify({
-                  type: "user",
-                  uuid: "u-1",
-                  sessionId: "claude-vps-42",
-                  cwd: "/srv/nubstack",
-                  gitBranch: "main",
-                  timestamp: "2026-11-29T18:20:00.000Z",
-                  message: { role: "user", content: "Run read-only sync check on Linux VPS." },
-                }),
-                JSON.stringify({
-                  type: "assistant",
-                  uuid: "a-1",
-                  sessionId: "claude-vps-42",
-                  cwd: "/srv/nubstack",
-                  gitBranch: "main",
-                  timestamp: "2026-11-29T18:20:03.000Z",
-                  message: {
-                    role: "assistant",
-                    content: [{ type: "text", text: "Sync capsules verified cleanly on VPS." }],
-                  },
-                }),
-              ].join("\n") + "\n",
+              try Effect.try(() =>
+                [
+                  JSON.stringify({
+                    type: "user",
+                    uuid: "u-1",
+                    sessionId: "claude-vps-42",
+                    cwd: "/srv/nubstack",
+                    gitBranch: "main",
+                    timestamp: "2026-11-29T18:20:00.000Z",
+                    message: { role: "user", content: "Run read-only sync check on Linux VPS." },
+                  }),
+                  JSON.stringify({
+                    type: "assistant",
+                    uuid: "a-1",
+                    sessionId: "claude-vps-42",
+                    cwd: "/srv/nubstack",
+                    gitBranch: "main",
+                    timestamp: "2026-11-29T18:20:03.000Z",
+                    message: {
+                      role: "assistant",
+                      content: [{ type: "text", text: "Sync capsules verified cleanly on VPS." }],
+                    },
+                  }),
+                ].join("\n") + "\n",
+              ),
             )
 
             const ag1 = try ingestAntigravity({ brainDir: `${tmp}/brain` }, { cursor: 0 })
             const ag2 = try ingestAntigravity({ brainDir: `${tmp}/brain` }, { cursor: ag1.nextCursor })
             appendFixtureFile(
               agTranscript,
-              JSON.stringify({
-                step_index: 3,
-                source: "assistant",
-                type: "response",
-                created_at: "2026-11-29T19:30:00.000Z",
-                content: "Incremental turn appended after cursor resume.",
-              }) + "\n",
+              try Effect.try(() =>
+                JSON.stringify({
+                  step_index: 3,
+                  source: "assistant",
+                  type: "response",
+                  created_at: "2026-11-29T19:30:00.000Z",
+                  content: "Incremental turn appended after cursor resume.",
+                }) + "\n",
+              ),
             )
             const ag3 = try ingestAntigravity({ brainDir: `${tmp}/brain` }, { cursor: ag2.nextCursor })
 
@@ -575,42 +583,46 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
             const discordPath = writeFixtureFile(
               tmp,
               "comms/discord-general.json",
-              JSON.stringify({
-                guild: { id: "g-1", name: "Eliza Builders" },
-                channel: { id: "ch-1", name: "architecture" },
-                messages: [
-                  {
-                    id: "1444000000000000101",
-                    timestamp: "2026-11-29T18:30:00.000Z",
-                    content: "Let us unify Shaw identities across iMessage, Discord, Telegram, and Email.",
-                    author: { id: "u-shaw", username: "Shaw_Dev", displayName: "Shaw" },
-                  },
-                  {
-                    id: "1444000000000000202",
-                    timestamp: "2026-11-29T18:31:00.000Z",
-                    content: "Self reply in Discord confirming read-only ingestion.",
-                    author: { id: "u-me", username: "nubs", displayName: "Nubs" },
-                  },
-                ],
-              }),
+              try Effect.try(() =>
+                JSON.stringify({
+                  guild: { id: "g-1", name: "Eliza Builders" },
+                  channel: { id: "ch-1", name: "architecture" },
+                  messages: [
+                    {
+                      id: "1444000000000000101",
+                      timestamp: "2026-11-29T18:30:00.000Z",
+                      content: "Let us unify Shaw identities across iMessage, Discord, Telegram, and Email.",
+                      author: { id: "u-shaw", username: "Shaw_Dev", displayName: "Shaw" },
+                    },
+                    {
+                      id: "1444000000000000202",
+                      timestamp: "2026-11-29T18:31:00.000Z",
+                      content: "Self reply in Discord confirming read-only ingestion.",
+                      author: { id: "u-me", username: "nubs", displayName: "Nubs" },
+                    },
+                  ],
+                }),
+              ),
             )
             const telegramPath = writeFixtureFile(
               tmp,
               "comms/telegram-export.json",
-              JSON.stringify({
-                name: "Shaw Direct",
-                type: "personal_chat",
-                id: 9001,
-                messages: [
-                  {
-                    id: 11,
-                    date_unixtime: "1764441100",
-                    from: "Shaw",
-                    from_username: "@ShawReal",
-                    text: ["Check out ", { type: "link", text: "https://ntwrk.party" }, " for projections."],
-                  },
-                ],
-              }),
+              try Effect.try(() =>
+                JSON.stringify({
+                  name: "Shaw Direct",
+                  type: "personal_chat",
+                  id: 9001,
+                  messages: [
+                    {
+                      id: 11,
+                      date_unixtime: "1764441100",
+                      from: "Shaw",
+                      from_username: "@ShawReal",
+                      text: ["Check out ", { type: "link", text: "https://ntwrk.party" }, " for projections."],
+                    },
+                  ],
+                }),
+              ),
             )
             const mboxPath = writeFixtureFile(
               tmp,
@@ -782,39 +794,43 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
             const tgBotPath = writeFixtureFile(
               tmp,
               "tg-updates.json",
-              JSON.stringify({
-                ok: true,
-                result: [
-                  {
-                    update_id: 501,
-                    message: {
-                      message_id: 88,
-                      date: 1764442000,
-                      chat: { id: 777, title: "Ops Feed" },
-                      from: { id: 42, first_name: "Shaw", username: "ShawBot" },
-                      text: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig status green",
+              try Effect.try(() =>
+                JSON.stringify({
+                  ok: true,
+                  result: [
+                    {
+                      update_id: 501,
+                      message: {
+                        message_id: 88,
+                        date: 1764442000,
+                        chat: { id: 777, title: "Ops Feed" },
+                        from: { id: 42, first_name: "Shaw", username: "ShawBot" },
+                        text: "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.payload.sig status green",
+                      },
                     },
-                  },
-                ],
-              }),
+                  ],
+                }),
+              ),
             )
             const imapJsonPath = writeFixtureFile(
               tmp,
               "gmail-snapshot.json",
-              JSON.stringify({
-                messages: [
-                  {
-                    uid: 901,
-                    messageId: "gmail-901@eliza.ai",
-                    threadId: "thr-901",
-                    from: "alt-shaw@eliza.ai",
-                    to: "nubs@example.com",
-                    subject: "SSH Key Rotation",
-                    date: "2026-11-29T19:00:00.000Z",
-                    body: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc123\n-----END OPENSSH PRIVATE KEY-----\nRotated safely.",
-                  },
-                ],
-              }),
+              try Effect.try(() =>
+                JSON.stringify({
+                  messages: [
+                    {
+                      uid: 901,
+                      messageId: "gmail-901@eliza.ai",
+                      threadId: "thr-901",
+                      from: "alt-shaw@eliza.ai",
+                      to: "nubs@example.com",
+                      subject: "SSH Key Rotation",
+                      date: "2026-11-29T19:00:00.000Z",
+                      body: "-----BEGIN OPENSSH PRIVATE KEY-----\nabc123\n-----END OPENSSH PRIVATE KEY-----\nRotated safely.",
+                    },
+                  ],
+                }),
+              ),
             )
 
             const tg1 = try ingestTelegram({ exportPaths: [tgBotPath], sourceId: "telegram-bot" }, { cursor: 0 })
@@ -874,38 +890,40 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
         const tmp = makeTempRoot()
         return try Effect.ensuring(
           effect {
-            const filler = "x".repeat(4000)
-            const telemetry = Array.from({ length: 80 }, (_, idx) =>
-              JSON.stringify({
-                timestamp: 1730000100000 + idx,
+            const jsonl = try Effect.try(() => {
+              const filler = "x".repeat(4000)
+              const telemetry = Array.from({ length: 80 }, (_, idx) =>
+                JSON.stringify({
+                  timestamp: 1730000100000 + idx,
+                  type: "response_item",
+                  payload: { type: "custom_tool_call_output", output: filler },
+                }),
+              )
+              const oversizedLine = JSON.stringify({
+                timestamp: 1730000200000,
                 type: "response_item",
-                payload: { type: "custom_tool_call_output", output: filler },
-              }),
-            )
-            const oversizedLine = JSON.stringify({
-              timestamp: 1730000200000,
-              type: "response_item",
-              payload: { type: "function_call_output", output: "y".repeat(4_300_000) },
+                payload: { type: "function_call_output", output: "y".repeat(4_300_000) },
+              })
+              return [
+                JSON.stringify({
+                  timestamp: 1730000000000,
+                  type: "session_meta",
+                  payload: { id: "stream-session-1", cwd: "/tmp/stream" },
+                }),
+                JSON.stringify({
+                  timestamp: 1730000001000,
+                  type: "response_item",
+                  payload: { type: "message", role: "user", content: "first turn before chunk boundary" },
+                }),
+                ...telemetry,
+                oversizedLine,
+                JSON.stringify({
+                  timestamp: 1730000300000,
+                  type: "response_item",
+                  payload: { type: "message", role: "assistant", content: "final turn after oversized line" },
+                }),
+              ].join("\n")
             })
-            const jsonl = [
-              JSON.stringify({
-                timestamp: 1730000000000,
-                type: "session_meta",
-                payload: { id: "stream-session-1", cwd: "/tmp/stream" },
-              }),
-              JSON.stringify({
-                timestamp: 1730000001000,
-                type: "response_item",
-                payload: { type: "message", role: "user", content: "first turn before chunk boundary" },
-              }),
-              ...telemetry,
-              oversizedLine,
-              JSON.stringify({
-                timestamp: 1730000300000,
-                type: "response_item",
-                payload: { type: "message", role: "assistant", content: "final turn after oversized line" },
-              }),
-            ].join("\n")
             writeFixtureFile(tmp, "codex/2026/11/30/stream.jsonl", jsonl)
 
             const batch = try ingestCodex({ sessionsDir: `${tmp}/codex` }, { cursor: 0 })
@@ -1483,7 +1501,7 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
         const botToken = "777000:AAFakeTelegramReadOnlyTokenSecret"
         const secretVault: SecretVaultReader = {
           effect readSecret(credId: string) {
-            if (credId === "cred:telegram-bot") return JSON.stringify({ botToken })
+            if (credId === "cred:telegram-bot") return try Effect.try(() => JSON.stringify({ botToken }))
             throw new MockSecretMissing({ credId })
           },
         }
@@ -1603,10 +1621,10 @@ describe('Read-only connector suite (spec/vault/index.md, "Story: Ingest items a
         const secretVault: SecretVaultReader = {
           effect readSecret(credId: string) {
             if (credId === "cred:gmail-ro") {
-              return JSON.stringify({ accessToken: "ya29.gmail-readonly-secret-token" })
+              return try Effect.try(() => JSON.stringify({ accessToken: "ya29.gmail-readonly-secret-token" }))
             }
             if (credId === "cred:imap-ro") {
-              return JSON.stringify({ username: "nubs@example.com", password: "imap-app-password-secret" })
+              return try Effect.try(() => JSON.stringify({ username: "nubs@example.com", password: "imap-app-password-secret" }))
             }
             throw new MockSecretMissing({ credId })
           },

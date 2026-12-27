@@ -113,6 +113,15 @@ export function tryParseJsonRecord(raw: string): Readonly<Record<string, unknown
   }
 }
 
+/** @throws {never} */
+export function safeJsonStringify(value: unknown, space?: number): string {
+  try {
+    return JSON.stringify(value, null, space) ?? "null";
+  } catch {
+    return '{"error":"unserializable_value"}';
+  }
+}
+
 export function tryParseJsonValue(raw: string): { readonly ok: true; readonly value: unknown } | { readonly ok: false } {
   try {
     return { ok: true, value: JSON.parse(raw) as unknown };

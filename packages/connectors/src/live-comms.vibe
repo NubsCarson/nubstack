@@ -896,12 +896,21 @@ export effect function pollDiscordHistory(
       if (afterId && afterId !== "0") {
         params.set("after", afterId)
       }
+      const encodedChannelId = try Effect.try({
+        try: () => encodeURIComponent(channelId),
+        catch: (cause) =>
+          new LivePollerTransportError({
+            poller: "discord",
+            status: 0,
+            detail: toErrorMessage(cause),
+          }),
+      })
       const res = try executeGuardedGet(
         "discord",
         transport,
         {
           method: "GET",
-          url: `${baseUrl}/api/v10/channels/${encodeURIComponent(channelId)}/messages?${params.toString()}`,
+          url: `${baseUrl}/api/v10/channels/${encodedChannelId}/messages?${params.toString()}`,
           headers: {
             authorization: `${authScheme} ${token}`,
             accept: "application/json",
@@ -1103,7 +1112,16 @@ export effect function pollTelegramUpdates(
     params.set("offset", String(previousCursor + 1))
   }
   if (config.allowedUpdates !== undefined && config.allowedUpdates.length > 0) {
-    params.set("allowed_updates", JSON.stringify(config.allowedUpdates))
+    const allowedUpdatesJson = try Effect.try({
+      try: () => JSON.stringify(config.allowedUpdates),
+      catch: (cause) =>
+        new LivePollerTransportError({
+          poller: "telegram",
+          status: 0,
+          detail: toErrorMessage(cause),
+        }),
+    })
+    params.set("allowed_updates", allowedUpdatesJson)
   }
 
   const res = try executeGuardedGet(
@@ -1440,12 +1458,21 @@ export effect function pollGmailReadOnly(
       : ""
     if (gmailId.length === 0 || !/^[A-Za-z0-9_-]{1,128}$/.test(gmailId)) continue
 
+    const encodedGmailId = try Effect.try({
+      try: () => encodeURIComponent(gmailId),
+      catch: (cause) =>
+        new LivePollerTransportError({
+          poller: "gmail",
+          status: 0,
+          detail: toErrorMessage(cause),
+        }),
+    })
     const detailRes = try executeGuardedGet(
       "gmail",
       transport,
       {
         method: "GET",
-        url: `${baseUrl}/gmail/v1/users/me/messages/${encodeURIComponent(gmailId)}?format=raw`,
+        url: `${baseUrl}/gmail/v1/users/me/messages/${encodedGmailId}?format=raw`,
         headers: {
           authorization: `Bearer ${accessToken}`,
           accept: "application/json",

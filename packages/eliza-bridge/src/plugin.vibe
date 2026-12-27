@@ -8,7 +8,7 @@ import {
   type McpVaultBackend,
   type ProjectionPayload,
 } from "@nubstack/mcp"
-import { callRemoteMcpEndpoint, type NubStackBridgeInvocationResult } from "./transport.ts"
+import { callRemoteMcpEndpoint, safeJsonStringify, type NubStackBridgeInvocationResult } from "./transport.ts"
 
 export type { NubStackBridgeInvocationResult }
 
@@ -162,7 +162,7 @@ function toActionResult(res: NubStackBridgeInvocationResult, fallbackError: stri
   if (!res.ok) {
     return { success: false, text: res.error ?? fallbackError, error: res.error }
   }
-  return { success: true, text: JSON.stringify(res.data, null, 2), data: res.data }
+  return { success: true, text: safeJsonStringify(res.data, 2), data: res.data }
 }
 
 function makeMemoryProvider(invoker: NubStackBridgeInvoker): ElizaProvider {

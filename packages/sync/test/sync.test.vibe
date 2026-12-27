@@ -726,7 +726,7 @@ describe("@nubstack/sync whole-journey suite", () => {
 
         const rawEnvelopeUnknown = try Effect.try(() => JSON.parse(JSON.stringify(envelope)) as unknown)
         const parsed = try parseSealedCapsuleEnvelope(rawEnvelopeUnknown)
-        const rawJson = JSON.stringify(parsed)
+        const rawJson = try Effect.try(() => JSON.stringify(parsed))
         try Effect.try(() => {
           assert.strictEqual(parsed.version, 2)
           assert.strictEqual(parsed.sha256, computeEnvelopeSha256(parsed))
@@ -981,7 +981,7 @@ describe("@nubstack/sync whole-journey suite", () => {
         const wrongMasterKeyHex = randomMasterKeyHexNode()
 
         const sealed = try sealDeviceIdentity(id, masterKeyHex, "mk-mac-pqc")
-        const serialized = JSON.stringify(sealed)
+        const serialized = try Effect.try(() => JSON.stringify(sealed))
         const unsealed = try unsealDeviceIdentity(sealed, masterKeyHex)
 
         const v2Cap = try sealDeltaCapsule(unsealed, [toPublicDeviceKey(peer)], {

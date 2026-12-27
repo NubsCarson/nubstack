@@ -254,7 +254,7 @@ effect function loadJsonState(handle: SqliteHandle, name: MachineName): unknown!
 }
 
 effect function keepJsonState(handle: SqliteHandle, name: MachineName, state: unknown): void!! {
-  const serialized = JSON.stringify(state)
+  const serialized = try orDie(Effect.try(() => JSON.stringify(state)))
   try orDie(sqliteSaveMachineState(handle, name, serialized))
 }
 
@@ -559,6 +559,17 @@ function buildItemSearchOps(
       const person = try sqliteReadPerson(handle, authorPersonId)
       if (person !== undefined) authorName = person.displayName
     }
+    const metadataJson =
+      input.metadata !== undefined
+        ? try Effect.try({
+            try: () => JSON.stringify(input.metadata),
+            catch: (cause) =>
+              new StorageError({
+                operation: "serializeMetadata",
+                detail: toErrorMessage(cause),
+              }),
+          })
+        : "{}"
     const record: ItemRecord = {
       itemId: input.itemId,
       threadId: input.threadId,
@@ -574,7 +585,7 @@ function buildItemSearchOps(
       logicalPath: input.logicalPath ?? "",
       sensitivity: input.sensitivity ?? "StandardLevel",
       createdAt: input.createdAt ?? Date.now(),
-      metadataJson: input.metadata !== undefined ? JSON.stringify(input.metadata) : "{}",
+      metadataJson,
     }
     const stored = try sqliteUpsertItem(handle, record)
     if (input.vector !== undefined && input.vector.length > 0) {
@@ -731,6 +742,14 @@ function buildSecretAuditOps(
   keySlot: { masterKeyHex: string | undefined },
 ) {
   effect function appendAudit(input: AppendAuditInput): AuditEntryRecord!StorageError {
+    const detailJson = try Effect.try({
+      try: () => JSON.stringify(input.detail ?? {}),
+      catch: (cause) =>
+        new StorageError({
+          operation: "serializeAuditDetail",
+          detail: toErrorMessage(cause),
+        }),
+    })
     return try sqliteInsertAudit(
       handle,
       input.category,
@@ -738,7 +757,7 @@ function buildSecretAuditOps(
       input.grantId ?? "",
       input.action,
       input.targetId ?? "",
-      JSON.stringify(input.detail ?? {}),
+      detailJson,
       Date.now(),
     )
   }

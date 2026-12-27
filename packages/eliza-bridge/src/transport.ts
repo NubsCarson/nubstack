@@ -1,5 +1,14 @@
 import { toErrorMessage } from "@nubstack/core"
 
+/** @throws {never} */
+export function safeJsonStringify(value: unknown, space?: number): string {
+  try {
+    return JSON.stringify(value, null, space) ?? "null"
+  } catch {
+    return '{"error":"unserializable_value"}'
+  }
+}
+
 export interface NubStackBridgeInvocationResult {
   readonly ok: boolean
   readonly data?: unknown

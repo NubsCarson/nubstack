@@ -2,6 +2,7 @@ import { Dispatch, Policy, Projection, Vault, base64Decode, base64Encode } from 
 import type { ItemRecord, VaultStoreHandle } from "@nubstack/storage"
 import {
   readUtf8IfExists,
+  safeJsonStringify,
   tryParseJsonRecord,
   writeUtf8Atomic,
 } from "./platform.ts"
@@ -43,7 +44,7 @@ function loadSidecar(sidecarPath: string): SidecarPayloads {
 }
 
 function saveSidecar(sidecarPath: string, data: SidecarPayloads): void {
-  writeUtf8Atomic(sidecarPath, `${JSON.stringify(data, null, 2)}\n`)
+  writeUtf8Atomic(sidecarPath, `${safeJsonStringify(data, 2)}\n`)
 }
 
 function itemRecordToStoredVaultItem(item: ItemRecord): StoredVaultItem {

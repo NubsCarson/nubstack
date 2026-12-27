@@ -15,7 +15,7 @@ import {
   utf8Encode,
 } from "@nubstack/core"
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js"
-import { randomOpaqueToken } from "./platform.ts"
+import { randomOpaqueToken, safeJsonStringify } from "./platform.ts"
 import {
   attestProjectionPayload,
   hashProjectionPayload,
@@ -1283,20 +1283,19 @@ export effect function executeMcpToolAsCallResult(
   return effect {
     const result = try executeMcpTool(ctx, rawName, rawArgs)
     return {
-      content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }],
+      content: [{ type: "text" as const, text: safeJsonStringify(result, 2) }],
       isError: false,
     }
   } catch (err) => ({
     content: [
       {
         type: "text" as const,
-        text: JSON.stringify(
+        text: safeJsonStringify(
           {
             error: err.code,
             message: err.message,
             ...(err.details !== undefined ? { details: err.details } : {}),
           },
-          null,
           2,
         ),
       },

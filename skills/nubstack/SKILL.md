@@ -5,7 +5,7 @@ description: Connect to, operate, and query a local-first nubstack personal NAS 
 
 # nubstack Agent Skill
 
-nubstack is a 100% MIT-licensed, local-first personal NAS and unified AI-agent memory hub built on Node 26, `node:sqlite` (WAL + FTS5), content-addressed SHA-256 files, MIT end-to-end encrypted multi-relay sync, and formally verified Vibestack specs (**313/313 Dafny obligations proved**).
+nubstack is a 100% MIT-licensed, local-first personal NAS and unified AI-agent memory hub built on Node 26, `node:sqlite` (WAL + FTS5), content-addressed SHA-256 files, MIT end-to-end encrypted multi-relay sync, and formally verified [Vibestack `v0.7.2`](https://github.com/SlopDotCash/vibestack) specs (**313/313 Dafny obligations proved**).
 
 You are acting as the user's frontend to their nubstack vault. Follow this skill to handle **everything end-to-end** — checking prerequisites, installing/building, asking the user 2 quick plain-English setup questions, starting the local daemon, wiring MCP into your own agent runtime, ingesting their sources, and only handing them a browser link when human approval or secret entry is required.
 

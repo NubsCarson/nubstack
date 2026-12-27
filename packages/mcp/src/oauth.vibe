@@ -9,6 +9,7 @@ import {
   jsonResponse,
   randomOpaqueToken,
   readUtf8IfExists,
+  safeJsonStringify,
   sha256Base64Url,
   timingSafeEqualHex,
   tryParseJsonRecord,
@@ -155,13 +156,12 @@ export effect function makeOAuthServerStore(persistPath?: string): OAuthServerSt
     if (!persistPath) {
       return
     }
-    const serialized = JSON.stringify(
+    const serialized = safeJsonStringify(
       {
         version: 1,
         clients: Array.from(loaded.clients.values()),
         tokens: Array.from(loaded.tokens.values()),
       },
-      null,
       2,
     )
     try {

@@ -1,6 +1,6 @@
 // spec/sync/index.md, "Story: Authorize and revoke device DIDs across personal hardware"
-import { base64Decode, base64UrlEncode, sha256Hex, utf8Decode, utf8Encode } from "@nubstack/core"
-import { type CryptoError, UcanError } from "./errors.vibe"
+import { base64Decode, base64UrlEncode, sha256Hex, toErrorMessage, utf8Decode, utf8Encode } from "@nubstack/core"
+import { CryptoError, UcanError } from "./errors.vibe"
 import {
   type DeviceKeypair,
   randomBytesNode,
@@ -106,7 +106,11 @@ function parseUcanPayloadRaw(parsed: unknown): UcanPayload | undefined {
 }
 
 export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): string!CryptoError {
-  const headerB64 = base64UrlEncode(JSON.stringify({ alg: "EdDSA", typ: "JWT", ucv: "0.10.0" }))
+  const headerJson = try Effect.try({
+    try: () => JSON.stringify({ alg: "EdDSA", typ: "JWT", ucv: "0.10.0" }),
+    catch: (cause) => new CryptoError({ operation: "issueUcan", detail: toErrorMessage(cause) }),
+  })
+  const headerB64 = base64UrlEncode(headerJson)
   const nonce = input.nonce ?? sha256Hex(randomBytesNode(16)).slice(0, 24)
   const payload: UcanPayload = {
     v: "0.10.0",
@@ -118,7 +122,11 @@ export effect function issueUcan(issuer: DeviceKeypair, input: IssueUcanInput): 
     att: input.capabilities,
     prf: input.proofs ?? [],
   }
-  const payloadB64 = base64UrlEncode(JSON.stringify(payload))
+  const payloadJson = try Effect.try({
+    try: () => JSON.stringify(payload),
+    catch: (cause) => new CryptoError({ operation: "issueUcan", detail: toErrorMessage(cause) }),
+  })
+  const payloadB64 = base64UrlEncode(payloadJson)
   const signingInput = `${headerB64}.${payloadB64}`
   const sig = try signDidBytes(issuer, utf8Encode(signingInput))
   return `${signingInput}.${sig}`

@@ -470,6 +470,20 @@ effect function parseEnvelopeJson(raw: string, transport: string): SealedCapsule
   }
 }
 
+effect function encodeUrlSegment(transport: string, value: string): string!TransportError {
+  return try Effect.try({
+    try: () => encodeURIComponent(value),
+    catch: () => new TransportError({ transport, detail: "Failed to URL-encode transport segment" }),
+  })
+}
+
+effect function stringifyEnvelope(transport: string, envelope: SealedCapsuleEnvelope): string!TransportError {
+  return try Effect.try({
+    try: () => JSON.stringify(envelope),
+    catch: () => new TransportError({ transport, detail: "Failed to serialize sealed capsule envelope" }),
+  })
+}
+
 export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportConfig): SyncTransport {
   const baseUrl = config.baseUrl.replace(/\/+$/, "")
   const kind = config.kind ?? "blind-relay"
@@ -483,10 +497,12 @@ export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportCon
     kind,
 
     effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
-      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodeURIComponent(envelope.sha256)}`, {
+      const encodedSha = try encodeUrlSegment(config.relayId, envelope.sha256)
+      const body = try stringifyEnvelope(config.relayId, envelope)
+      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodedSha}`, {
         method: "PUT",
         headers: { "content-type": "application/json", ...authHeaders() },
-        body: JSON.stringify(envelope),
+        body,
       })
       if (res.status < 200 || res.status >= 300) {
         throw new TransportError({
@@ -499,7 +515,8 @@ export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportCon
     },
 
     effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
-      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
+      const encodedSha = try encodeUrlSegment(config.relayId, sha256)
+      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodedSha}`, {
         method: "GET",
         headers: authHeaders(),
       })
@@ -515,7 +532,8 @@ export function createHttpBlindRelayTransport(config: HttpBlindRelayTransportCon
     },
 
     effect hasCapsule(sha256: string): boolean!TransportError {
-      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodeURIComponent(sha256)}`, {
+      const encodedSha = try encodeUrlSegment(config.relayId, sha256)
+      const res = try transportHttp(config.relayId, `${baseUrl}/capsules/${encodedSha}`, {
         method: "HEAD",
         headers: authHeaders(),
       })
@@ -561,9 +579,10 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
     return pathStyle ? `${endpoint}/${config.bucket}/${key}` : `${endpoint}/${key}`
   }
 
-  function listUrl(): string {
+  effect function listUrl(): string!TransportError {
     const base = pathStyle ? `${endpoint}/${config.bucket}` : endpoint
-    return `${base}?list-type=2&prefix=${encodeURIComponent(prefix)}`
+    const encodedPrefix = try encodeUrlSegment(config.relayId, prefix)
+    return `${base}?list-type=2&prefix=${encodedPrefix}`
   }
 
   return {
@@ -571,7 +590,7 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
     kind: "s3-blind",
 
     effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
-      const body = JSON.stringify(envelope)
+      const body = try stringifyEnvelope(config.relayId, envelope)
       const url = objectUrl(`${prefix}${envelope.sha256}.json`)
       const headers = try signAwsSigV4Request({
         method: "PUT",
@@ -639,7 +658,7 @@ export function createS3BlindTransport(config: S3BlindTransportConfig): SyncTran
     },
 
     effect listCapsuleHashes(): readonly string[]!TransportError {
-      const url = listUrl()
+      const url = try listUrl()
       const headers = try signAwsSigV4Request({
         method: "GET",
         url,
@@ -674,7 +693,7 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
     kind: "blossom",
 
     effect putCapsule(envelope: SealedCapsuleEnvelope): PutCapsuleResult!TransportError {
-      const body = JSON.stringify(envelope)
+      const body = try stringifyEnvelope(config.relayId, envelope)
       const res = try transportHttp(config.relayId, `${baseUrl}/upload`, {
         method: "PUT",
         headers: {
@@ -695,7 +714,8 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
     },
 
     effect getCapsule(sha256: string): (SealedCapsuleEnvelope | undefined)!TransportError {
-      const res = try transportHttp(config.relayId, `${baseUrl}/${encodeURIComponent(sha256)}`, {
+      const encodedSha = try encodeUrlSegment(config.relayId, sha256)
+      const res = try transportHttp(config.relayId, `${baseUrl}/${encodedSha}`, {
         method: "GET",
         headers: authHeaders(),
       })
@@ -711,7 +731,8 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
     },
 
     effect hasCapsule(sha256: string): boolean!TransportError {
-      const res = try transportHttp(config.relayId, `${baseUrl}/${encodeURIComponent(sha256)}`, {
+      const encodedSha = try encodeUrlSegment(config.relayId, sha256)
+      const res = try transportHttp(config.relayId, `${baseUrl}/${encodedSha}`, {
         method: "HEAD",
         headers: authHeaders(),
       })
@@ -725,7 +746,8 @@ export function createBlossomTransport(config: BlossomTransportConfig): SyncTran
     },
 
     effect listCapsuleHashes(): readonly string[]!TransportError {
-      const res = try transportHttp(config.relayId, `${baseUrl}/list/${encodeURIComponent(config.pubkeyHex)}`, {
+      const encodedPubkey = try encodeUrlSegment(config.relayId, config.pubkeyHex)
+      const res = try transportHttp(config.relayId, `${baseUrl}/list/${encodedPubkey}`, {
         method: "GET",
         headers: authHeaders(),
       })
